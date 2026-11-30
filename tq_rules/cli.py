@@ -47,8 +47,10 @@ def main():
     replay = commands.add_parser("catches", help="Replay named faults in a temporary copy.")
     replay.add_argument("--repo", default=".")
     replay.add_argument("--worktree", action="store_true")
-    replay.add_argument("--cmd", default="python3 -m unittest {test}",
-                        help="Test command with optional {test} placeholder.")
+    replay.add_argument("--cmd",
+                        help="Test command with optional {test} placeholder (default: Python unittest).")
+    replay.add_argument("--build-cmd",
+                        help="C build command, run before --cmd in each copy. Accepts {test}.")
     replay.add_argument("--engine", choices=("legacy", "ast-grep"), default="legacy")
     replay.add_argument("--json", action="store_true")
     map_risk = commands.add_parser("risk", help="Rank source files by change history and usage.")
@@ -87,7 +89,8 @@ def main():
         if options.command == "witness":
             return print_findings(witness.find(options.paths, parser=parse), options.json)
         if options.command == "catches":
-            rows = catches.run(options.repo, options.worktree, options.cmd, parser=parse)
+            rows = catches.run(options.repo, options.worktree, options.cmd,
+                               build_command=options.build_cmd, parser=parse)
             return print_replays(rows, options.json)
         if options.command == "risk":
             from . import risk

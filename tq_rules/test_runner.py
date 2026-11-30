@@ -7,7 +7,7 @@ import shlex
 import sys
 
 from . import catches, repo
-from .ast_grep_languages import ECMASCRIPT_LANGUAGES, JVM_LANGUAGES
+from .ast_grep_languages import C_LANGUAGES, ECMASCRIPT_LANGUAGES, JVM_LANGUAGES
 
 
 DEFAULT = shlex.join([sys.executable, "-m", "unittest", "{test}"])
@@ -70,6 +70,8 @@ class Runner:
 
     def classifier(self, path):
         suffix = path.suffix
+        if suffix in C_LANGUAGES:
+            raise ValueError("C fault replay is supported by tq catches, not the single-test slice runner")
         if suffix in ECMASCRIPT_LANGUAGES:
             return "javascript"
         if suffix in JVM_LANGUAGES:

@@ -24,7 +24,14 @@ NESTED_SCOPES = {
 THROWS = {"throw_statement", "throw_expression", "raise_statement"}
 
 
-def catches_assertion(handler, language):
+def catches_assertion(handler, language, *, assertion_macros=()):
+    if language == "c":
+        # C has no catch handler. Here the node is the failure detector itself.
+        callee = handler.field("function") if handler.kind() == "call_expression" else None
+        if callee is None or callee.kind() != "identifier":
+            return False
+        name = callee.text()
+        return name in {"assert", "REQUIRE", "CHECK"} or name.startswith("ASSERT_") or name in assertion_macros
     contents = children(handler)
     if language == "python":
         if len(contents) == 1:

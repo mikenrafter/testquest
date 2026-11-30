@@ -20,7 +20,7 @@
               fileset = pkgs.lib.fileset.unions [ ./tq ./tq_rules ./props ./tests ];
             };
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            nativeCheckInputs = [ python pkgs.git ];
+            nativeCheckInputs = [ python pkgs.git pkgs.stdenv.cc ];
             doCheck = true;
             checkPhase = ''
               runHook preCheck

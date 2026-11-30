@@ -67,6 +67,43 @@ tq --help
 
 The slice commands require `ast-grep-py`. [Slice checks and pinned mutants](docs/slices.md)
 
+### C tests
+
+Install `ast-grep-py` in the Python environment that runs `tq`, then use
+`tq lint --engine ast-grep` on `.c` and `.h` files. The scanner treats
+`test_*` and `main` function definitions as tests. It recognizes direct
+calls to `assert`, `REQUIRE`, `CHECK`, and `ASSERT_*` as checks of their
+first argument. Add exact macro names with `TQ_C_ASSERT_MACROS` (comma or
+whitespace separated), for example:
+
+```sh
+TQ_C_ASSERT_MACROS=VERIFY,EXPECT tq lint --engine ast-grep --since HEAD
+```
+
+Lint checks for always-true assertions, missing positive controls for
+absence checks, and tests that can skip all their checks. It analyzes source
+without preprocessing or following calls into helper functions. A dispatcher
+with no direct checks can use `// tq: allow no-assert runner dispatches named tests`.
+
+For fault replay, put `// catches: DESCRIPTION [patch: PATH]` just above or
+inside the test function (a single-line block comment works too). Commit
+the patch with the test, or stage both and use `--worktree`. Supply separate
+build and run commands; both accept `{test}`, the C function name. For a
+standalone `main` test:
+
+```sh
+tq catches --engine ast-grep \
+  --build-cmd 'cc -std=c11 test_calibration.c calibration.c -o calibration-test' \
+  --cmd './calibration-test'
+```
+
+The build must leave assertions enabled (don't define `NDEBUG` when using
+`assert.h`). The baseline must build and exit zero. A successfully built
+mutant that exits nonzero or terminates with `SIGABRT` counts as caught; a
+build failure, launch failure, timeout, or other signal does not. Run the
+test executable directly, or use a runner that reserves nonzero exits for
+test failures. C replay is supported by `tq catches`, not the slice runner.
+
 ### Walk-through
 
 Lint tests changed since `HEAD`:

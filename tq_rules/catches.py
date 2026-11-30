@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from . import repo
+from .ast_grep_languages import C_LANGUAGES
 from .source import note_owners, scan_paths
 
 
@@ -68,7 +69,16 @@ def relative_patch(directory, patch):
     return path
 
 
-def replay(base, patch, command, temp, environment):
+def build_failure(command, directory, environment):
+    result, error = invoke(command, directory, environment)
+    if result is None:
+        return error
+    if result.returncode:
+        return f"Exit {result.returncode}. {(result.stderr or result.stdout).strip()}".strip()
+    return None
+
+
+def replay(base, patch, command, temp, environment, *, build=None):
     try:
         path = relative_patch(base, patch)
     except ValueError as error:
@@ -83,26 +93,34 @@ def replay(base, patch, command, temp, environment):
 
         baseline = Path(directory) / "baseline"
         shutil.copytree(base, baseline, symlinks=True)
+        if build and (failure := build_failure(build, baseline, environment)) is not None:
+            return "error", f"Baseline build failed. {failure}"
         clean, error = invoke(command, baseline, environment)
         if not clean or clean.returncode:
             detail = error or (clean.stderr or clean.stdout).strip()
             return "error", f"Baseline did not pass. {detail}"
 
+        if build and (failure := build_failure(build, mutant, environment)) is not None:
+            return "error", f"Mutant build failed. {failure}"
         result, error = invoke(command, mutant, environment)
         if not result:
             return "error", error
         if result.returncode == 0:
             return "green", ""
-        if result.returncode in {1, 101}:
+        if result.returncode in {1, 101} or (build and (
+                result.returncode > 0 or result.returncode == -signal.SIGABRT)):
             return "red", (result.stderr or result.stdout).strip()
         return "error", f"Test command exited {result.returncode}. {(result.stderr or result.stdout).strip()}"
 
 
-def run(repository, worktree, command, *, inventory=False, revision="HEAD", parser=None):
+def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None):
     repository = repo.root(repository)
-    template = shlex.split(command)
+    template = shlex.split("python3 -m unittest {test}" if command is None else command)
     if not template:
         raise ValueError("--cmd requires a test command")
+    build_template = shlex.split(build_command) if build_command is not None else None
+    if build_template == []:
+        raise ValueError("--build-cmd requires a build command")
     environment = repo.git_environment()
     rows = []
     with tempfile.TemporaryDirectory(prefix="tq-catches-") as temp:
@@ -119,8 +137,13 @@ def run(repository, worktree, command, *, inventory=False, revision="HEAD", pars
             ]
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
             if patch:
-                argv = [part.replace("{test}", test) for part in template]
-                status, detail = replay(base, patch.strip(), argv, temp, environment)
+                is_c = path.suffix in C_LANGUAGES
+                if is_c and (build_template is None or command is None):
+                    status, detail = "error", "C fault replay requires --build-cmd and a test executable in --cmd."
+                else:
+                    argv = [part.replace("{test}", test) for part in template]
+                    build = [part.replace("{test}", test) for part in build_template] if is_c else None
+                    status, detail = replay(base, patch.strip(), argv, temp, environment, build=build)
             else:
                 status, detail = "unreplayable", ""
             row = dict(path=str(path), line=line, test=test, description=description,

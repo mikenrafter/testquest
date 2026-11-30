@@ -3073,8 +3073,12 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
         ReachingFacts, different_python_products, oracle_pins, pinned_oracle, same_product, stage_helpers,
     )
     from . import ast_grep_literals as literals
-    from .ast_grep_languages import ECMASCRIPT_LANGUAGES, JVM_LANGUAGES
+    from .ast_grep_languages import C_LANGUAGES, ECMASCRIPT_LANGUAGES, JVM_LANGUAGES
 
+    if path.suffix in C_LANGUAGES:
+        from .ast_grep_c import parse as parse_c
+
+        return parse_c(source, path, C_LANGUAGES[path.suffix], inventory=inventory, observe=observe)
     if path.suffix in ECMASCRIPT_LANGUAGES:
         from .ast_grep_ts import parse as parse_ecmascript
 

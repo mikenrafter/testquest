@@ -11,5 +11,6 @@ ECMASCRIPT_LANGUAGES = {
 ECMASCRIPT_OUTPUT = {"node_modules", "dist", "build", "coverage"}
 
 JVM_LANGUAGES = {".kt": "kotlin", ".kts": "kotlin", ".java": "java"}
+C_LANGUAGES = {".c": "c", ".h": "c"}
 # Every language beyond the legacy Python and Rust readers, by file suffix.
-EXTENDED_LANGUAGES = ECMASCRIPT_LANGUAGES | JVM_LANGUAGES | {".dart": "dart"}
+EXTENDED_LANGUAGES = ECMASCRIPT_LANGUAGES | JVM_LANGUAGES | C_LANGUAGES | {".dart": "dart"}

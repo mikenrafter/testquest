@@ -14,12 +14,14 @@ from . import repo
 from .ast_grep_languages import EXTENDED_LANGUAGES
 
 
-LANGUAGES = {".py": "python", ".rs": "rust", ".go": "go"} | EXTENDED_LANGUAGES
 COMMENT_KINDS = {
     "python": ("comment",), "rust": ("line_comment",),
     "typescript": ("comment",), "tsx": ("comment",), "javascript": ("comment",),
     "dart": ("comment",), "kotlin": ("line_comment",),
     "java": ("line_comment",), "go": ("comment",),
+}
+LANGUAGES = {".py": "python", ".rs": "rust", ".go": "go"} | {
+    suffix: lang for suffix, lang in EXTENDED_LANGUAGES.items() if lang in COMMENT_KINDS
 }
 MUTANT_ID = r"M-\d+"
 HEADER = re.compile(rf"[ \t]*(?P<comment>\#|//)[ \t]*tq-mutant[ \t]+"
