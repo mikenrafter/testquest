@@ -1141,7 +1141,11 @@ class File:
                     and target.text().split(".", 1)[0] != "None"
                     and not target.text().endswith(("None.class", "None::class"))
                     for entry in query(test_annotation, "value_argument" if kotlin else "element_value_pair"))
-                yield make_test(title, namespace, line(test_annotation), body), body, ignored, expected_exception
+                test = make_test(title, namespace, line(test_annotation), body)
+                if not kotlin:
+                    class_name = "$".join(namespace)
+                    test.identifier = ".".join(part for part in (self.package, class_name, title) if part)
+                yield test, body, ignored, expected_exception
             elif owners and (style := self.style(owners[0])):
                 parents = []
                 for parent in node.ancestors():

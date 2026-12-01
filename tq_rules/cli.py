@@ -50,7 +50,7 @@ def main():
     replay.add_argument("--cmd",
                         help="Test command with optional {test} placeholder (default: Python unittest).")
     replay.add_argument("--build-cmd",
-                        help="C build command, run before --cmd in each copy. Accepts {test}.")
+                        help="Build command for C or Java, run before --cmd in each copy. Accepts {test}.")
     replay.add_argument("--engine", choices=("legacy", "ast-grep"), default="legacy")
     replay.add_argument("--json", action="store_true")
     map_risk = commands.add_parser("risk", help="Rank source files by change history and usage.")
