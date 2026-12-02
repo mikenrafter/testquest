@@ -414,10 +414,14 @@ def find(paths, *, select=None, owners=None, parser=None):
             rows.append(finding(path, 1, "source-reading", f"Cannot run source-reading: {error}."))
         selected = selected_tests.get(path)
         if removed is not None and selected:
-            for test, gone in removed_absence.hits(removed, path, selected):
-                issues.add((test.line, "removed-absence"))
-                messages.setdefault((test.line, "removed-absence"), []).append(
-                    f"{test.name} only asserts that `{gone}` is gone; assert the replacement's behaviour instead.")
+            try:
+                for test, gone in removed_absence.hits(removed, path, selected):
+                    issues.add((test.line, "removed-absence"))
+                    messages.setdefault((test.line, "removed-absence"), []).append(
+                        f"{test.name} only asserts that `{gone}` is gone; assert the replacement's behaviour instead.")
+            except SyntaxUnavailable as error:
+                rows.append(finding(path, next(iter(selected)).line, "removed-absence",
+                                    f"Cannot run removed-absence: {error}."))
         file_rows = []
         for line, name in sorted(issues):
             rule = RULES[name]
