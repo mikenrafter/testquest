@@ -516,6 +516,78 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 6, "error")])
 
+    def test_lint_since_checks_current_text_for_deleted_file_paths(self):
+        # WHY: a deleted file's path can remain in a redirect map introduced by the same change.
+        # catches: M-112 checking current text only for deleted directories, M-113 checking base text instead of current text
+        # reaches: when two file paths disappear, then only the one without a current reference flags
+        self.git("init", "-q")
+        classic = self.write("assets/classic.css", "body { color: navy; }\n")
+        legacy = self.write("assets/legacy.css", "/* assets/legacy.css */\nbody { color: gray; }\n")
+        self.commit("Ship both stylesheets")
+
+        classic.unlink()
+        legacy.unlink()
+        self.write("redirects.py", 'REDIRECTS = {"assets/classic.css": "assets/modern.css"}\n')
+        self.write("docs/CHANGELOG.md", "Removed assets/legacy.css\n")
+        self.write("test_assets.py", """
+            def test_classic_stylesheet_is_gone():
+                assert "assets/classic.css" not in render()
+
+            def test_legacy_stylesheet_is_gone():
+                assert "assets/legacy.css" not in render()
+        """)
+        self.commit("Remove both stylesheets and redirect the classic path")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_assets.py", 4, "error")])
+
+    def test_lint_since_distinguishes_edited_test_and_product_renames(self):
+        # WHY: edited renames can turn test files into recognized tests while product files still supply base evidence.
+        # catches: M-114 requiring exact renames, M-115 reading only committed renames, M-116 excluding only under tests/, M-117 excluding all rename sources
+        # reaches: when staged edits rename a test and a product file, then only the product file can prove a removal
+        self.git("init", "-q")
+        typescript = """
+            import {expect, test} from "vitest";
+            import {render} from "./panel";
+            import {defaultSettings} from "./settings";
+
+            test("skips internal markup", () => {
+                const panel = render(defaultSettings);
+                expect(panel).not.toContain("internal-panel");
+            });
+        """
+        product = """
+            PANELS = [
+                "today-overview",
+                "account-settings",
+                "billing-information",
+                "recent-activity",
+                "retired-panel",
+                "help-and-support",
+            ]
+        """
+        self.write("src/panel_checks.ts", typescript)
+        self.write("legacy_panels.py", product)
+        self.commit("Ship panels and an internal markup check")
+
+        self.git("mv", "src/panel_checks.ts", "src/panel.test.ts")
+        self.git("mv", "legacy_panels.py", "panels.py")
+        self.write("src/panel.test.ts", typescript.replace("skips internal markup", "hides private markup"))
+        self.write("panels.py", product.replace('    "retired-panel",\n', ""))
+        self.git("add", "src/panel.test.ts", "panels.py")
+        renames = self.git("diff", "--cached", "-M", "--name-status", "HEAD")
+        self.assertRegex(renames, r"(?m)^R0[5-9]\d\tsrc/panel_checks.ts\tsrc/panel.test.ts$")
+        self.assertRegex(renames, r"(?m)^R0[5-9]\d\tlegacy_panels.py\tpanels.py$")
+
+        self.write("test_panels.py", """
+            def test_internal_panel_is_gone():
+                assert "internal-panel" not in render()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_panels.py", 4, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
