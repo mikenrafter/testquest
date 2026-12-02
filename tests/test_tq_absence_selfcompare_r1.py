@@ -194,9 +194,9 @@ class GatingRules(TqCase):
             #[test]
             fn unchecked_count() {
                 let mut calls = 0usize;
-                let response = dispatch(|bytes| {
+                let response = dispatch(|bytes| { // flag here
                     calls += bytes;
-                }); // flag here
+                });
                 assert!(response.accepted());
             }
 
