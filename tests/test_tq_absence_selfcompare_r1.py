@@ -1,4 +1,5 @@
 """Regression fixtures for recorder controls and comparisons through aliases."""
+from rust_golden import load_golden
 from test_tq import TqCase
 
 
@@ -440,6 +441,18 @@ class GatingRules(TqCase):
                 assert_eq!(total, 1);
             }
             """, "absence-no-control")
+
+    def test_rust_mutable_arguments_can_observe_callback_recorders(self):
+        # WHY: a drain reads the old recorder contents, and an asserting helper checks them inside or outside a callback.
+        # catches: treating mutable arguments as write-only or ignoring arguments to non-macro check helpers
+        source = load_golden()["cases"]["p1/mut_ref"]["source"]
+        self.check_rows("mut_ref.rs", source, "absence-no-control")
+
+    def test_rust_macro_tokens_can_observe_callback_recorders(self):
+        # WHY: Rust macro syntax can contain a recorder read even when the arguments cannot parse as expressions.
+        # catches: dropping pattern guards, struct patterns, or imported JSON macro arguments
+        source = load_golden()["cases"]["p1/macro_tokens"]["source"]
+        self.check_rows("macro_tokens.rs", source, "absence-no-control")
 
     def test_python_self_compare(self):
         # WHY: aliases add no independent expected value, while deliberate repeat calls can.

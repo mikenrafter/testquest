@@ -2599,6 +2599,18 @@
      18
     ]
    ]
+  },
+  "p1/mut_ref": {
+   "origin": "p1-repros/s8_mut_ref_read_and_check_flagged.sh",
+   "also": [],
+   "source": "fn check_and_drain(log: &mut Vec<i32>) {\n    log.sort();\n    assert_eq!(log, &[1, 2]);\n}\n\n#[test]\nfn mem_take_then_assert() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    let taken = std::mem::take(&mut log);\n    assert_eq!(taken, vec![1]);\n}\n\n#[test]\nfn mem_take_in_assert_eq() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert_eq!(std::mem::take(&mut log), vec![1]);\n}\n\n#[test]\nfn mem_replace_in_assert_eq() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert_eq!(std::mem::replace(&mut log, Vec::new()), vec![1]);\n}\n\n#[test]\nfn helper_sorts_and_asserts_mut_ref() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    check_and_drain(&mut log);\n}\n\n#[test]\nfn mem_take_counter_in_assert_eq() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert_eq!(std::mem::take(&mut calls), 1);\n}\n\n#[test]\nfn mem_take_inside_writing_callback_check() {\n    let mut log = Vec::new();\n    run(|x| {\n        log.push(x);\n        assert_eq!(std::mem::take(&mut log).len(), 1);\n    });\n}\n\nfn check_bound(n: i32) {\n    assert!(n <= 3);\n}\n\n#[test]\nfn helper_checks_counter_inside_callback() {\n    let mut calls = 0;\n    run(|| {\n        calls += 1;\n        check_bound(calls);\n    });\n    assert!(done());\n}\n\n#[test]\nfn helper_checks_mut_ref_inside_callback() {\n    let mut log = Vec::new();\n    run(|x| {\n        log.push(x);\n        check_and_drain(&mut log);\n    });\n    assert!(done());\n}\n",
+   "rows": []
+  },
+  "p1/macro_tokens": {
+   "origin": "p1-repros/s9_non_expansion_macro_reads_dropped.sh",
+   "also": [],
+   "source": "#[test]\nfn matches_with_guard_in_assert() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert!(matches!(calls, n if n > 0));\n}\n\n#[test]\nfn matches_struct_rest_in_assert() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert!(matches!(log.first(), Some(Item { id: 1, .. })));\n}\n\n#[test]\nfn assert_matches_struct_rest() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert_matches!(log.first(), Some(Item { id: 1, .. }));\n}\n\n#[test]\nfn imported_json_macro_reads_recorder() {\n    use serde_json::json;\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    let payload = json!({ \"events\": log });\n    assert!(verify(payload));\n}\n\n#[test]\nfn matches_struct_rest_inside_callback_check() {\n    let mut log = Vec::new();\n    run(|x| {\n        log.push(x);\n        assert!(matches!(log.last(), Some(Item { ok: true, .. })));\n    });\n}\n",
+   "rows": []
   }
  },
  "labels": [
