@@ -219,7 +219,7 @@ def test_parse_port():
     assert port == 8080
 ```
 
-**Exemptions.** Suppress with `# tq: allow self-compare REASON` when the stated property is reflexivity or repeatability and both operands are evaluated independently (for example, checking a `Clone` or `PartialEq` derive).
+**Exemptions.** A Rust equality assertion can check that a clone equals its original. Test Quest recognizes a copy made inline or through local bindings. Suppress with `# tq: allow self-compare REASON` when the stated property is reflexivity or repeatability and both operands are evaluated independently (for example, checking a `PartialEq` derive).
 
 ## Advisory rules
 

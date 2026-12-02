@@ -3033,6 +3033,24 @@
    "rule": "absence-no-control",
    "line": 5,
    "label": "intentional: a print inside the callback reads the recorder in another statement; agreed carried-state rule (p2-argue.txt)"
+  },
+  {
+   "case": "suite/test_tq_absence_selfcompare_r1.test_rust_self_compare#1",
+   "rule": "self-compare",
+   "line": 6,
+   "label": "lost: the alias refers to a clone of actual, so the assertion checks that cloning preserves equality"
+  },
+  {
+   "case": "suite/test_tq_gating_r2.test_rust_same_operands#1",
+   "rule": "self-compare",
+   "line": 5,
+   "label": "lost: the shared borrows refer to the original and to a local binding holding its clone"
+  },
+  {
+   "case": "suite/test_tq_gating_r2.test_rust_same_operands#1",
+   "rule": "self-compare",
+   "line": 6,
+   "label": "lost: the assertion borrows an inline clone and compares it with a borrow of the original"
   }
  ]
 }

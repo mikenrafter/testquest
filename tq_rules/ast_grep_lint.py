@@ -2030,13 +2030,13 @@ class Flow:
             return self.receiver_owner(value, self.syntax.absolute(value), seen | {path})
         return ()
 
-    def resolve_alias(self, node, before, seen=frozenset()):
+    def resolve_alias(self, node, before, seen=frozenset(), *, follow_copies=True):
         node = unwrap(node)
         if node is None:
             return ()
         if node.kind() == "reference_expression":
             node = children(node)[-1]
-        if node.kind() in CALLS and self.syntax.language == "rust":
+        if follow_copies and node.kind() in CALLS and self.syntax.language == "rust":
             call = self.syntax.call(node)
             if call.method in {"clone", "to_owned", "to_vec"} and not call.arguments:
                 node = call.receiver
@@ -2051,7 +2051,7 @@ class Flow:
         if value is None or value.kind() == "reference_expression" and any(
                 child.kind() == "mutable_specifier" for child in children(value)):
             return name
-        alias = self.resolve_alias(value, site, seen | {name})
+        alias = self.resolve_alias(value, site, seen | {name}, follow_copies=follow_copies)
         if alias and not any(site < changed < before for key in {root[0], alias[0]}
                              for changed in self.alias_changes[key]):
             if self.syntax.language == "python" and len(alias) >= 2:
@@ -2102,18 +2102,39 @@ class Flow:
             return path
         return (*original, *path[1:])
 
-    def checks_clone_equality(self, check, name):
-        tokens = set(name.lower().replace("-", "_").split("_"))
-        if not tokens & {"clone", "cloned"} or not tokens & {"equal", "equality", "considered"}:
-            return False
-        for copied, original in ((check.left, check.right), (check.right, check.left)):
-            copied = unwrap(copied)
-            if copied is not None and copied.kind() == "identifier":
-                copied = self.resolve(parts(copied), check.location)
-            if copied is not None and copied.kind() == "call_expression":
-                call = self.syntax.call(copied)
-                if call.method == "clone" and not call.arguments and shape(call.receiver) == shape(original):
-                    return True
+    def clone_source(self, node, before):
+        node = unwrap(node)
+        while node is not None:
+            if node.kind() == "reference_expression":
+                node = unwrap(children(node)[-1])
+                continue
+            if node.kind() == "call_expression":
+                call = self.syntax.call(node)
+                receiver = None
+                if call.method in {"clone", "to_owned", "to_vec"} and not call.arguments:
+                    receiver = call.receiver
+                elif len(call.arguments) == 1 and call.name in {
+                    ("Clone", "clone"), ("std", "clone", "Clone", "clone"), ("core", "clone", "Clone", "clone"),
+                }:
+                    receiver = call.arguments[0]
+                return self.resolve_alias(receiver, before, follow_copies=False), before
+            name = parts(node)
+            entries = [(site, value) for site, value in self.bindings.get(name, ()) if site < before]
+            if len(name) != 1 or len(entries) != 1:
+                break
+            site, value = entries[0]
+            if any(site < change < before for change in self.alias_changes[name[0]]):
+                break
+            node, before = unwrap(value), site
+        return (), before
+
+    def checks_clone_equality(self, check):
+        if check.operator == "==":
+            for copied, original in ((check.left, check.right), (check.right, check.left)):
+                source, copied_at = self.clone_source(copied, check.location)
+                if source and source == self.resolve_alias(original, check.location, follow_copies=False):
+                    if not any(copied_at < change < check.location for change in self.alias_changes[source[0]]):
+                        return True
         return False
 
     def compares_itself(self, check, name, comments):
@@ -2126,6 +2147,8 @@ class Flow:
             alias = self.resolve_alias(left, check.location)
             if not (bool(alias) and alias == self.resolve_alias(right, check.location)):
                 return False
+            if self.syntax.language == "rust":
+                return True
             tokens = {part for part in name.lower().replace("-", "_").split("_") if part}
             return not (("clone" in tokens or "cloned" in tokens) and bool(tokens & {"equal", "equality", "considered"}))
         if self.syntax.language == "python":
@@ -3636,10 +3659,10 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
             check_line = file.line_at(check.location)
             if check.truth(lambda node: flow.reaching_facts.branch_boolean(node, check.location)) is True:
                 test.issues.append((check_line, "const-truth"))
+            if syntax.language == "rust" and flow.checks_clone_equality(check):
+                continue
             compares_itself = flow.compares_itself(check, test.name, line_comments)
-            if check.operator == "==" and not compares_itself and not (
-                syntax.language == "rust" and flow.checks_clone_equality(check, test.name)
-            ) and (
+            if check.operator == "==" and not compares_itself and (
                 not pins or not pinned_oracle(flow.reaching_facts, check, pins)
             ) and (
                 same_product(flow.reaching_facts, check)
