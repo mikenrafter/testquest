@@ -1568,6 +1568,31 @@ class LintTests(TqCase):
         self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
                           if row["rule"] == "source-reading"], [(9, "error")])
 
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_preserves_escape_text_when_literal_matches_deleted_path(self):
+        # WHY: a normalized path match cannot hide current evidence for the literal escape spelling.
+        # catches: M-180 searching only normalized spelling in the deleted-path branch
+        self.git("init", "-q")
+        retained = self.write("public/x00.css", "body {}")
+        removed = self.write("public/legacy.css", "body {}")
+        self.commit("Ship two assets")
+        retained.unlink()
+        removed.unlink()
+        self.write("redirects.txt", r"public\x00.css")
+        self.write("assets.test.ts", r"""
+            import {expect, test} from "vitest";
+
+            test("checks the escape spelling", () => {
+                expect(render()).not.toContain("public\x00.css");
+            });
+
+            test("checks the retired path", () => {
+                expect(render()).not.toContain("public/legacy.css");
+            });
+        """)
+        self.assertEqual(self.removed_absence_rows("HEAD", "--engine", "ast-grep"),
+                         [("assets.test.ts", 7, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
