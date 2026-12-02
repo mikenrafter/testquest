@@ -2,8 +2,8 @@
 
 b246d97 deleted the regex reader, so "legacy and ast-grep agree" now compares the ast-grep reader with itself.
 The golden file keeps the regex reader's answers as an oracle. A difference is fine only when the golden file
-labels it (lost, gained, or intentional: <reason>); an unlabelled one fails, and so does a label that no longer
-matches a difference.
+labels it with `lost: <reason>`, `gained: <reason>`, or `intentional: <reason>`. An unlabelled difference
+fails, as does a label that no longer matches a difference.
 """
 import unittest
 

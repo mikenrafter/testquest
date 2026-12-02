@@ -40,13 +40,19 @@ Flake input:
 }
 ```
 
-Without Nix (requires Python 3.11.4 or later and `git`):
+Without Nix, use Python 3.11.4 or later, `git`, and `ast-grep-py`.
 
 ```sh
 git clone https://github.com/mikenrafter/testquest.git
-alias tq='python3 -I "$PWD/testquest/tq"' # use tq as below
+python3 -m venv testquest/.venv
+testquest/.venv/bin/python -m pip install ast-grep-py
+alias tq='"$PWD/testquest/.venv/bin/python" -I "$PWD/testquest/tq"'
 tq --help
 ```
+
+Without `ast-grep-py`, `tq lint` reports gating errors for checks that need it.
+`tq catches`, `tq risk`, and `tq log lint` stop with an error when they need
+the parser. Commands run with `--engine ast-grep` require it at startup.
 
 ## Usage
 
