@@ -278,6 +278,32 @@ class ReviewRound1Tests(TqCase):
         """)
         self.assertEqual(self.rows("lib.rs", rule="source-reading"), [("lib.rs", 4)])
 
+    def test_lint_compares_written_python_paths_by_normalized_spelling(self):
+        # WHY: `./gen.py` and `gen.py` name one file.
+        # catches: a written-path set compared by exact spelling
+        self.write("test_gen.py", """
+            def test_writes_and_reads_back():
+                with open("./gen.py", "w") as handle:
+                    handle.write("greeting = 'hello'")
+                assert "hello" in Path("gen.py").read_text()
+        """)
+        self.assertEqual(self.rows("test_gen.py", rule="source-reading"), [])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_compares_written_typescript_paths_by_normalized_spelling(self):
+        # WHY: `./gen.ts` and `gen.ts` name one file.
+        # catches: a written-path set compared by exact spelling
+        self.write("gen.test.ts", """
+            import {expect, test} from "vitest";
+            import * as fs from "node:fs";
+
+            test("writes and reads back", () => {
+                fs.writeFileSync("./gen.ts", "export const x = 1;");
+                expect(fs.readFileSync("gen.ts", "utf8")).toContain("export");
+            });
+        """)
+        self.assertEqual(self.rows("gen.test.ts", "--engine", "ast-grep", rule="source-reading"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
