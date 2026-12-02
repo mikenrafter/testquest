@@ -742,7 +742,10 @@ class LintTests(TqCase):
         product.unlink()
         truncated = self.write("banner.test.ts", """
             import {expect, test} from "vitest";
-            test("removes the banner", () => {
+            test("first removal", () => {
+                expect(render()).not.toContain("retired-banner");
+            });
+            test("truncated removal", () => {
                 expect(render()).not.toContain("retired-banner");
             });
         """)
@@ -754,7 +757,7 @@ class LintTests(TqCase):
         def parse_then_truncate(source, path, **options):
             parsed = ast_grep_lint.parse(source, path, **options)
             if path == truncated:
-                path.write_text("")
+                path.write_text("\n".join(source.splitlines()[:4]) + "\n")
             return parsed
 
         changes = history.ChangedTests(self.repo, "HEAD", parser=parse_then_truncate)
@@ -763,8 +766,8 @@ class LintTests(TqCase):
         except IndexError as error:
             self.fail(f"Lint raised while rereading a truncated test: {error}")
         self.assertEqual(
-            [(Path(row["path"]).name, row["rule"]) for row in findings if row["rule"] == "removed-absence"],
-            [("test_banner.py", "removed-absence")],
+            [(Path(row["path"]).name, row["line"]) for row in findings if row["rule"] == "removed-absence"],
+            [("banner.test.ts", 2), ("test_banner.py", 1)],
         )
 
     def test_lint_since_keeps_rename_and_recreated_path_as_separate_changes(self):
@@ -772,10 +775,12 @@ class LintTests(TqCase):
         # catches: M-129 treating the renamed destination as a new test after the old path is reused
         self.git("init", "-q")
         product = self.write("renderer.py", 'PANELS = ("moved-panel", "new-panel")\n')
-        self.write("test_panels.py", """
+        original = """
             def test_existing_panel_behavior():
                 assert "moved-panel" not in render()
-        """)
+        """
+        original += "            # Historical behavior checks moved with this file.\n" * 12
+        self.write("test_panels.py", original)
         self.commit("Ship the panels and a preexisting behavior test")
         self.git("mv", "test_panels.py", "test_archived.py")
         self.write("test_panels.py", """
@@ -986,6 +991,101 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD", "--engine", "ast-grep"),
                          [("renderer.test.ts", 3, "error")])
+
+    def test_removed_absence_reads_empty_span_from_nonempty_file(self):
+        # WHY: truncation can remove a later test while earlier text remains readable.
+        # catches: M-143 checking for an empty file instead of an empty span
+        from tq_rules.removed_absence import FileReader
+        from tq_rules.source import Test
+
+        path = self.write("checks.ts", "expect(render()).not.toContain('retired');\n")
+        retained = Test("retained", "retained", 1, 1, 1, span_columns=(0, 16))
+        missing = Test("missing", "missing", 5, 5, 7, span_columns=(0, 10))
+        reader = FileReader(path)
+        self.assertEqual(reader.lines(retained), "expect(render())")
+        try:
+            span = reader.lines(missing)
+        except IndexError as error:
+            self.fail(f"An empty span in a nonempty file raised: {error}")
+        self.assertEqual(span, "")
+
+    def test_lint_since_isolates_edited_rename_and_replacement_hunks(self):
+        # WHY: old-path additions cannot select unchanged lines in the moved test, and moved edits still need linting.
+        # catches: M-144 pooling hunk ranges, M-145 dropping the moved file, M-146 considering only committed replacements
+        for staged in (False, True):
+            with self.subTest(staged=staged):
+                self.repo = self.scratch / f"replacement-{staged}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                product = self.write("renderer.py", 'PANELS = ("moved-panel", "added-panel", "new-panel")\n')
+                original = """
+                    def test_existing_panel_behavior():
+                        assert "moved-panel" not in render()
+
+                    def test_keeps_active_layout():
+                        assert render_header() == "dashboard-header"
+                        assert render_sidebar() == "dashboard-sidebar"
+                        assert render_summary() == "quarterly-summary"
+                        assert render_footer() == "dashboard-footer"
+                """
+                original += "                    # Historical behavior checks moved with this file.\n" * 12
+                self.write("test_panels.py", original)
+                self.commit("Ship the original behavior tests")
+                self.git("mv", "test_panels.py", "test_archived.py")
+                self.write("test_archived.py", original + """
+                    def test_added_in_archive():
+                        assert "added-panel" not in render()
+                """)
+                self.write("test_panels.py", """
+                    def test_replacement_panel():
+                        assert "new-panel" not in replacement()
+                """)
+                self.git("add", "test_archived.py")
+                if staged:
+                    self.git("add", "test_panels.py")
+                product.unlink()
+
+                self.assertEqual(self.removed_absence_rows("HEAD"), [
+                    ("test_archived.py", 22, "error"), ("test_panels.py", 1, "error"),
+                ])
+
+    def test_lint_since_preserves_rename_evidence_when_source_path_is_reused(self):
+        # WHY: adding product code at the old path cannot turn the moved test's base copy into evidence.
+        # catches: M-147 preserving moved provenance only in ChangedTests
+        self.git("init", "-q")
+        test_source = """
+            import {expect, test} from "vitest";
+
+            test("omits internal markup", () => {
+                expect(render()).not.toContain("internal-panel");
+            });
+        """
+        test_source += "            // Markup checks moved with this source file.\n" * 12
+        self.write("src/panel_checks.ts", test_source)
+        product = self.write("renderer.py", 'PANELS = ("retired-panel", "live-panel")\n')
+        self.commit("Ship panels and a test under a non-test filename")
+        self.git("mv", "src/panel_checks.ts", "src/panel.test.ts")
+        self.write("src/panel_checks.ts", """
+            export const productionPanels = new Map([
+                ["live-panel", "service status"],
+                ["news-digest", "latest articles"],
+                ["release-schedule", "upcoming releases"],
+            ]);
+        """)
+        self.git("add", "src/panel_checks.ts")
+        product.unlink()
+        self.write("test_panels.py", """
+            def test_internal_panel():
+                assert "internal-panel" not in render()
+
+            def test_retired_panel():
+                assert "retired-panel" not in render()
+
+            def test_live_panel():
+                assert "live-panel" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_panels.py", 4, "error")])
 
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
