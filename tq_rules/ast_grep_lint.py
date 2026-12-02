@@ -266,11 +266,19 @@ class RustRecorder:
     def unobserved_callback(self):
         if any(use.kind == "check" for use in self.uses):
             return None
-        reads = {use.closures for use in self.uses if use.kind == "read"}
+        reads = [use for use in self.uses if use.kind == "read"]
         for use in self.uses:
-            if use.kind == "write" and use.closures and all(
-                    chain[:len(use.closures)] == use.closures for chain in reads):
-                return use.site
+            if use.kind != "write" or not use.closures:
+                continue
+            depth = len(use.closures)
+            if any(read.closures[:depth] != use.closures for read in reads):
+                continue
+            if use.node.kind() == "assignment_expression" and use.node.field("left").kind() in {
+                    "tuple_expression", "array_expression"} and any(
+                        read.closures == use.closures and read.operation_site < use.operation_site
+                        for read in reads):
+                continue
+            return use.site
         return None
 
 
