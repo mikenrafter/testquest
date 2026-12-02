@@ -810,6 +810,32 @@ class LintTests(TqCase):
         self.assertEqual(self.removed_absence_rows("HEAD", "tests/test_assets.py"),
                          [("tests/test_assets.py", 4, "error")])
 
+    def test_lint_since_uses_test_directory_boundaries_for_rename_evidence(self):
+        # WHY: a rename into a test directory reclassifies its old copy, while a similarly named product directory still supplies evidence.
+        # catches: M-131 classifying rename destinations by filename alone, M-132 matching substrings of directory names
+        self.git("init", "-q")
+        stable = "region=west\nsource=warehouse\ncategory=hardware\n"
+        self.write("web/input.txt", stable + "sample-catalog\n")
+        product = self.write("web/fixtures_archive/catalog.txt", "retired-catalog")
+        self.commit("Ship a catalog and a sample")
+
+        (self.repo / "web/__fixtures__").mkdir()
+        self.git("mv", "web/input.txt", "web/__fixtures__/input.txt")
+        self.write("web/__fixtures__/input.txt", stable + "updated-sample\n")
+        product.unlink()
+        self.write("test_catalog.py", """
+            def test_sample_catalog_is_gone():
+                assert "sample-catalog" not in render()
+
+            def test_retired_catalog_is_gone():
+                assert "retired-catalog" not in render()
+        """)
+        self.commit("Move the sample into fixtures and retire the catalog")
+        self.assertRegex(self.git("diff", "-M", "--name-status", "HEAD^", "HEAD"),
+                         r"(?m)^R\d+\tweb/input.txt\tweb/__fixtures__/input.txt$")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_catalog.py", 4, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
