@@ -459,6 +459,28 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 4, "error")])
 
+    def test_lint_since_keeps_product_code_with_changelog_prefix_as_evidence(self):
+        # WHY: a history module ships behavior while a changelog records past behavior.
+        # catches: M-118 excluding product code by changelog prefix alone
+        # reaches: when product history and its changelog both mention retired names, then only the changelog-only name flags
+        self.git("init", "-q")
+        source = self.write("renderer.py", 'PANELS = ("active-panel", "retired-panel")\n')
+        self.commit("Ship two panels")
+
+        source.unlink()
+        self.write("tq_rules/history.py", 'EVENTS = ("active-panel",)\n')
+        self.write("docs/changelog.md", "Removed retired-panel\n")
+        self.write("test_panels.py", """
+            def test_active_panel_is_gone():
+                assert "active-panel" not in render()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in render()
+        """)
+        self.commit("Keep active history and record the removal")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 4, "error")])
+
     def test_lint_since_checks_surviving_text_for_deleted_path_names(self):
         # WHY: deleting a path need not retire the name it shares with an active flag.
         # catches: M-106 deciding from path deletion alone
