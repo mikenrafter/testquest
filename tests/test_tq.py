@@ -31,6 +31,7 @@ RULES = {
     "removed-absence",
     "self-compare",
     "self-derived-expected",
+    "source-reading",
     "swallowed-assertion",
     "too-deep",
     "unawaited-navigation",

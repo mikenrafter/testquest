@@ -354,6 +354,49 @@ RULES = {
         ),
         command="lint",
     ),
+    "source-reading": Rule(
+        "The test reads a product source file and asserts on its text or syntax tree.",
+        "The source is the contract itself, such as a parity check between a hand-written SDK and its endpoints, "
+        "or reflection over types, and a call of the code cannot show it.",
+        Recipe(
+            (
+                "Call the code through its production entry point and assert on what it returns or does.",
+                "Assert the behaviour the source spelling was standing in for, so an implementation that merely contains the text fails.",
+                "Keep a source read only when the source is the contract, and say so with an allow comment.",
+            ),
+            "Reject moving the read into a helper, a fixture-named path or a variable the assertion still depends on.",
+            {
+                "py": ("""
+                    def test_banner_spelling():
+                        assert "dashboard" in Path("renderer.py").read_text()
+                    """, """
+                    def test_banner_renders():
+                        assert render() == "dashboard"
+                    """),
+                "rs": ("""
+                    #[test]
+                    fn banner_spelling() {
+                        assert!(include_str!("renderer.rs").contains("dashboard"));
+                    }
+                    """, """
+                    #[test]
+                    fn banner_renders() {
+                        assert_eq!(render(), "dashboard");
+                    }
+                    """),
+                "ts": ("""
+                    test("banner spelling", () => {
+                      expect(readFileSync("renderer.ts", "utf8")).toContain("dashboard");
+                    });
+                    """, """
+                    test("banner renders", () => {
+                      expect(render()).toBe("dashboard");
+                    });
+                    """),
+            },
+        ),
+        command="lint",
+    ),
     "micro-snapshot": Rule(
         "Several literal substring checks pin only parts of the same output.",
         "The fragments are independent facts that must survive rewording.",

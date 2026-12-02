@@ -83,6 +83,32 @@ def test_theme_uses_the_modern_stylesheet():
 
 **Exemptions.** Exempt when the absence is the contract itself, such as a file that must not ship. Suppress with `# tq: allow removed-absence REASON`.
 
+### `source-reading`
+
+Flags a test that reads the text of a product source file, or parses it into a syntax tree, and asserts on what it finds. It reads Python (`Path(...).read_text()`, `open(...)`, `inspect.getsource`, `ast.parse` of those), TypeScript and JavaScript (`readFileSync`, `ts.createSourceFile`, `ts.createProgram`) and Rust (`include_str!`, `fs::read_to_string`, `syn::parse_file`) tests.
+
+**Why it can pass on broken code.** A spelling in a file says nothing about whether the code runs. An implementation that contains the text but never executes it passes, and a correct rewrite that spells it differently fails.
+
+A read counts when the path is a literal (or a constant of the same test) naming code or markup, such as `.py`, `.ts`, `.rs`, `.html`, `.css`, `.sql` or `.sh`, and an assertion uses the value that was read or a syntax tree built from it. A read the assertions never use does not flag. These do not flag: a file the test writes itself, a file under `fixtures/`, `testdata/` or `__fixtures__/`, data such as JSON, YAML, CSV, TXT or images, and a path the test cannot resolve, such as a parameter or a helper's return value. A read at module scope or in `setUpClass` that a test asserts on is not followed. The finding sits on the test's header line, where `# tq: allow source-reading REASON` goes.
+
+Bad:
+
+```python
+def test_banner_spelling():
+    assert "dashboard" in Path("renderer.py").read_text()
+```
+
+Fix:
+
+```python
+def test_banner_renders():
+    assert render() == "dashboard"
+```
+
+**Relation to `removed-absence`.** A test that reads source to assert that a retired name is gone matches both rules, and `tq lint --since` reports both rows on the same line. Fixing the read (calling the code) usually removes both; each rule is suppressed on its own, so an allow for one does not hide the other.
+
+**Exemptions.** Exempt when the source is the contract, such as a parity check between a hand-written SDK and its endpoints, or reflection over types. Suppress with `# tq: allow source-reading REASON` with a reason of at least three words, for example `# tq: allow source-reading SDK methods must match endpoint routes`.
+
 ### `const-truth`
 
 Flags an assertion whose predicate always evaluates to true, such as `assert True`, `assert x == 1 or True`, or `assert!(true)`.

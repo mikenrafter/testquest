@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from itertools import groupby
 import re
 
-from . import removed_absence
+from . import removed_absence, source_reading
 from .rules import RULES, fix_for
 from .source import CollectionControls, finding, scan_paths
 
@@ -407,6 +407,8 @@ def find(paths, *, select=None, owners=None, parser=None):
             if test.issue_messages:
                 for issue, message in test.issue_messages.items():
                     messages.setdefault(issue, []).append(message)
+        for test in source_reading.hits(path, tests):
+            issues.add((test.line, "source-reading"))
         selected = selected_tests.get(path)
         if removed is not None and selected:
             for test, gone in removed_absence.hits(removed, path, selected):

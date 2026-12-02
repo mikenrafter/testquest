@@ -42,7 +42,8 @@ MIN_LITERAL = 4
 # Changelog-style documents. Known miss, accepted: a doc named newsletter.md also matches.
 CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release)[^.]*(?:\.(?:md|rst|txt|adoc))?", re.IGNORECASE)
 TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py|tests\.py")
-TEST_DIRECTORIES = {"fixtures", "testdata", "__fixtures__", "__tests__"}
+FIXTURE_DIRECTORIES = {"fixtures", "testdata", "__fixtures__"}
+TEST_DIRECTORIES = FIXTURE_DIRECTORIES | {"__tests__"}
 
 
 def is_test_path(path):
