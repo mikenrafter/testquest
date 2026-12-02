@@ -39,6 +39,7 @@ JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
 RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
 RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
 MIN_LITERAL = 4
+CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release).*", re.IGNORECASE)
 TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py")
 
 
@@ -75,15 +76,18 @@ class RemovedNames:
                      or name.startswith(path + "/") or f"/{path}/" in name]
             if known:
                 return not any((self.repository / name).exists() for name in known)
-        return self.has_evidence(text, self.ref, prefix=self.ref + ":") and not self.has_evidence(
-            text, "--untracked")
+        # `git grep --untracked` also applies ignore rules to tracked files, so the working
+        # tree takes two searches: tracked files (ignored or not), then untracked unignored ones.
+        return self.has_evidence(text, self.ref, prefix=self.ref + ":") and not (
+            self.has_evidence(text) or self.has_evidence(text, "--untracked"))
 
     def is_evidence(self, path):
-        return path not in self.inspected and not TEST_FILENAME.fullmatch(path.name)
+        return (path not in self.inspected and not TEST_FILENAME.fullmatch(path.name)
+                and not CHANGELOG_FILENAME.fullmatch(path.name))
 
-    def has_evidence(self, text, source, *, prefix=""):
+    def has_evidence(self, text, *source, prefix=""):
         try:
-            found = repo.git(self.repository, "grep", "-I", "-l", "-z", "-F", "-e", text, source, "--")
+            found = repo.git(self.repository, "grep", "-I", "-l", "-z", "-F", "-e", text, *source, "--")
         except subprocess.CalledProcessError as error:
             if error.returncode == 1:
                 return False
