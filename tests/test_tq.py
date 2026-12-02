@@ -836,6 +836,91 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_catalog.py", 4, "error")])
 
+    def test_lint_since_classifies_root_test_paths_by_exact_components(self):
+        # WHY: root test directories and tests.py are excluded, while similar product paths still supply evidence.
+        # catches: M-133 requiring a parent before test directories or tests.py, M-134 matching directory basenames or case variants, M-135 matching tests.py as a suffix
+        self.git("init", "-q")
+        for filename, literal in [
+            ("fixtures/payload.txt", "root-fixture"),
+            ("testdata/snapshot.txt", "root-testdata"),
+            ("__fixtures__/example.txt", "root-dunder"),
+            ("__tests__/checkout.js", "root-jest"),
+            ("tests.py", "root-django"),
+            ("contests.py", "retired-contest"),
+            ("src/fixtures", "retired-fixture-file"),
+            ("Fixtures/input.txt", "retired-case-variant"),
+        ]:
+            self.write(filename, f'ITEM = "{literal}"\n')
+        self.commit("Record framework and product inputs")
+        for filename in self.git("ls-files").splitlines():
+            (self.repo / filename).unlink()
+        self.write("test_boundaries.py", """
+            def test_fixture():
+                assert "root-fixture" not in render()
+
+            def test_testdata():
+                assert "root-testdata" not in render()
+
+            def test_dunder():
+                assert "root-dunder" not in render()
+
+            def test_jest():
+                assert "root-jest" not in render()
+
+            def test_django():
+                assert "root-django" not in render()
+
+            def test_contest():
+                assert "retired-contest" not in render()
+
+            def test_fixture_file():
+                assert "retired-fixture-file" not in render()
+
+            def test_case_variant():
+                assert "retired-case-variant" not in render()
+        """)
+        self.commit("Drop the inputs")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [
+            ("test_boundaries.py", 16, "error"),
+            ("test_boundaries.py", 19, "error"),
+            ("test_boundaries.py", 22, "error"),
+        ])
+
+    def test_lint_since_excludes_remaining_framework_files_from_current_evidence(self):
+        # WHY: untouched framework test files cannot keep removed product names alive.
+        # catches: M-136 applying the framework test classifier only to base evidence
+        self.git("init", "-q")
+        app = self.write("app.py", 'NAMES = ("retired-django", "retired-jest", "retired-testdata", "retired-dunder")\n')
+        self.write("accounts/tests.py", 'KEEP = "retired-django"\n')
+        self.write("web/__tests__/other.ts", 'const keep = "retired-jest";\n')
+        self.write("parser/testdata/remaining.txt", "retired-testdata\n")
+        self.write("client/__fixtures__/remaining.txt", "retired-dunder\n")
+        self.commit("Record product names and their test copies")
+        app.unlink()
+        self.write("test_removals.py", """
+            def test_django():
+                assert "retired-django" not in render()
+
+            def test_jest():
+                assert "retired-jest" not in render()
+
+            def test_testdata():
+                assert "retired-testdata" not in render()
+
+            def test_dunder():
+                assert "retired-dunder" not in render()
+
+            def test_never_shipped():
+                assert "never-shipped" not in render()
+        """)
+        self.commit("Remove the product names")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [
+            ("test_removals.py", 1, "error"), ("test_removals.py", 4, "error"),
+            ("test_removals.py", 7, "error"), ("test_removals.py", 10, "error"),
+        ])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
