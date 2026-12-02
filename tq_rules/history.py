@@ -87,11 +87,13 @@ class ChangedTests:
         self.parser = parser
         self.ref = repo.resolve(repository, ref)
         self.untracked = repo.untracked(repository)
-        self.removed = RemovedNames(repository, self.ref)
         self.changed = {
             new: (old, blob) for old, new, blob, _ in
             repo.differences(repository, self.ref, renames=True) if source_path(new) or (parser is not None and new.suffix in EXTENDED_LANGUAGES)
         }
+
+    def removed_names(self, selected_tests):
+        return RemovedNames(self.repository, self.ref, selected_tests)
 
     def __call__(self, path, tests):
         relative = Path(os.path.relpath(path, self.repository))

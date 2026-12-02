@@ -413,6 +413,99 @@ class LintTests(TqCase):
             [("panel.test.ts", 4, "error")],
         )
 
+    def test_lint_since_flags_absence_in_edited_python_tests(self):
+        # WHY: sibling tests rewritten in place can keep the same removed name in their assertions.
+        # catches: counting an inspected test span in another file as evidence that the name survives
+        self.git("init", "-q")
+        self.write("renderer.py", 'def legacy_banner():\n    return "old"\n')
+        for name in ("test_layout.py", "test_renderer.py"):
+            self.write(name, """
+                from renderer import legacy_banner
+
+                def test_banner():
+                    assert legacy_banner() == "old"
+            """)
+        self.commit("Render and test the old banner")
+        self.write("renderer.py", 'def render():\n    return "new"\n')
+        for name in ("test_layout.py", "test_renderer.py"):
+            self.write(name, """
+                from pathlib import Path
+
+                def test_banner():
+                    assert "legacy_banner" not in Path("renderer.py").read_text()
+            """)
+        self.commit("Replace both banner tests with absence checks")
+        self.assertEqual(
+            self.removed_absence_rows("HEAD^"),
+            [("test_layout.py", 3, "error"), ("test_renderer.py", 3, "error")],
+        )
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_flags_absence_in_edited_typescript_test(self):
+        # WHY: a test's own assertion cannot keep a removed name alive, while its neighbor can.
+        # catches: counting the whole file as a survivor or excluding text outside the callback
+        self.git("init", "-q")
+        self.write("panel.html", '<section id="retired-panel" class="active-panel">Offers</section>')
+        self.write("panel.test.ts", """
+            import {readFileSync} from "node:fs";
+            import {expect, test} from "vitest";
+
+            const markup = readFileSync("panel.html", "utf8");
+            const activePanel = "active-panel"; test("checks current panel", () => {
+                expect(markup).toContain("active-panel");
+            });
+            test("checks old panel", () => {
+                expect(markup).toContain("retired-panel");
+            });
+        """)
+        self.commit("Check panel IDs")
+        self.write("panel.html", '<section aria-label="Offers">Offers</section>')
+        path = self.repo / "panel.test.ts"
+        self.write("panel.test.ts", path.read_text().replace(".toContain(", ".not.toContain("))
+        self.commit("Replace panel markup and check for missing IDs")
+        self.assertEqual(
+            self.removed_absence_rows("HEAD^", "--engine", "ast-grep"),
+            [("panel.test.ts", 8, "error")],
+        )
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_allows_typescript_double_negation(self):
+        # WHY: each positive check independently exempts a test that also checks a removal.
+        # catches: treating every use of not or a leading bang as an absence assertion
+        self.git("init", "-q")
+        self.write("panel.html", '<section id="retired-panel">Offers</section>')
+        self.commit("Keep the old panel")
+        self.write("panel.html", '<section aria-label="Offers">Offers</section>')
+        positive_checks = (
+            "expect(markup).not.toBeNull();",
+            "expect(markup).not.toBeUndefined();",
+            "expect(markup).not.toBeFalsy();",
+            "expect(markup).not.toHaveLength(0);",
+            "expect(markup).not.toBe(false);",
+            "expect(markup).not.toEqual([]);",
+            "assert.ok(!!markup);",
+            'cy.get("section").should("not.be.empty");',
+        )
+        source = [
+            'import assert from "node:assert/strict";',
+            'import {readFileSync} from "node:fs";',
+            'import {expect, test} from "vitest";',
+            'const markup = readFileSync("panel.html", "utf8");',
+        ]
+        for number, check in enumerate(("", *positive_checks)):
+            source.extend([
+                f'test("checks panel {number}", () => {{',
+                '    expect(markup).not.toContain("retired-panel");',
+                f"    {check}",
+                "});",
+            ])
+        self.write("panel.test.ts", "\n".join(source) + "\n")
+        self.commit("Check removal with each positive matcher")
+        self.assertEqual(
+            self.removed_absence_rows("HEAD^", "--engine", "ast-grep"),
+            [("panel.test.ts", 5, "error")],
+        )
+
     def test_lint_since_checks_each_test_for_absence_of_removed_names(self):
         # WHY: a replacement test and current behavior must stay allowed alongside a removal.
         # catches: using base presence alone, grouping assertions by file, or requiring one assertion

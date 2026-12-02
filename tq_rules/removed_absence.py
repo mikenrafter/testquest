@@ -6,6 +6,7 @@ their source text with strings and comments masked. Other languages are not insp
 """
 
 import ast
+from itertools import accumulate
 import os
 from pathlib import Path
 import re
@@ -43,9 +44,11 @@ MIN_LITERAL = 4
 class RemovedNames:
     """Answer from Git whether a literal names a path or text the change removed."""
 
-    def __init__(self, repository, ref):
+    def __init__(self, repository, ref, selected_tests):
         self.repository = Path(repository)
         self.ref = ref
+        self.inspected = {Path(os.path.relpath(path, repository)): tests
+                          for path, tests in selected_tests.items() if tests}
         self.base = None
         self.changed = None
         self.cache = {}
@@ -86,13 +89,34 @@ class RemovedNames:
         return [os.fsdecode(name).removeprefix(prefix) for name in found.split(b"\0") if name]
 
     def still_has(self, name, text):
-        current = self.repository / self.changed.get(name, name)
-        if name not in self.changed:
+        current_name = Path(self.changed.get(name, name))
+        current = self.repository / current_name
+        tests = self.inspected.get(current_name)
+        if name not in self.changed and not tests:
             return current.exists()
         try:
-            return text in current.read_text(encoding="utf-8", errors="replace")
+            source = current.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return False
+        return any(text in segment for segment in outside_tests(source, tests)) if tests else text in source
+
+
+def outside_tests(source, tests):
+    """Yield the separate stretches of current text outside inspected test spans."""
+    offsets = list(accumulate(map(len, source.splitlines(keepends=True)), initial=0))
+    spans = []
+    for test in tests:
+        if test.span_columns is None:
+            spans.append((offsets[test.start - 1], offsets[test.end]))
+        else:
+            first, last = test.span_columns
+            spans.append((offsets[test.start - 1] + first, offsets[test.end - 1] + last))
+    cursor = 0
+    for start, end in sorted(spans):
+        if start > cursor:
+            yield source[cursor:start]
+        cursor = max(cursor, end)
+    yield source[cursor:]
 
 
 def literal_path(node):
@@ -329,19 +353,17 @@ def literals_between(text, strings, start, end):
 
 
 def js_matcher_absent(names, subject, argument):
-    negated = any(name == "not" for name, _ in names)
-    matcher = next((name for name, _ in reversed(names) if name not in JS_FILLER and name != "not"), "")
+    matcher = next((name for name in reversed(names) if name not in JS_FILLER and name != "not"), "")
     if not matcher or any(word in matcher for word in JS_THROWS):
         return False
-    if negated:
-        return True
-    if matcher in JS_ABSENT:
-        return True
+    inner_absent = matcher in JS_ABSENT
     if matcher in JS_LENGTH:
-        return argument == "0" or (matcher in {"length", "size"} and argument in {"0", ""})
-    if matcher in JS_EQUAL:
-        return argument in EMPTY_JS or (argument == "0" and bool(re.search(r"\.(?:length|size)\b|count", subject)))
-    return False
+        inner_absent = argument == "0" or (matcher in {"length", "size"} and argument == "")
+    elif matcher in JS_EQUAL:
+        inner_absent = argument in EMPTY_JS or (
+            argument == "0" and bool(re.search(r"\.(?:length|size)\b|count", subject))
+        )
+    return not inner_absent if "not" in names else inner_absent
 
 
 def js_assertions(text):
@@ -363,12 +385,12 @@ def js_assertions(text):
                 names.append((name[1], args))
             argument = next((args for _, args in reversed(names) if args is not None), "") or ""
             span = (opener, position)
-            absent = js_matcher_absent(names, subject, argument) if names else False
+            absent = js_matcher_absent([name for name, _ in names], subject, argument)
         else:
             name, span = match[2] or "ok", (opener, end)
             args = split_top(masked, opener + 1, end)
             if name == "ok":
-                absent = bool(args) and args[0].startswith("!") and not args[0].startswith("!=")
+                absent = bool(args) and args[0].startswith("!") and not args[0].startswith(("!=", "!!"))
             elif name in ASSERT_EQUAL and len(args) >= 2:
                 absent = args[1] in EMPTY_JS or (args[1] == "0" and bool(re.search(r"length|size|count", args[0])))
             else:
@@ -378,8 +400,14 @@ def js_assertions(text):
         start = match.end()
         verb = text[start:text.find(match[1], start)]
         begin = max(masked.rfind(";", 0, match.start()), masked.rfind("\n", 0, match.start()))
-        found.append((verb.startswith("not."),
-                      literals_between(text, strings, begin, closing(masked, masked.index("(", match.start())))))
+        opener = masked.index("(", match.start())
+        end = closing(masked, opener)
+        args = split_top(masked, opener + 1, end)
+        argument = args[1] if len(args) > 1 else ""
+        absent = verb.startswith("not.") and js_matcher_absent(
+            verb.split("."), masked[begin + 1:match.start()], argument,
+        )
+        found.append((absent, literals_between(text, strings, begin, end)))
     return found
 
 

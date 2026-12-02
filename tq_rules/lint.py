@@ -393,6 +393,12 @@ def find(paths, *, select=None, owners=None, parser=None):
     if select is not None:
         rows.clear()
     controls.finish()
+    removed_names = getattr(select, "removed_names", None)
+    selected_tests = {}
+    removed = None
+    if removed_names is not None:
+        selected_tests = {path: select(path, tests) for path, tests, _ in files if tests}
+        removed = removed_names(selected_tests)
     for path, tests, comments in files:
         issues = {issue for test in tests for issue in test.issues}
         issues.update((test.line, "guarded-assert") for test in tests if test.guarded)
@@ -401,10 +407,8 @@ def find(paths, *, select=None, owners=None, parser=None):
             if test.issue_messages:
                 for issue, message in test.issue_messages.items():
                     messages.setdefault(issue, []).append(message)
-        selected = None
-        removed = getattr(select, "removed", None)
-        if removed is not None and tests:
-            selected = select(path, tests)
+        selected = selected_tests.get(path)
+        if removed is not None and selected:
             for test, gone in removed_absence.hits(removed, path, selected):
                 issues.add((test.line, "removed-absence"))
                 messages.setdefault((test.line, "removed-absence"), []).append(
