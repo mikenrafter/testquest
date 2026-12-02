@@ -14,7 +14,7 @@ from .ast_grep import (
     Expansion,
     CALLS, COMMENTS, FUNCTIONS, MEMBERS, NAMES, RUST_ASSERTIONS, SCOPES, Call, Syntax,
     attribute_name, attributes, children, line, location, macro_name, macro_tree, namespace,
-    offset, opposite, parts, query, shape, split_operands, syntax_errors, unwrap,
+    offset, opposite, parts, query, rust_imports, shape, split_operands, syntax_errors, unwrap,
 )
 from .source import Test, project_root
 
@@ -2042,6 +2042,8 @@ class Flow:
             if len(entries) != 1 and self.syntax.language != "rust":
                 continue
             _, value = entries[0]
+            if self.syntax.language == "rust" and value.inside(kind="closure_expression"):
+                continue
             raw = rust_numeric_value(literal(self.syntax, value))
             if raw in ([], (), {}, False, 0):
                 recorders[name] = "empty" if type(raw) in {list, tuple, dict} else "counter"
@@ -2067,7 +2069,8 @@ class Flow:
         for node, call in calls:
             site = self.syntax.absolute(node)
             receiver = self.recorder_path(call.receiver, site)
-            if receiver in recorders and call.method in RECORDING:
+            if receiver in recorders and call.method in RECORDING and (
+                    self.syntax.language != "rust" or not self.closure_local(node, receiver)):
                 writes[receiver].append((site, node))
             for index, arg in enumerate(call.arguments):
                 if arg.kind() == "keyword_argument":
@@ -2106,6 +2109,7 @@ class Flow:
         if self.syntax.language == "rust":
             self.file.recorder_witnesses.update((producer, slot) for producer, slot, _ in controlled
                                                if producer in self.file.functions)
+        reported_writes = set()
         for name in recorders.keys() - positive.keys():
             if name in negative and recorders[name] == "empty":
                 if self.is_failure_collector(writes[name]) and not inputs[name]:
@@ -2125,13 +2129,16 @@ class Flow:
             elif name in writes and name not in negative:
                 methods = {parts(call.receiver) for _, call in calls if call.method not in RECORDING}
                 if name not in methods and not self.is_read_in_checks(name) and not self.serialized(name):
-                    callback_write = next((site for site, node in writes[name]
-                                           if any(parent.kind() in {callback_kind, "function_definition"}
-                                                  for parent in node.ancestors()
-                                                  if offset(parent) > offset(self.body))), None)
-                    if callback_write is not None:
-                        yield self.file.line_at(callback_write)
-        yield from self.unobserved_callback_writes(recorders)
+                    for site, node in writes[name]:
+                        if not any(parent.kind() in {callback_kind, "function_definition"}
+                                   for parent in node.ancestors() if offset(parent) > offset(self.body)):
+                            continue
+                        if self.syntax.language == "rust":
+                            reported_writes.add(site)
+                            site = self.callback_site(self.syntax, self.body, node)
+                        yield self.file.line_at(site)
+                        break
+        yield from self.unobserved_callback_writes(recorders, reported_writes)
         self.detector_absences(observations)
 
     def _deleted_or_shrunk(self, name, checks, calls):
@@ -2179,7 +2186,52 @@ class Flow:
                     return True
         return False
 
-    def unobserved_callback_writes(self, recorders):
+    def closure_local(self, node, name):
+        def binds(pattern):
+            return pattern is not None and any(parts(identifier) == name
+                                               for identifier in query(pattern, "identifier"))
+
+        for parent in node.ancestors():
+            if parent.kind() == "closure_expression":
+                parameters = parent.field("parameters")
+                if parameters is not None and any(
+                        binds(parameter.field("pattern") if parameter.kind() == "parameter" else parameter)
+                        for parameter in children(parameters)):
+                    return True
+            elif parent.inside(kind="closure_expression"):
+                kind = parent.kind()
+                if kind == "block":
+                    for declaration in children(parent):
+                        if offset(declaration) >= offset(node):
+                            break
+                        if (declaration.kind() == "let_declaration"
+                                and declaration.range().end.index <= offset(node)
+                                and binds(declaration.field("pattern"))):
+                            return True
+                elif kind in {"for_expression", "match_arm"}:
+                    body = parent.field("body") if kind == "for_expression" else parent.field("value")
+                    if body is not None and offset(body) <= offset(node) and binds(parent.field("pattern")):
+                        return True
+                elif kind in {"if_expression", "while_expression"}:
+                    condition = parent.field("condition")
+                    body = parent.field("consequence") if kind == "if_expression" else parent.field("body")
+                    if (condition is not None and body is not None
+                            and offset(body) <= offset(node) < body.range().end.index
+                            and any(binds(clause.field("pattern")) for clause in query(condition, "let_condition"))):
+                        return True
+        return False
+
+    def callback_site(self, syntax, body, node):
+        for parent in node.ancestors():
+            if parent.kind() != "closure_expression":
+                continue
+            for owner in parent.ancestors():
+                if owner.kind() == "call_expression" and offset(owner) >= offset(body):
+                    return syntax.absolute(owner)
+            break
+        return syntax.absolute(node)
+
+    def unobserved_callback_writes(self, recorders, reported_writes):
         closures, assignments = (
             (("lambda", "function_definition"), ("assignment", "augmented_assignment"))
             if self.syntax.language == "python" else
@@ -2208,8 +2260,9 @@ class Flow:
                         continue
                     site = syntax.absolute(statement)
                     if syntax.language == "rust":
-                        site = next((syntax.absolute(parent) for parent in closure.ancestors()
-                                     if parent.kind() == "call_expression" and offset(parent) >= offset(body)), site)
+                        if site in reported_writes or self.closure_local(statement, name):
+                            continue
+                        site = self.callback_site(syntax, body, statement)
                     reported.add(self.file.line_at(outer_site if outer_site is not None else site))
         yield from sorted(reported)
 
@@ -2456,28 +2509,12 @@ class File:
                     table[(*owner, *name)].append(value)
         self.constants = {name: entries[0] for name, entries in table.items() if len(entries) == 1}
 
-    def index_rust_import(self, node, scope, prefix=()):
-        if node is None:
-            return
-        kind = node.kind()
-        if kind == "scoped_use_list":
-            self.index_rust_import(node.field("list"), scope, (*prefix, *parts(node.field("path"))))
-        elif kind == "use_list":
-            for child in children(node):
-                self.index_rust_import(child, scope, prefix)
-        elif kind == "use_wildcard":
-            base = next(iter(children(node)), None)
-            self.glob_imports[scope].append((*prefix, *parts(base)))
-        elif kind == "use_as_clause":
-            path = (*prefix, *parts(node.field("path")))
-            alias = child_text(node.field("alias"))
-            if path and alias:
-                self.imports[(*scope, alias)] = path
-        elif path := parts(node):
-            if path == ("self",) and prefix:
-                self.imports[(*scope, prefix[-1])] = prefix
+    def index_rust_import(self, node, scope):
+        for path, alias in rust_imports(node):
+            if alias is None:
+                self.glob_imports[scope].append(path)
             else:
-                self.imports[(*scope, path[-1])] = (*prefix, *path)
+                self.imports[(*scope, alias)] = path
 
     def constant(self, name, scope):
         definition = self.fixture_definition(name, scope, "constants")

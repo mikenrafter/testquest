@@ -71,6 +71,30 @@ def parts(node):
     return ()
 
 
+def rust_imports(node, prefix=()):
+    """Yield each imported path and its local name, or None for a glob."""
+    if node is None:
+        return
+    kind = node.kind()
+    if kind == "scoped_use_list":
+        yield from rust_imports(node.field("list"), (*prefix, *parts(node.field("path"))))
+    elif kind == "use_list":
+        for child in children(node):
+            yield from rust_imports(child, prefix)
+    elif kind == "use_wildcard":
+        yield (*prefix, *parts(next(iter(children(node)), None))), None
+    elif kind == "use_as_clause":
+        path = (*prefix, *parts(node.field("path")))
+        alias = node.field("alias")
+        if path and alias is not None:
+            yield path, alias.text()
+    elif path := parts(node):
+        if path == ("self",) and prefix:
+            yield prefix, prefix[-1]
+        else:
+            yield (*prefix, *path), path[-1]
+
+
 def macro_tree(node):
     return next((child for child in children(node) if child.kind() == "token_tree"), None)
 

@@ -58,15 +58,14 @@ def rust_inventory(source, path, module):
         syntax = parse(source, "rust")
     except SyntaxUnavailable as error:
         raise ValueError(f"Cannot inventory {path}: {error}") from error
-    from .ast_grep import namespace, query
+    from .ast_grep import namespace, query, rust_imports
     from .ast_grep_lint import File
 
     file = File(source, "rust", path, syntax=syntax)
     imports = {
-        target[1:] for target in file.imports.values() if target[:1] == ("crate",)
+        target[1:] for node in query(syntax.root, "use_declaration")
+        for target, _ in rust_imports(node.field("argument")) if target[:1] == ("crate",)
     }
-    imports.update(target[1:] for paths in file.glob_imports.values()
-                   for target in paths if target[:1] == ("crate",))
     imports.update((*module, *namespace(node), node.field("name").text())
                    for node in query(syntax.root, "mod_item")
                    if node.field("body") is None and node.field("name") is not None)
