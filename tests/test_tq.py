@@ -394,6 +394,63 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 6, "error")])
 
+    def test_lint_since_checks_surviving_text_for_deleted_path_names(self):
+        # WHY: deleting a path need not retire the name it shares with an active flag.
+        # catches: M-106 deciding from path deletion alone
+        # reaches: when two plugin directories disappear, then only the name without surviving text flags
+        self.git("init", "-q")
+        beta = self.write("plugins/beta/plugin.py", "ACTIVE = False\n")
+        old = self.write("plugins/preview/plugin.py", "ACTIVE = True\n")
+        self.write("flags.py", 'FLAGS = {"beta": False}\n')
+        self.commit("Keep two plugins and a beta flag")
+
+        beta.unlink()
+        old.unlink()
+        self.write("test_plugins.py", """
+            from pathlib import Path
+
+            def test_beta_is_gone():
+                assert "beta" not in Path("plugins.txt").read_text()
+
+            def test_preview_is_gone():
+                assert "preview" not in Path("plugins.txt").read_text()
+        """)
+        self.commit("Remove the plugin directories")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_plugins.py", 6, "error")])
+
+    def test_lint_since_excludes_old_path_of_test_renamed_to_test_filename(self):
+        # WHY: a test's old path can look like production evidence before its filename is corrected.
+        # catches: M-107 checking only current test paths against base evidence
+        # reaches: when a tracked check gets a test filename, then its old copy cannot prove a removal
+        self.git("init", "-q")
+        self.write("tests/panel_checks.ts", """
+            import {expect, test} from "vitest";
+
+            test("skips internal markup", () => {
+                expect(render()).not.toContain("internal-panel");
+            });
+        """)
+        live = self.write("panels.txt", "retired-panel\n")
+        self.commit("Keep a panel and its internal markup check")
+
+        self.git("mv", "tests/panel_checks.ts", "tests/panel.test.ts")
+        live.unlink()
+        self.write("test_panels.py", """
+            from pathlib import Path
+
+            def test_internal_panel_is_gone():
+                assert "internal-panel" not in Path("current.txt").read_text()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in Path("current.txt").read_text()
+        """)
+        self.commit("Rename the TypeScript test and remove the retired panel")
+        self.assertIn("R100\ttests/panel_checks.ts\ttests/panel.test.ts",
+                      self.git("diff", "-M", "--name-status", "HEAD^", "HEAD").splitlines())
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 6, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
