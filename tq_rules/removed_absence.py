@@ -37,7 +37,7 @@ JS_STATEMENT = re.compile(r"(?<![\w$.])(?:(expect)|assert(?:\.(\w+))?)\s*\(")
 JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
 RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
 RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
-MIN_LITERAL = 3
+MIN_LITERAL = 4
 
 
 class RemovedNames:
@@ -54,7 +54,8 @@ class RemovedNames:
         if self.base is None:
             listing = repo.git(self.repository, "ls-tree", "-r", "--name-only", "-z", self.ref)
             self.base = [os.fsdecode(name) for name in listing.split(b"\0") if name]
-            self.changed = {str(old) for old, _, _, _ in repo.differences(self.repository, self.ref)}
+            self.changed = {str(old): new for old, new, _, _
+                            in repo.differences(self.repository, self.ref, renames=True)}
 
     def __call__(self, literal):
         if literal not in self.cache:
@@ -85,7 +86,7 @@ class RemovedNames:
         return [os.fsdecode(name).removeprefix(prefix) for name in found.split(b"\0") if name]
 
     def still_has(self, name, text):
-        current = self.repository / name
+        current = self.repository / self.changed.get(name, name)
         if name not in self.changed:
             return current.exists()
         try:
@@ -94,9 +95,26 @@ class RemovedNames:
             return False
 
 
+def literal_path(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        right = literal_path(node.right)
+        if right is not None:
+            return str(Path(literal_path(node.left) or "", right))
+    if isinstance(node, ast.Call) and call_name(node) == "Path" and node.args and not node.keywords:
+        parts = [literal_path(arg) for arg in node.args]
+        if all(part is not None for part in parts):
+            return str(Path(*parts))
+    return None
+
+
 def strings_of(node):
-    return [part.value for part in ast.walk(node)
-            if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+    if (path := literal_path(node)) is not None:
+        yield path
+    else:
+        for child in ast.iter_child_nodes(node):
+            yield from strings_of(child)
 
 
 def empty_literal(node):
@@ -204,7 +222,7 @@ def python_assertions(function):
     found = []
     for node in own_nodes(function):
         if isinstance(node, ast.Assert):
-            found.append((python_absent(node.test), strings_of(node)))
+            found.append((python_absent(node.test), strings_of(node.test)))
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
             call = node.value
             name = call_name(call)
@@ -402,7 +420,12 @@ class FileReader:
         self.tree = None
 
     def lines(self, test):
-        return "\n".join(self.text.splitlines()[test.start - 1:test.end])
+        span = self.text.splitlines()[test.start - 1:test.end]
+        if test.span_columns is not None:
+            first, last = test.span_columns
+            span[-1] = span[-1][:last]
+            span[0] = span[0][first:]
+        return "\n".join(span)
 
 
 def assertions(reader, test):
