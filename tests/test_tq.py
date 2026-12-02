@@ -1645,6 +1645,48 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 4, "error")])
 
+    def test_lint_gates_python_tokenize_open_used_by_assertions(self):
+        # WHY: tokenize.open reads product source without a built-in open or Path read.
+        # catches: M-183 missing tokenize.open as a product source read
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("testdata/example.py", "def sample(): pass\n")
+        self.write("test_tokens.py", """
+            import tokenize
+
+            def test_product_tokens():
+                with tokenize.open("renderer.py") as source:
+                    tokens = list(tokenize.generate_tokens(source.readline))
+                assert any(token.string == "render" for token in tokens)
+
+            def test_fixture_tokens():
+                with tokenize.open("testdata/example.py") as source:
+                    tokens = list(tokenize.generate_tokens(source.readline))
+                assert any(token.string == "sample" for token in tokens)
+        """)
+
+        output = json.loads(self.tq("lint", "test_tokens.py", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(3, "error")])
+
+    def test_lint_distinguishes_static_python_fixture_written_in_same_test(self):
+        # WHY: a literal code path is exempt when the test writes its fixture there.
+        # catches: M-186 ignoring writes to statically resolved source paths
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+
+            def test_generated_source():
+                fixture = Path("generated_demo.py")
+                fixture.write_text("greeting = 'hello'")
+                assert "hello" in fixture.read_text()
+
+            def test_product_source():
+                assert "dashboard" in Path("renderer.py").read_text()
+        """)
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(8, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
