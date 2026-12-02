@@ -2635,6 +2635,12 @@
    "also": [],
    "source": "pub fn detect_entrypoints(files: &[ParsedFile]) -> Vec<Entrypoint> {\n    let mut entrypoints = Vec::new();\n    for file in files {\n        detect_file_entrypoints(file, &mut entrypoints);\n    }\n    // Deduplicate by (file, symbol) pair\n    entrypoints.sort_by(|a, b| (&a.file, &a.symbol).cmp(&(&b.file, &b.symbol)));\n    entrypoints.dedup_by(|a, b| a.file == b.file && a.symbol == b.symbol);\n    entrypoints\n}\n\n/// Detect all entrypoints from IR files (declarative query engine / IR path).\n///\n/// Converts IR files to ParsedFile and delegates to the existing detection logic.\n/// The entrypoint detection heuristics operate on the same fields available in both\n/// representations, so results are identical.\npub fn detect_entrypoints_ir(files: &[IrFile]) -> Vec<Entrypoint> {\n    let parsed: Vec<ParsedFile> = files.iter().map(|f| f.to_parsed_file()).collect();\n    detect_entrypoints(&parsed)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    mod ir_parity {\n        use super::*;\n        #[test]\n        fn test_ir_parity_empty() {\n            let from_parsed = detect_entrypoints(&[]);\n            let from_ir = detect_entrypoints_ir(&[]);\n            assert_eq!(from_parsed.len(), from_ir.len());\n            assert!(from_ir.is_empty());\n        }\n    }\n}\n",
    "rows": []
+  },
+  "p1/corpus/callback-state": {
+   "origin": "polara-port game/src/play/bot_table.rs:105, callback state remaining after format capture fix",
+   "also": [],
+   "source": "#[test]\n#[ignore = \"diagnostic tool\"]\nfn print_count_across_steps() {\n    let (mut previous, mut active) = (0u32, false);\n    let (mut hits, mut misses) = (0, 0);\n    run(|event| {\n        if active && event.value() > previous {\n            hits += 1;\n        } else {\n            misses += 1;\n        }\n        (previous, active) = (event.value(), event.is_active());\n    });\n    println!(\"{hits},{misses}\");\n}\n",
+   "rows": []
   }
  },
  "labels": [
