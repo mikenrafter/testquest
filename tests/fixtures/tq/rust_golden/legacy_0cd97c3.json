@@ -2641,6 +2641,43 @@
    "also": [],
    "source": "#[test]\n#[ignore = \"diagnostic tool\"]\nfn print_count_across_steps() {\n    let (mut previous, mut active) = (0u32, false);\n    let (mut hits, mut misses) = (0, 0);\n    run(|event| {\n        if active && event.value() > previous {\n            hits += 1;\n        } else {\n            misses += 1;\n        }\n        (previous, active) = (event.value(), event.is_active());\n    });\n    println!(\"{hits},{misses}\");\n}\n",
    "rows": []
+  },
+  "p2/read-before-overwrite": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn destructured_state_is_clean() {\n    let (mut previous, mut seen) = (0u32, false);\n    let mut hits = 0;\n    run(|event| {\n        if seen && event.value() > previous { hits += 1; }\n        (previous, seen) = (event.value(), true);\n    });\n    assert_eq!(hits, 2);\n}\n\n#[test]\nfn plain_state_assignment() {\n    let mut previous = 0u32;\n    let mut hits = 0;\n    run(|event| {\n        if event.value() > previous { hits += 1; }\n        previous = event.value();\n    });\n    assert_eq!(hits, 2);\n}\n\n#[test]\nfn two_plain_state_assignments() {\n    let mut previous = 0u32;\n    let mut seen = false;\n    let mut hits = 0;\n    run(|event| {\n        if seen && event.value() > previous { hits += 1; }\n        previous = event.value();\n        seen = true;\n    });\n    assert_eq!(hits, 2);\n}\n\n",
+   "rows": []
+  },
+  "p2/read-before-update": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn compound_state_after_read() {\n    let mut total = 0;\n    let mut hits = 0;\n    run(|event| {\n        if total > 10 { hits += 1; }\n        total += event.value();\n    });\n    assert_eq!(hits, 2);\n}\n\n#[test]\nfn guarded_push() {\n    let mut log = Vec::new();\n    run(|x| {\n        if log.len() < 3 {\n            log.push(x);\n        }\n    });\n    assert!(done());\n}\n",
+   "rows": []
+  },
+  "p2/read-after-write": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn read_after_plain_write() {\n    let mut last = 0u32;\n    run(|v| {\n        last = v;\n        use_it(last);\n    });\n    assert!(done());\n}\n\n#[test]\nfn read_after_destructured_write() {\n    let (mut a, mut b) = (0u32, 0u32);\n    run(|v| {\n        (a, b) = (v, 1);\n        use_it(a, b);\n    });\n    assert!(done());\n}\n",
+   "rows": []
+  },
+  "p2/bare-writes": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn bare_counter() {\n    let mut calls = 0;\n    run(|| calls += 1); // flag here\n    assert!(done());\n}\n\n#[test]\nfn bare_push() {\n    let mut log = Vec::new();\n    run(|x| log.push(x)); // flag here\n    assert!(done());\n}\n\n#[test]\nfn bare_mutable_borrow() {\n    let mut log = Vec::new();\n    run(|x| collect(&mut log, x)); // flag here\n    assert!(done());\n}\n\n#[test]\nfn bare_nested_counter() {\n    let mut calls = 0;\n    outer(|| inner(|| calls += 1)); // flag here\n    assert!(done());\n}\n\n#[test]\nfn consumed_mutable_borrow_is_one_statement() {\n    let mut log = Vec::new();\n    run(|x| append(&mut log, x).unwrap()); // flag here\n    assert!(done());\n}\n\n#[test]\nfn read_on_assignment_rhs_is_one_statement() {\n    let mut calls = 0;\n    run(|| calls = calls + 1); // flag here\n    assert!(done());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     4
+    ],
+    [
+     "absence-no-control",
+     11
+    ],
+    [
+     "absence-no-control",
+     25
+    ]
+   ]
   }
  },
  "labels": [

@@ -454,6 +454,20 @@ class GatingRules(TqCase):
         source = load_golden()["cases"]["p1/macro_tokens"]["source"]
         self.check_rows("macro_tokens.rs", source, "absence-no-control")
 
+    def test_rust_callback_state_is_read_in_another_statement(self):
+        # WHY: a callback uses carried state even when nothing outside the callback reads it.
+        # catches: requiring read-before-write or a specific assignment or recording form
+        cases = load_golden()["cases"]
+        self.check_rows("overwrite.rs", cases["p2/read-before-overwrite"]["source"], "absence-no-control")
+        self.check_rows("accumulate.rs", cases["p2/read-before-update"]["source"], "absence-no-control")
+        self.check_rows("read_after.rs", cases["p2/read-after-write"]["source"], "absence-no-control")
+
+    def test_rust_callback_writes_still_need_a_separate_read(self):
+        # WHY: a write and a read implied by the same operation do not prove a recorder is observed.
+        # catches: treating assignment RHS reads or consumed mutable arguments as separate statements
+        source = load_golden()["cases"]["p2/bare-writes"]["source"]
+        self.check_rows("bare_writes.rs", source, "absence-no-control")
+
     def test_python_self_compare(self):
         # WHY: aliases add no independent expected value, while deliberate repeat calls can.
         # catches: resolving distinct calls as aliases or ignoring rebinding and field writes
