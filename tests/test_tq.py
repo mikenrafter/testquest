@@ -1593,6 +1593,24 @@ class LintTests(TqCase):
         self.assertEqual(self.removed_absence_rows("HEAD", "--engine", "ast-grep"),
                          [("assets.test.ts", 7, "error")])
 
+    def test_history_inventory_handles_empty_column_bounded_span(self):
+        # WHY: a stale parser span must not break the inventory of valid sibling tests.
+        # catches: M-181 indexing a column-bounded span with no lines
+        from unittest.mock import patch
+        from tq_rules import history
+        from tq_rules.source import Test
+
+        path = Path("suite.rs")
+        stable = Test("stable", "stable", 1, 1, 1, qualified="stable", span_columns=(0, 6))
+        stale = Test("stale", "stale", 5, 5, 6, qualified="stale", span_columns=(0, 8))
+        with patch.object(history, "scan_blobs", return_value=[(path, [stable, stale], [], ["stable"])]):
+            try:
+                versions = history.inventory(self.repo, {path: "blob"})
+            except IndexError as error:
+                self.fail(f"An empty test span interrupted inventory: {error}")
+
+        self.assertIn("suite.rs::stable", versions)
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
