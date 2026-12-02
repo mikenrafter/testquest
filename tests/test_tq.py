@@ -1378,6 +1378,110 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
 
+    def test_lint_tracks_python_source_values_through_locals_and_reflection(self):
+        # WHY: readings bound to locals or obtained through inspect still inspect implementation when asserted on.
+        # catches: M-167 requiring inline Path reads or an AST call with open, M-168 missing inspect.getsource, M-169 flagging a read unused by assertions
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            import inspect
+            from pathlib import Path
+            from renderer import render
+
+            def test_path_local():
+                path = "renderer.py"
+                text = Path(path).read_text()
+                assert "dashboard" in text
+
+            def test_open_plain_text():
+                with open("renderer.py") as source:
+                    assert "dashboard" in source.read()
+
+            def test_inspected_source():
+                assert "dashboard" in inspect.getsource(render)
+
+            def test_reads_but_checks_output():
+                with open("renderer.py") as source:
+                    text = source.read()
+                assert render() == "dashboard"
+
+            def test_dynamic_path(path):
+                assert "dashboard" in Path(path).read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(5, "error"), (10, "error"), (14, "error")])
+
+    def test_lint_classifies_python_read_paths_by_extension_and_directory(self):
+        # WHY: fixture status is a path-component boundary and markup is product source.
+        # catches: M-170 exempting fixture substrings or missing testdata/, M-171 treating HTML as data or YAML and CSV as code
+        self.write("fixture_loader.py", "def load(): return 'ready'\n")
+        self.write("templates/index.html", "<h1>Dashboard</h1>\n")
+        self.write("testdata/example.py", "def sample(): pass\n")
+        self.write("config.yaml", "port: 8080\n")
+        self.write("rates.csv", "currency,rate\nusd,1\n")
+        self.write("test_paths.py", """
+            from pathlib import Path
+
+            def test_product_module():
+                assert "ready" in Path("fixture_loader.py").read_text()
+
+            def test_product_markup():
+                assert "Dashboard" in Path("templates/index.html").read_text()
+
+            def test_fixture():
+                assert "sample" in Path("testdata/example.py").read_text()
+
+            def test_yaml():
+                assert "8080" in Path("config.yaml").read_text()
+
+            def test_csv():
+                assert "usd" in Path("rates.csv").read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_paths.py", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(3, "error"), (6, "error")])
+
+    def test_lint_source_reading_requires_valid_rule_specific_allow(self):
+        # WHY: gating source-reading follows the normal allow syntax and stays independent of other rules.
+        # catches: M-172 accepting short reasons or suppressions addressed to a different rule
+        self.git("init", "-q")
+        self.write("renderer.py", "def legacy_banner(): return 'old'\n")
+        self.commit("Ship the legacy banner")
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+
+            def test_short_reason():  # tq: allow source-reading parity check
+                assert "dashboard" in Path("renderer.py").read_text()
+
+            def test_other_rule():  # tq: allow removed-absence legacy banner must never ship
+                assert "legacy_banner" not in Path("renderer.py").read_text()
+        """)
+        self.commit("Replace the banner")
+
+        output = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(1,)))
+        self.assertEqual(sorted((row["line"], row["rule"], row["level"]) for row in output["findings"]
+                                if row["rule"] in {"source-reading", "invalid-suppression"}),
+                         [(3, "invalid-suppression", "error"), (3, "source-reading", "error"),
+                          (6, "source-reading", "error")])
+        self.assertEqual([(row["line"], row["rule"]) for row in output["suppressed"]],
+                         [(6, "removed-absence")])
+
+    def test_lint_source_reading_keeps_tq_tests_clean(self):
+        # WHY: tq's own tests legitimately read temporary fixtures and data.
+        # catches: M-173 reporting source-reading on tq's own fixture checks
+        self.tq("rules", "source-reading")
+        engines = ["legacy"]
+        if importlib.util.find_spec("ast_grep_py"):
+            engines.append("ast-grep")
+        for engine in engines:
+            with self.subTest(engine=engine):
+                output = json.loads(self.tq("lint", ROOT / "tests", "--engine", engine,
+                                            "--json", code=(0, 1)))
+                self.assertEqual([row for row in output["findings"] if row["rule"] == "source-reading"], [])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
