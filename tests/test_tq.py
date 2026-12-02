@@ -1087,6 +1087,73 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD"), [("test_panels.py", 4, "error")])
 
+    def test_lint_since_flags_removed_rust_name_in_same_file_as_test_module(self):
+        # WHY: an in-file cfg(test) module shares a source file with product code.
+        # catches: M-149 excluding all text in a Rust file just because it also contains tests
+        self.git("init", "-q")
+        source = self.write("lib.rs", """
+            pub fn render() -> &'static str { "retired-banner" }
+
+            #[cfg(test)]
+            mod tests {
+                use super::render;
+
+                #[test]
+                fn removes_banner() {
+                    assert!(render().contains("retired-banner"));
+                }
+
+                #[test]
+                fn expects_hidden_sample() {
+                    assert!(!render().contains("never-shipped"));
+                }
+            }
+        """)
+        self.commit("Ship the old banner and in-file tests")
+        source.write_text(source.read_text().replace('str { "retired-banner" }', 'str { "active-banner" }')
+                          .replace('assert!(render().contains', 'assert!(!render().contains'))
+        self.commit("Replace the banner")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
+
+    def test_lint_since_keeps_rust_tests_with_double_negation_and_nonempty_checks(self):
+        # WHY: an assertion that proves a value is true or nonempty is a positive control.
+        # catches: M-150 treating double negation as absence, M-151 treating a negated emptiness check as absence
+        self.git("init", "-q")
+        source = self.write("lib.rs", """
+            pub fn render() -> &'static str { "retired-banner" }
+        """)
+        self.commit("Ship the old banner")
+        source.write_text(textwrap.dedent("""
+            pub fn render() -> &'static str { "active-banner" }
+
+            #[cfg(test)]
+            mod tests {
+                use super::render;
+
+                #[test]
+                fn only_checks_absence() {
+                    assert!(!render().contains("retired-banner"));
+                }
+
+                #[test]
+                fn also_checks_truth() {
+                    assert!(!render().contains("retired-banner"));
+                    let active = render().contains("active-banner");
+                    assert!(!!active);
+                }
+
+                #[test]
+                fn also_checks_nonempty() {
+                    assert!(!render().contains("retired-banner"));
+                    assert!(!render().is_empty());
+                }
+            }
+        """).lstrip("\n"))
+        self.commit("Replace the banner and test the current result")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
