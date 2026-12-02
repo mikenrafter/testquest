@@ -221,6 +221,67 @@ class GatingRules(TqCase):
             }
             """, "absence-no-control")
 
+    def test_rust_callback_recorders_respect_closure_scope(self):
+        self.check_rows("checks.rs", """
+            #[test]
+            fn sums_rows() {
+                let rows = vec![vec![1, 2], vec![3, 4]];
+                let sums: Vec<i32> = rows.iter().map(|row| {
+                    let mut total = 0;
+                    for &x in row {
+                        total += x;
+                    }
+                    total
+                }).collect();
+                assert_eq!(sums, vec![3, 7]);
+            }
+
+            #[test]
+            fn filters_with_local_flag() {
+                let items = vec![1, 2, 3];
+                let out: Vec<_> = items.into_iter().filter(|&x| {
+                    let mut keep = false;
+                    if x > 1 {
+                        keep = true;
+                    }
+                    keep
+                }).collect();
+                assert_eq!(out, vec![2, 3]);
+            }
+
+            #[test]
+            fn local_vec_in_closure() {
+                let groups = vec![vec![1, 2]];
+                let out: Vec<Vec<i32>> = groups.into_iter().map(|g| {
+                    let mut acc = Vec::new();
+                    for x in g {
+                        acc.push(x * 2);
+                    }
+                    acc
+                }).collect();
+                assert_eq!(out, vec![vec![2, 4]]);
+            }
+
+            #[test]
+            fn shadowed_param_zero() {
+                let calls = 0usize;
+                let response = dispatch(|mut calls| {
+                    calls += 1;
+                    calls
+                });
+                assert!(response.accepted());
+            }
+
+            #[test]
+            fn unread_vec_multiline() {
+                let mut calls = Vec::new();
+                let ok = reject(|| { // flag here
+                    calls.push(true);
+                });
+                assert!(ok);
+            }
+            """, "absence-no-control")
+
     def test_python_self_compare(self):
         # WHY: aliases add no independent expected value, while deliberate repeat calls can.
         # catches: resolving distinct calls as aliases or ignoring rebinding and field writes

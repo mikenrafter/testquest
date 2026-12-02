@@ -150,6 +150,37 @@ class MissingAstGrepRustTests(TqCase):
     """Without ast-grep-py the legacy engine has no Rust reader left; every Rust file must say it was not
     checked. Python keeps working (pinned in test_tq_source_reading_ast_grep)."""
 
+    def run_without_ast_grep(self, *args):
+        return subprocess.run([sys.executable, "-I", "-c", WITHOUT_AST_GREP, str(ROOT / "tq"), *args],
+                              cwd=self.repo, capture_output=True, text=True, timeout=60)
+
+    def test_catches_reports_missing_rust_parser(self):
+        self.git("init", "-q")
+        self.write("tests/results.rs", """#[test]
+            fn result() {
+                // catches: wrong result [patch: result.patch]
+                assert_eq!(calculate(), 4);
+            }
+        """)
+        self.commit("Add replay note")
+        result = self.run_without_ast_grep("catches", "--repo", ".", "--json")
+        self.assertNotEqual(result.returncode, 0, result)
+        self.assertIn("ast-grep", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_log_lint_reports_missing_rust_parser_without_writing_entries(self):
+        self.git("init", "-q")
+        self.write("tests/results.rs", "#[test]\nfn result() { assert_eq!(calculate(), 4); }\n")
+        self.commit("Add Rust test")
+        self.write("tests/results.rs", "#[test]\nfn result() { assert_eq!(calculate(), 5); }\n")
+        ledger = self.repo / "lint.jsonl"
+        result = self.run_without_ast_grep("log", "lint", "--since", "HEAD", "--ledger", str(ledger),
+                                           "tests/results.rs")
+        self.assertNotEqual(result.returncode, 0, result)
+        self.assertIn("ast-grep", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(ledger.exists())
+
     def test_every_rust_file_fails_loudly_without_ast_grep(self):
         # WHY: brief item 4 (slice 03): once rust.py is gone, a missing package must not turn any Rust rule into
         #      a silent pass. HEAD already reports source-reading as unable to run (owner Q-31) but runs every

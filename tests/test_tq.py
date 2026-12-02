@@ -2724,6 +2724,21 @@ class RiskTests(TqCase):
         self.assertEqual(rows["src/reader.rs"]["importers"], 1)
         self.assertEqual(rows["src/reader.rs"]["test_refs"], 0)
 
+    def test_rust_risk_counts_imports_with_colliding_names(self):
+        for name in ("alpha", "beta", "unix_ops", "windows_ops"):
+            self.write(f"src/{name}.rs", "pub trait Operations {}\n")
+        self.write("src/consumer.rs", """
+            use crate::{alpha::Operations as _, beta::Operations as _};
+            #[cfg(unix)]
+            use crate::unix_ops::Operations;
+            #[cfg(windows)]
+            use crate::windows_ops::Operations;
+        """)
+        self.commit("Add trait imports")
+        result = {row["path"]: row["importers"] for row in self.snapshot()["files"]}
+        self.assertEqual({path: count for path, count in result.items() if path != "src/consumer.rs"},
+                         {f"src/{name}.rs": 1 for name in ("alpha", "beta", "unix_ops", "windows_ops")})
+
     def test_risk_ranks_repeatedly_fixed_untested_source_as_a_gap(self):
         # WHY: the risky file has more fixes and callers than a tested quiet file.
         # catches: sorting alphabetically or reporting every source file as a gap
