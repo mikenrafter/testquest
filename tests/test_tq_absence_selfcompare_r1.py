@@ -461,6 +461,7 @@ class GatingRules(TqCase):
         self.check_rows("overwrite.rs", cases["p2/read-before-overwrite"]["source"], "absence-no-control")
         self.check_rows("accumulate.rs", cases["p2/read-before-update"]["source"], "absence-no-control")
         self.check_rows("read_after.rs", cases["p2/read-after-write"]["source"], "absence-no-control")
+        self.check_rows("expression_level.rs", cases["p3/expression-level-state"]["source"], "absence-no-control")
 
     def test_rust_callback_writes_still_need_a_separate_read(self):
         # WHY: a write and a read implied by the same operation do not prove a recorder is observed.
