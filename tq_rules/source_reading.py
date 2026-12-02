@@ -30,6 +30,11 @@ OPENING_MODULES = {"tokenize", "io", "codecs", "builtins"}
 SOURCE_INSPECTORS = {"getsource", "getsourcelines", "getsourcefile"}
 
 
+def same_path(value):
+    """One spelling for a path, so `./gen.py` and `gen.py` compare equal."""
+    return str(PurePosixPath(value.replace("\\", "/")))
+
+
 def product_path(value):
     """True when a path names product source: code or markup outside fixture directories."""
     path = PurePosixPath(value.replace("\\", "/"))
@@ -53,7 +58,7 @@ class PythonReads:
                 name = node.targets[0].id
                 if counts.get(name) == 1 and (path := self.resolve(node.value)) is not None:
                     self.constants[name] = path
-        self.written = {path for node in nodes if isinstance(node, ast.Call) and (path := self.write_target(node))}
+        self.written = {same_path(path) for node in nodes if isinstance(node, ast.Call) and (path := self.write_target(node))}
         self.tainted = set()
         changed = True
         while changed:
@@ -144,7 +149,7 @@ class PythonReads:
             path, written = self.resolve(func.value), func.attr == "open" and self.write_mode(node, 0)
         else:
             return False
-        return path is not None and not written and path not in self.written and product_path(path)
+        return path is not None and not written and same_path(path) not in self.written and product_path(path)
 
     def carries(self, node):
         return any(self.reads_product(part) or (isinstance(part, ast.Name) and part.id in self.tainted)
@@ -222,7 +227,7 @@ class TextReads:
             literal = self.literal(match.end(), end)
             if literal is not None:
                 self.constants.setdefault(match[1], []).append(literal)
-        self.written = {path for start, end in self.calls(RUST_WRITE if rust else JS_WRITE)
+        self.written = {same_path(path) for start, end in self.calls(RUST_WRITE if rust else JS_WRITE)
                         if (path := self.path_of(*self.first_argument(start, end))) is not None}
         self.reads = list(self.product_reads())
         self.tainted = set()
@@ -313,7 +318,7 @@ class TextReads:
             opener = match.end() - 1
             end = closing(self.masked, opener)
             path = self.path_of(*self.first_argument(opener, end + 1))
-            if path is not None and path not in self.written and product_path(path):
+            if path is not None and same_path(path) not in self.written and product_path(path):
                 yield match.start(), end + 1
         if self.rust:
             for name in self.helpers:
@@ -328,7 +333,7 @@ class TextReads:
                 yield match.start(), end + 1
         for match in JS_FIND_IN_FILES.finditer(self.masked):
             end = closing(self.masked, match.end() - 1)
-            if any(product_path(self.text[a:b]) and self.text[a:b] not in self.written
+            if any(product_path(self.text[a:b]) and same_path(self.text[a:b]) not in self.written
                    for a, b in self.strings if match.end() < a and b < end):
                 yield match.start(), end + 1
 
