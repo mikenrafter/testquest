@@ -921,6 +921,72 @@ class LintTests(TqCase):
             ("test_removals.py", 7, "error"), ("test_removals.py", 10, "error"),
         ])
 
+    def test_lint_since_disables_color_for_base_and_tracked_evidence(self):
+        # WHY: color escapes can hide the type of both historical and tracked current evidence files.
+        # catches: M-137 allowing color on base grep, M-138 allowing color on tracked current grep
+        self.git("init", "-q")
+        self.git("config", "color.ui", "always")
+        self.git("config", "color.grep", "always")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.write("CHANGELOG.md", "historical-banner\n")
+        self.commit("Ship the banner and its changelog")
+        product.unlink()
+        self.write("CHANGELOG.md", "Removed retired-banner\n")
+        self.write("test_renderer.py", """
+            def test_historical_banner():
+                assert "historical-banner" not in render()
+
+            def test_retired_banner():
+                assert "retired-banner" not in render()
+        """)
+        self.commit("Remove the banner and document the change")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_renderer.py", 4, "error")])
+
+    def test_lint_since_skips_whole_nul_literal_without_skipping_other_assertions(self):
+        # WHY: dropping bytes changes the searched literal, and dropping the test hides a real removal.
+        # catches: M-139 truncating at NUL, M-140 stripping NUL, M-141 aborting the full test when a NUL is encountered
+        self.git("init", "-q")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.commit("Ship the banner")
+        product.unlink()
+        self.write("test_renderer.py", r"""
+            def test_nul_suffix():
+                assert "retired-banner\x00tail" not in render()
+
+            def test_nul_middle():
+                assert "retired\x00-banner" not in render()
+
+            def test_nul_then_real_removal():
+                assert "marker\x00suffix" not in render()
+                assert "retired-banner" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_renderer.py", 7, "error")])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_treats_typescript_nul_escape_as_ordinary_text(self):
+        # WHY: a TypeScript escape spelling can occur literally in historical product content.
+        # catches: M-142 skipping or rewriting escape text as though it were a raw NUL
+        self.git("init", "-q")
+        product = self.write("renderer.txt", r"retired\x00banner")
+        self.commit("Ship the literal escape spelling")
+        product.unlink()
+        self.write("renderer.test.ts", r"""
+            import {expect, test} from "vitest";
+
+            test("removes the old escape spelling", () => {
+                expect(render()).not.toContain("retired\x00banner");
+            });
+
+            test("omits the never-shipped escape spelling", () => {
+                expect(render()).not.toContain("never\x00shipped");
+            });
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD", "--engine", "ast-grep"),
+                         [("renderer.test.ts", 3, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
