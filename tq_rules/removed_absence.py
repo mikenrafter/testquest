@@ -39,7 +39,7 @@ JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
 RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
 RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
 MIN_LITERAL = 4
-CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release).*", re.IGNORECASE)
+CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release)[^.]*(?:\.(?:md|rst|txt|adoc))?", re.IGNORECASE)
 TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py")
 
 
@@ -52,12 +52,15 @@ class RemovedNames:
         self.inspected = {Path(os.path.relpath(path, repository))
                           for path, tests in selected_tests.items() if tests}
         self.base = None
+        self.renamed_to = None
         self.cache = {}
 
     def load(self):
         if self.base is None:
             listing = repo.git(self.repository, "ls-tree", "-r", "--name-only", "-z", self.ref)
             self.base = [os.fsdecode(name) for name in listing.split(b"\0") if name]
+            self.renamed_to = {old: new for old, new, *_ in repo.differences(
+                self.repository, self.ref, renames=True) if old != new}
 
     def __call__(self, literal):
         if literal not in self.cache:
@@ -75,13 +78,17 @@ class RemovedNames:
                      if name == path or name.endswith("/" + path)
                      or name.startswith(path + "/") or f"/{path}/" in name]
             if known:
-                return not any((self.repository / name).exists() for name in known)
+                return not any((self.repository / name).exists() for name in known) and not (
+                    self.has_evidence(text) or self.has_evidence(text, "--untracked"))
         # `git grep --untracked` also applies ignore rules to tracked files, so the working
         # tree takes two searches: tracked files (ignored or not), then untracked unignored ones.
         return self.has_evidence(text, self.ref, prefix=self.ref + ":") and not (
             self.has_evidence(text) or self.has_evidence(text, "--untracked"))
 
-    def is_evidence(self, path):
+    def is_evidence(self, path, *, base=False):
+        # A base file that became a test (even edited) was never product evidence.
+        if base and TEST_FILENAME.fullmatch(self.renamed_to.get(path, path).name):
+            return False
         return (path not in self.inspected and not TEST_FILENAME.fullmatch(path.name)
                 and not CHANGELOG_FILENAME.fullmatch(path.name))
 
@@ -92,7 +99,7 @@ class RemovedNames:
             if error.returncode == 1:
                 return False
             raise
-        return any(self.is_evidence(Path(os.fsdecode(name).removeprefix(prefix)))
+        return any(self.is_evidence(Path(os.fsdecode(name).removeprefix(prefix)), base=bool(prefix))
                    for name in found.split(b"\0") if name)
 
 
