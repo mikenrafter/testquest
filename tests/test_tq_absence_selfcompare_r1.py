@@ -323,6 +323,124 @@ class GatingRules(TqCase):
             }
             """, "absence-no-control")
 
+    def test_rust_sibling_increment_is_not_a_read(self):
+        # WHY: S6 (review round 3). A counter that callbacks only bump is never observed; another `+=` on it, in a
+        #      second callback or in the block, writes it again and reads nothing. Rows are base 0cd97c3's regex
+        #      reader (golden table r3/s6), so they survive a regenerated golden file.
+        # catches: counting the left side of a compound assignment as a read (2d4277b reports only the `=` twin).
+        self.check_rows("nested.rs", """
+            #[test]
+            fn two_callbacks_bump_one_counter() {
+                with_fixture(|fixture| {
+                    let mut seen = 0;
+                    fixture.users().for_each(|_| seen += 1); // flag here
+                    fixture.admins().for_each(|_| seen += 1);
+                    assert!(fixture.ok());
+                });
+            }
+
+            #[test]
+            fn callback_and_block_bump_one_counter() {
+                with_server(|server| {
+                    let mut hits = 0;
+                    server.on(|_| hits += 1); // flag here
+                    hits += 1;
+                    assert!(server.ok());
+                });
+            }
+
+            #[test]
+            fn two_callbacks_assign_one_flag() {
+                with_fixture(|fixture| {
+                    let mut state = 0;
+                    fixture.users().for_each(|_| state = 1); // flag here
+                    fixture.admins().for_each(|_| state = 2);
+                    assert!(fixture.ok());
+                });
+            }
+            """, "absence-no-control")
+
+    def test_rust_check_inside_the_writing_callback_observes_the_recorder(self):
+        # WHY: S7 (review round 3). An assertion inside the callback that writes the recorder observes it, wherever
+        #      the recorder is declared; the top-level and closure-declared forms must agree. Base 0cd97c3's regex
+        #      reader leaves all four clean (golden table r3/s7).
+        # catches: the nested-recorder path ignoring every read inside the writing closure (2d4277b flags the two
+        #          closure-declared forms while the top-level twins stay clean).
+        self.check_rows("nested.rs", """
+            #[test]
+            fn nested_dedupe_check_in_callback() {
+                with_db(|db| {
+                    let mut seen = Vec::new();
+                    db.each(|row| {
+                        assert!(!seen.contains(&row.id));
+                        seen.push(row.id);
+                    });
+                });
+            }
+
+            #[test]
+            fn top_level_dedupe_check_in_callback() {
+                let mut seen = Vec::new();
+                db.each(|row| {
+                    assert!(!seen.contains(&row.id));
+                    seen.push(row.id);
+                });
+            }
+
+            #[test]
+            fn top_level_bound_check_in_callback() {
+                let mut calls = 0;
+                server.run(|| {
+                    calls += 1;
+                    assert!(calls <= 3);
+                });
+            }
+
+            #[test]
+            fn nested_bound_check_in_callback() {
+                with_server(|server| {
+                    let mut calls = 0;
+                    server.run(|| {
+                        calls += 1;
+                        assert!(calls <= 3);
+                    });
+                });
+            }
+            """, "absence-no-control")
+
+    def test_rust_read_outside_the_writing_callback_counts_without_a_check(self):
+        # WHY: S8 (review round 3) and the decided wide read rule: a read anywhere outside the writing closure
+        #      observes the recorder, whether or not it reaches an assertion macro. Base 0cd97c3's regex reader
+        #      leaves all three clean (golden table r3/s8).
+        # catches: requiring the read to sit inside an assertion (2d4277b flags the copy, the helper argument and
+        #          the block's tail value).
+        self.check_rows("observed.rs", """
+            #[test]
+            fn local_copy_is_asserted() {
+                let mut calls = 0;
+                run(|| calls += 1);
+                let observed = calls;
+                assert_eq!(observed, 1);
+            }
+
+            #[test]
+            fn helper_asserts_on_the_log() {
+                let mut log = Vec::new();
+                run(|x| log.push(x));
+                verify(&log);
+            }
+
+            #[test]
+            fn block_returns_the_counter() {
+                let total = {
+                    let mut calls = 0;
+                    run(|| calls += 1);
+                    calls
+                };
+                assert_eq!(total, 1);
+            }
+            """, "absence-no-control")
+
     def test_python_self_compare(self):
         # WHY: aliases add no independent expected value, while deliberate repeat calls can.
         # catches: resolving distinct calls as aliases or ignoring rebinding and field writes

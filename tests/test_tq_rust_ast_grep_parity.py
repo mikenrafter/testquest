@@ -56,6 +56,10 @@ PARITY = {
     # absence-no-control: writes through a closure or Cell that nothing reads.
     "test_tq_absence_selfcompare_r1.GatingRules": [
         "test_rust_unobserved_callbacks",  # finds 1 of 5
+        # Added in the pivot red (golden table): S6, S7 and S8 rows, both engines.
+        "test_rust_sibling_increment_is_not_a_read",
+        "test_rust_check_inside_the_writing_callback_observes_the_recorder",
+        "test_rust_read_outside_the_writing_callback_counts_without_a_check",
     ],
     # const-truth and parse-error: suffixed literals, an unclosed file.
     "test_tq_fix1.ParseErrors": [
