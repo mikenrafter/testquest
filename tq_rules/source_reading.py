@@ -21,6 +21,7 @@ PRODUCT_SUFFIXES = {
     ".sql", ".html", ".htm", ".css", ".scss", ".vue", ".svelte",
 }
 WRITE_MODES = set("wax+")
+OPENING_MODULES = {"tokenize", "io", "codecs", "builtins"}
 SOURCE_INSPECTORS = {"getsource", "getsourcelines", "getsourcefile"}
 
 
@@ -111,7 +112,7 @@ class PythonReads:
         if isinstance(func, ast.Attribute) and func.attr in {"write_text", "write_bytes"}:
             return self.resolve(func.value)
         if call_name(call) == "open" and call.args and self.write_mode(call, 1):
-            return self.resolve(call.args[0])
+            return self.resolve(call.args[0])  # also io.open and codecs.open
         if isinstance(func, ast.Attribute) and func.attr == "open" and self.write_mode(call, 0):
             return self.resolve(func.value)
         return None
@@ -131,6 +132,9 @@ class PythonReads:
             return True
         if call_name(node) == "open" and isinstance(func, ast.Name) and node.args:
             path, written = self.resolve(node.args[0]), self.write_mode(node, 1)
+        elif (isinstance(func, ast.Attribute) and func.attr == "open" and isinstance(func.value, ast.Name)
+              and func.value.id in OPENING_MODULES and node.args):
+            path, written = self.resolve(node.args[0]), self.write_mode(node, 1)  # tokenize.open, io.open, ...
         elif isinstance(func, ast.Attribute) and func.attr in {"read_text", "read_bytes", "open"}:
             path, written = self.resolve(func.value), func.attr == "open" and self.write_mode(node, 0)
         else:
@@ -154,14 +158,20 @@ class PythonReads:
 JS_READ = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*(?:readFileSync|readFile)\s*\(")
 JS_PROGRAM = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*createProgram\s*\(")
 JS_DECLARATION = re.compile(r"(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=(?![=>])")
-RUST_READ = re.compile(r"(?<![\w.])(?:include_str!|(?:(?:std::)?fs::)?read_to_string|(?:(?:std::)?fs::)?read)\s*\(")
+JS_FIND_IN_FILES = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*findInFiles\s*\(")
+JS_WRITE = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*(?:writeFileSync|writeFile|appendFileSync|appendFile)\s*\(")
+RUST_READ = re.compile(r"(?<![\w.:])(?:include_str!|include_bytes!|(?:std::)?fs::read(?:_to_string)?|read_to_string)\s*\(")
+RUST_WRITE = re.compile(r"(?<![\w.:])(?:(?:std::)?fs::write|(?:(?:std::)?fs::)?File::create)\s*\(")
+RUST_PATH_ROOT = re.compile(r"(?:Path::new|PathBuf::from)\s*\(")
+RUST_FUNCTION = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
 RUST_LET = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]+)?=")
 
 
 class TextReads:
     """Follow product source through one TypeScript or Rust test, read as masked text."""
 
-    def __init__(self, text, rust):
+    def __init__(self, text, rust, helpers=frozenset()):
+        self.helpers = helpers
         self.text = text
         self.masked, self.strings = mask(text, rust)
         self.rust = rust
@@ -174,6 +184,10 @@ class TextReads:
             literal = self.literal(match.end(), end)
             if literal is not None:
                 self.constants.setdefault(match[1], []).append(literal)
+        self.written = set()
+        self.reads = []
+        self.written = {path for start, end in self.calls(RUST_WRITE if rust else JS_WRITE)
+                        if (path := self.path_of(*self.first_argument(start, end))) is not None}
         self.reads = list(self.product_reads())
         self.tainted = set()
         changed = True
@@ -185,6 +199,7 @@ class TextReads:
                     changed = True
 
     def statement_end(self, start):
+        """End of a binding: `;`, or a newline that does not continue the expression."""
         depth = 0
         for index in range(start, len(self.masked)):
             char = self.masked[index]
@@ -194,9 +209,18 @@ class TextReads:
                 depth -= 1
                 if depth < 0:
                     return index
-            elif depth == 0 and (char == ";" or (char == "\n" and not self.rust and depth == 0)):
+            elif depth == 0 and char == ";":
+                return index
+            elif depth == 0 and char == "\n" and not self.rust and not self.continues(start, index):
                 return index
         return len(self.masked)
+
+    def continues(self, start, newline):
+        """True when a formatter wrapped the expression: nothing yet, a trailing operator, or a leading `.`."""
+        so_far = self.masked[start:newline].rstrip()
+        following = self.masked[newline:].lstrip()
+        return (not so_far or so_far[-1] in "+-*/%&|?:=,.<>(" or following[:1] in {".", "?", ":", "&", "|", "+", "*", "%", "<", ">", "="}
+                and following[:2] != "=>")
 
     def literal(self, start, end):
         """The string literal that makes up a whole range, if any."""
@@ -208,38 +232,69 @@ class TextReads:
         return None
 
     def path_of(self, start, end):
-        """The path an argument names: a literal, or an identifier bound once to a literal."""
+        """The path an argument names, or None unless every part is a literal or a constant bound once."""
         if self.rust:
-            inside = [(a, b) for a, b in self.strings if start <= a and b <= end]
-            if inside:
-                return self.text[inside[-1][0]:inside[-1][1]]
-        elif (literal := self.literal(start, end)) is not None:
+            return self.rust_path(self.masked[start:end].strip().lstrip("&").strip(), start)
+        if (literal := self.literal(start, end)) is not None:
             return literal
-        name = self.masked[start:end].strip().lstrip("&").strip()
+        return self.constant(self.masked[start:end].strip())
+
+    def constant(self, name):
         found = self.constants.get(name, [])
         return found[0] if len(found) == 1 and len(self.bindings.get(name, [])) == 1 else None
 
+    def rust_path(self, expression, offset):
+        """Resolve `"a"`, a constant, `Path::new(..)`/`PathBuf::from(..)`, and `.join(..)` chains of those."""
+        start = offset + self.masked[offset:].index(expression) if expression else offset
+        if (literal := self.literal(start, start + len(expression))) is not None:
+            return literal
+        if (root := RUST_PATH_ROOT.match(expression)) is None:
+            return self.constant(expression)
+        opener = root.end() - 1
+        parts = [self.path_of(start + opener + 1, start + closing(expression, opener))]
+        position = closing(expression, opener) + 1
+        while join := re.compile(r"\s*\.\s*join\s*\(").match(expression, position):
+            end = closing(expression, join.end() - 1)
+            parts.append(self.path_of(start + join.end(), start + end))
+            position = end + 1
+        if position != len(expression) or None in parts:
+            return None
+        return str(PurePosixPath(*parts))
+
+    def calls(self, pattern):
+        for match in pattern.finditer(self.masked):
+            yield match.end() - 1, closing(self.masked, match.end() - 1) + 1
+
+    def first_argument(self, opener, end):
+        arguments = split_top(self.masked, opener + 1, end - 1)
+        if not arguments:
+            return opener + 1, opener + 1
+        begin = opener + 1 + self.masked[opener + 1:end - 1].find(arguments[0])
+        return begin, begin + len(arguments[0])
+
     def product_reads(self):
-        reads = RUST_READ if self.rust else JS_READ
-        for match in reads.finditer(self.masked):
+        for match in (RUST_READ if self.rust else JS_READ).finditer(self.masked):
             opener = match.end() - 1
             end = closing(self.masked, opener)
-            arguments = split_top(self.masked, opener + 1, end)
-            if not arguments:
-                continue
-            first_end = opener + 1 + self.masked[opener + 1:end].find(arguments[0]) + len(arguments[0])
-            first_start = first_end - len(arguments[0])
-            path = self.path_of(first_start, first_end)
-            if path is not None and product_path(path):
+            path = self.path_of(*self.first_argument(opener, end + 1))
+            if path is not None and path not in self.written and product_path(path):
                 yield match.start(), end + 1
-        if not self.rust:
-            for match in JS_PROGRAM.finditer(self.masked):
-                opener = match.end() - 1
-                end = closing(self.masked, opener)
-                if any(product_path(self.text[a:b]) for a, b in self.strings
-                       if opener < a and b < end and "[" in self.masked[opener:a]
-                       and "]" in self.masked[b:end + 1]):
-                    yield match.start(), end + 1
+        if self.rust:
+            for name in self.helpers:
+                for match in re.finditer(rf"(?<![\w.:]){re.escape(name)}\s*\(", self.masked):
+                    yield match.start(), closing(self.masked, match.end() - 1) + 1
+            return
+        for match in JS_PROGRAM.finditer(self.masked):
+            opener = match.end() - 1
+            end = closing(self.masked, opener)
+            if any(product_path(self.text[a:b]) for a, b in self.strings
+                   if opener < a and b < end and "[" in self.masked[opener:a] and "]" in self.masked[b:end + 1]):
+                yield match.start(), end + 1
+        for match in JS_FIND_IN_FILES.finditer(self.masked):
+            end = closing(self.masked, match.end() - 1)
+            if any(product_path(self.text[a:b]) and self.text[a:b] not in self.written
+                   for a, b in self.strings if match.end() < a and b < end):
+                yield match.start(), end + 1
 
     def carries(self, start, end):
         if any(start <= a and b <= end for a, b in self.reads):
@@ -256,6 +311,19 @@ class TextReads:
         return False
 
 
+def rust_source_helpers(text):
+    """Names of functions in this file whose body reads product source, so a test calling one reads it too."""
+    masked, _ = mask(text, rust=True)
+    helpers = set()
+    for match in RUST_FUNCTION.finditer(masked):
+        brace, semicolon = masked.find("{", match.end()), masked.find(";", match.end())
+        if brace < 0 or 0 <= semicolon < brace:
+            continue
+        if TextReads(text[brace:closing(masked, brace) + 1], rust=True).reads:
+            helpers.add(match[1])
+    return frozenset(helpers)
+
+
 TEXT_SUFFIXES = {".rs": True, ".ts": False, ".tsx": False, ".js": False, ".jsx": False, ".mjs": False, ".cjs": False}
 
 
@@ -267,8 +335,9 @@ def hits(path, tests):
             reader = FileReader(path)
         except (OSError, UnicodeDecodeError):
             return
+        helpers = rust_source_helpers(reader.text) if TEXT_SUFFIXES[suffix] else frozenset()
         for test in tests:
-            if TextReads(reader.lines(test), TEXT_SUFFIXES[suffix]).asserts_on_source():
+            if TextReads(reader.lines(test), TEXT_SUFFIXES[suffix], helpers).asserts_on_source():
                 yield test
         return
     yield from python_hits(path, tests)

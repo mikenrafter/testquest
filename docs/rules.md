@@ -65,7 +65,20 @@ Flags a test whose every check says that a name, path or markup the change remov
 
 **Why it can pass on broken code.** Any implementation that lacks the old thing passes, including one that does nothing. The check says nothing about the replacement.
 
-A literal counts as removed when it names a path in the base revision that no longer exists, or text that appeared in a non-test file at base and is absent from all non-test files in the working tree. On a clean working tree, a name still present at HEAD in a non-test file never flags. Files named `*_test.*` or `*_tests.*` count as test files for any extension, including product files such as `load_test.yaml` or `ab_test.py`. Files named `*.test.*` or `*.spec.*` count as test files only for JavaScript and TypeScript extensions, so `openapi.spec.yaml` is still evidence. A name that never existed in the base revision, a check on an input ("an invalid packet writes nothing") and a test that also asserts a value the code computes are not flagged.
+A literal counts as removed in one of two ways:
+
+- **A path.** It names a path in the base revision that no longer exists, and its text, as a path or exactly as written, survives in no evidence file in the working tree. Deleting `plugins/beta` does not retire the name `beta` while `flags.py` still contains it.
+- **Text.** It occurred in an evidence file at base and occurs in no evidence file in the working tree. On a clean working tree, a name still present at HEAD in an evidence file never flags.
+
+Evidence is what proves a name is still in use, and it is the same on both sides:
+
+- Tracked files count even when Git ignores them (a committed `dist/` file, or one matched by `.git/info/exclude`). Untracked ignored files, such as build output, never count. A file force-added to the index counts.
+- Test files never count. These are files named `test_*.py`, `*_test.*`, `*_tests.*`, `conftest.py` or `tests.py` (Django); `*.test.*` and `*.spec.*` for JavaScript and TypeScript only, so `openapi.spec.yaml` is still evidence; anything under `fixtures/`, `testdata/`, `__fixtures__/` or `__tests__/`; Rust files under a `tests/` directory (Cargo integration tests); and the tests the scan selected.
+- A base file that the change renames to a test name, even with edits, was never product evidence, while a renamed product file stays evidence. A new file at the old path does not change that.
+- In a Rust file, items under a test-build `#[cfg(...)]` (`cfg(test)`, `all(test, ..)`, `any(test, ..)`, but not `not(test)`), items with a test attribute such as `#[test]`, and a file-wide inner `#![cfg(test)]` do not count. Product code in the same file still does.
+- Changelog-style documents do not count: names starting with `CHANGELOG`, `NEWS`, `HISTORY` or `RELEASE` (any case, any directory) with no extension or `.md`, `.rst`, `.txt` or `.adoc`. Other Markdown counts, and so does product code such as `history.py` or `release.ts`. A document named `newsletter.md` is also skipped, which is a known miss.
+
+A literal under four characters, a literal with a newline or a NUL byte, a name that never existed in the base revision, a check on an input ("an invalid packet writes nothing") and a test that also asserts a value the code computes are not flagged.
 
 Bad:
 

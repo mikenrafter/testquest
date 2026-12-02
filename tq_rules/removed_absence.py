@@ -47,8 +47,9 @@ TEST_DIRECTORIES = FIXTURE_DIRECTORIES | {"__tests__"}
 
 
 def is_test_path(path):
-    """Test files by name (including Django's tests.py) or by living in a test data or Jest directory."""
-    return bool(TEST_FILENAME.fullmatch(path.name)) or not TEST_DIRECTORIES.isdisjoint(path.parts[:-1])
+    """Test files by name (including Django's tests.py), or in a test data, Jest or Cargo tests directory."""
+    return (bool(TEST_FILENAME.fullmatch(path.name)) or not TEST_DIRECTORIES.isdisjoint(path.parts[:-1])
+            or (path.suffix == ".rs" and "tests" in path.parts[:-1]))  # Cargo integration tests
 
 
 class RemovedNames:
@@ -87,13 +88,16 @@ class RemovedNames:
                      if name == path or name.endswith("/" + path)
                      or name.startswith(path + "/") or f"/{path}/" in name]
             if known:
+                # The text may survive as the path spelling or exactly as written (an escape such as `\x00`).
                 return not any((self.repository / name).exists() for name in known) and not (
-                    self.has_evidence(text) or self.has_evidence(text, "--untracked"))
+                    self.current_evidence(text) or self.current_evidence(raw))
+        # Backslashes are only path separators for the path match above; searched text stays as written.
+        return self.has_evidence(raw, self.ref, prefix=self.ref + ":") and not self.current_evidence(raw)
+
+    def current_evidence(self, text):
         # `git grep --untracked` also applies ignore rules to tracked files, so the working
         # tree takes two searches: tracked files (ignored or not), then untracked unignored ones.
-        # Backslashes are only path separators for the path match above; searched text stays as written.
-        return self.has_evidence(raw, self.ref, prefix=self.ref + ":") and not (
-            self.has_evidence(raw) or self.has_evidence(raw, "--untracked"))
+        return self.has_evidence(text) or self.has_evidence(text, "--untracked")
 
     def is_evidence(self, path, *, base=False):
         # A base file that became a test (even edited) was never product evidence.
@@ -279,7 +283,8 @@ def python_test(source_tree, test):
     return exact[0] if exact else None
 
 
-RUST_CFG = re.compile(r"#\s*(!?)\s*\[\s*cfg\s*\(")
+RUST_ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[\s*((?:\w+\s*::\s*)*\w+)")
+RUST_TEST_ATTRIBUTES = {"test", "rstest", "test_case", "bench"}
 RUST_NOT = re.compile(r"\bnot\s*\(")
 RUST_TEST_NAME = re.compile(r"\btest\b")
 
@@ -307,21 +312,41 @@ def rust_item_end(masked, start):
 
 
 def without_rust_tests(text):
-    """Blank everything a `cfg(test)` attribute covers: items, nested modules, or the whole file."""
+    """Blank test code: items under a test-build `cfg` or a test attribute, nested modules, or the file."""
     masked, _ = mask(text, rust=True)
     blanked = list(text)
-    for match in RUST_CFG.finditer(masked):
-        opener = match.end() - 1
-        end = closing(masked, opener)
-        if not rust_test_predicate(masked[opener + 1:end]):
-            continue
-        if match[1]:
-            return ""
-        close_bracket = masked.find("]", end)
-        stop = rust_item_end(masked, close_bracket + 1 if close_bracket >= 0 else end)
-        for index in range(match.start(), stop):
+
+    def blank(start, stop):
+        for index in range(start, stop):
             if blanked[index] != "\n":
                 blanked[index] = " "
+
+    for match in RUST_ATTRIBUTE.finditer(masked):
+        name = re.sub(r"\s+", "", match[2]).rsplit("::", 1)[-1]
+        bracket = masked.find("]", match.end())
+        if name == "cfg":
+            opener = masked.find("(", match.end())
+            if opener < 0 or not rust_test_predicate(masked[opener + 1:closing(masked, opener)]):
+                continue
+        elif name not in RUST_TEST_ATTRIBUTES or match[1]:
+            continue
+        bracket = closing(masked, masked.find("[", match.start()))
+        if match[1]:
+            depth = masked.count("{", 0, match.start()) - masked.count("}", 0, match.start())
+            if depth <= 0:
+                return ""
+            stop, level = len(masked), 0
+            for index in range(bracket, len(masked)):
+                if masked[index] == "{":
+                    level += 1
+                elif masked[index] == "}":
+                    level -= 1
+                    if level < 0:
+                        stop = index
+                        break
+            blank(match.start(), stop)
+        else:
+            blank(match.start(), rust_item_end(masked, bracket + 1))
     return "".join(blanked)
 
 
@@ -363,10 +388,14 @@ def mask(text, rust):
             blank(i + 1, min(j, n), "_")
             i = j + 1
         elif rust and char == "'":
+            # A char literal is blanked so a brace or quote inside it cannot move a boundary.
             if after == "\\":
-                end = text.find("'", i + 2)
-                i = n if end < 0 else end + 1
+                end = text.find("'", i + 3)
+                end = n if end < 0 else end
+                blank(i + 1, end, "_")
+                i = end + 1
             elif text[i + 2:i + 3] == "'":
+                blank(i + 1, i + 2, "_")
                 i += 3
             else:
                 i += 1
