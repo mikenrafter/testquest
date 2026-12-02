@@ -331,6 +331,69 @@ class LintTests(TqCase):
             if row["rule"] == "removed-absence"
         ]
 
+    def test_lint_since_distinguishes_tracked_and_untracked_ignored_evidence(self):
+        # WHY: ignored generated files can still be shipped if Git tracks them.
+        # catches: M-101 applying ignore rules to tracked evidence, M-102 scanning ignored untracked output
+        # reaches: when three live names are removed from the source, then only the one found solely in untracked output flags
+        self.git("init", "-q")
+        self.write(".gitignore", "dist/\n")
+        self.write(".git/info/exclude", "/private.txt\n")
+        self.write("dist/manifest.txt", "bundled-panel\n")
+        self.write("private.txt", "private-panel\n")
+        self.git("add", "-f", "dist/manifest.txt", "private.txt")
+        live = self.write("panels.txt", "bundled-panel\nprivate-panel\nscratch-panel\n")
+        self.commit("Ship three panel names")
+
+        live.unlink()
+        self.write("dist/build-cache.txt", "scratch-panel\n")
+        self.write("test_panels.py", """
+            from pathlib import Path
+
+            def test_bundled_panel_is_gone():
+                assert "bundled-panel" not in Path("current.txt").read_text()
+
+            def test_private_panel_is_gone():
+                assert "private-panel" not in Path("current.txt").read_text()
+
+            def test_scratch_panel_is_gone():
+                assert "scratch-panel" not in Path("current.txt").read_text()
+        """)
+        self.commit("Remove the original panel list")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 9, "error")])
+
+    def test_lint_since_excludes_changelogs_from_both_evidence_trees(self):
+        # WHY: release notes mention removals and historical names while ordinary Markdown can ship live content.
+        # catches: M-103 counting changelogs in base, M-104 counting changelogs in the working tree, M-105 dropping all Markdown
+        # reaches: when a live name survives only in release notes, then its absence flags while a name in a skill document stays live
+        self.git("init", "-q")
+        self.write("CHANGELOG.md", "historical-panel\n")
+        self.write("HISTORY.rst", "historical-panel\n")
+        live = self.write("panels.txt", "retired-panel\nskill-panel\n")
+        self.commit("Publish the panel list and its history")
+
+        live.unlink()
+        self.write("CHANGELOG.md", "Removed retired-panel\n")
+        self.write("HISTORY.rst", "Removed retired-panel\n")
+        self.write("NEWS.txt", "Removed retired-panel\n")
+        self.write("RELEASE-notes.md", "Removed retired-panel\n")
+        self.write("skills/panel/SKILL.md", "Use skill-panel\n")
+        self.write("test_panels.py", """
+            from pathlib import Path
+
+            def test_historical_panel_is_gone():
+                assert "historical-panel" not in Path("current.txt").read_text()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in Path("current.txt").read_text()
+
+            def test_skill_panel_is_gone():
+                assert "skill-panel" not in Path("current.txt").read_text()
+        """)
+        self.commit("Retire a panel and keep the other in a skill")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 6, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
