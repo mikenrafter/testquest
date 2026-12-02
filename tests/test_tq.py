@@ -1154,6 +1154,96 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
 
+    def test_lint_gates_python_product_text_checks_but_allows_rendered_output(self):
+        # WHY: a Python source substring can exist without the behavior ever running.
+        # catches: M-152 missing Python source text reads, M-153 categorizing source reading as advisory
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+            from renderer import render
+
+            def test_source_spelling():
+                assert "dashboard" in Path("renderer.py").read_text()
+
+            def test_runtime_output():
+                assert render() == "dashboard"
+
+            def test_reads_source_without_asserting_on_it():
+                source = Path("renderer.py").read_text()
+                assert render() == "dashboard"
+        """)
+
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(4, "error")])
+
+    def test_lint_distinguishes_python_product_ast_from_fixture_and_data_reads(self):
+        # WHY: assertions on an AST derived from product code still inspect the implementation.
+        # catches: M-154 missing AST or open reads, M-155 classifying authored fixtures, fixture directories, or data as product
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("fixtures/example.py", "def sample(): pass\n")
+        self.write("golden.json", '{"panel": "dashboard"}\n')
+        self.write("test_renderer.py", """
+            import ast
+            from pathlib import Path
+
+            def test_product_ast():
+                with open("renderer.py") as source:
+                    node = ast.parse(source.read())
+                assert node.body[0].name == "render"
+
+            def test_test_owned_source(tmp_path):
+                fixture = tmp_path / "input.py"
+                fixture.write_text("def sample(): pass")
+                assert ast.parse(fixture.read_text()).body[0].name == "sample"
+
+            def test_committed_fixture():
+                assert ast.parse(Path("fixtures/example.py").read_text()).body[0].name == "sample"
+
+            def test_non_code_data():
+                assert "dashboard" in Path("golden.json").read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(4, "error")])
+
+    def test_lint_suppresses_intended_source_parity_check(self):
+        # WHY: intended SDK parity checks use the normal gating-rule exemption and retain an audit row.
+        # catches: M-156 ignoring an allow comment or discarding its suppressed row
+        self.write("endpoints.py", "routes = ['/dashboard']\n")
+        self.write("test_sdk.py", """
+            from pathlib import Path
+
+            def test_sdk_endpoint_parity():  # tq: allow source-reading intentional SDK endpoint parity
+                assert "/dashboard" in Path("endpoints.py").read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_sdk.py", "--json"))
+        self.assertEqual([row for row in output["findings"] if row["rule"] == "source-reading"], [])
+        self.assertEqual([(row["line"], row["rule"]) for row in output["suppressed"]],
+                         [(3, "source-reading")])
+
+    def test_lint_since_reports_source_reading_and_removed_absence_together(self):
+        # WHY: one test can inspect product source and only assert that a retired name is gone.
+        # catches: M-157 suppressing either rule when both apply to the same test
+        self.git("init", "-q")
+        self.write("renderer.py", "def legacy_banner(): return 'old'\n")
+        self.commit("Ship the legacy banner")
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+
+            def test_old_banner_is_gone():
+                assert "legacy_banner" not in Path("renderer.py").read_text()
+        """)
+        self.commit("Replace the banner")
+
+        output = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(1,)))
+        self.assertEqual(sorted((row["line"], row["rule"], row["level"]) for row in output["findings"]
+                                if row["rule"] in {"removed-absence", "source-reading"}),
+                         [(3, "removed-absence", "error"), (3, "source-reading", "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
