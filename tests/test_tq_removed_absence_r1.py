@@ -256,7 +256,7 @@ class ReviewRound1Tests(TqCase):
                 }
             }
         """)
-        self.assertEqual(self.rows("src/db.rs", rule="source-reading"), [("src/db.rs", 17)])
+        self.assertEqual(self.rows("src/db.rs", rule="source-reading"), [("src/db.rs", 19)])
 
     def test_lint_reads_async_filesystem_calls_in_rust(self):
         # WHY: tokio and async-std read files like std::fs does.
@@ -276,7 +276,7 @@ class ReviewRound1Tests(TqCase):
                 }
             }
         """)
-        self.assertEqual(self.rows("lib.rs", rule="source-reading"), [("lib.rs", 5)])
+        self.assertEqual(self.rows("lib.rs", rule="source-reading"), [("lib.rs", 4)])
 
 
 if __name__ == "__main__":

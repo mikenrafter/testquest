@@ -8,11 +8,12 @@ TypeScript, JavaScript and Rust tests are read from their source text with strin
 """
 
 import ast
+import os
 from pathlib import Path, PurePosixPath
 import re
 
 from .removed_absence import (FIXTURE_DIRECTORIES, JS_STATEMENT, RUST_MACRO, FileReader, call_name, closing,
-                              is_test_path, mask, own_nodes, python_test, split_top)
+                              is_test_path, mask, own_nodes, python_test, split_top, without_rust_tests)
 
 
 PRODUCT_SUFFIXES = {
@@ -160,7 +161,7 @@ JS_PROGRAM = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*createProgram\s*\(")
 JS_DECLARATION = re.compile(r"(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=(?![=>])")
 JS_FIND_IN_FILES = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*findInFiles\s*\(")
 JS_WRITE = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*(?:writeFileSync|writeFile|appendFileSync|appendFile)\s*\(")
-RUST_READ = re.compile(r"(?<![\w.:])(?:include_str!|include_bytes!|(?:std::)?fs::read(?:_to_string)?|read_to_string)\s*\(")
+RUST_READ = re.compile(r"(?<![\w.:])(?:include_str!|include_bytes!|(?:(?:std|tokio|async_std)::)?fs::read(?:_to_string)?|read_to_string)\s*\(")
 RUST_WRITE = re.compile(r"(?<![\w.:])(?:(?:std::)?fs::write|(?:(?:std::)?fs::)?File::create)\s*\(")
 RUST_PATH_ROOT = re.compile(r"(?:Path::new|PathBuf::from)\s*\(")
 RUST_FUNCTION = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
@@ -184,8 +185,6 @@ class TextReads:
             literal = self.literal(match.end(), end)
             if literal is not None:
                 self.constants.setdefault(match[1], []).append(literal)
-        self.written = set()
-        self.reads = []
         self.written = {path for start, end in self.calls(RUST_WRITE if rust else JS_WRITE)
                         if (path := self.path_of(*self.first_argument(start, end))) is not None}
         self.reads = list(self.product_reads())
@@ -216,11 +215,11 @@ class TextReads:
         return len(self.masked)
 
     def continues(self, start, newline):
-        """True when a formatter wrapped the expression: nothing yet, a trailing operator, or a leading `.`."""
+        """True when a formatter wrapped the expression: nothing yet after `=`, a trailing operator, or a next line that starts with one."""
         so_far = self.masked[start:newline].rstrip()
         following = self.masked[newline:].lstrip()
-        return (not so_far or so_far[-1] in "+-*/%&|?:=,.<>(" or following[:1] in {".", "?", ":", "&", "|", "+", "*", "%", "<", ">", "="}
-                and following[:2] != "=>")
+        leading = following[:1] in {".", "?", ":", "&", "|", "+", "*", "%", "<", ">", "="} and following[:2] != "=>"
+        return not so_far or so_far[-1] in "+-*/%&|?:=,.<>(" or leading
 
     def literal(self, start, end):
         """The string literal that makes up a whole range, if any."""
@@ -311,11 +310,18 @@ class TextReads:
         return False
 
 
-def rust_source_helpers(text):
-    """Names of functions in this file whose body reads product source, so a test calling one reads it too."""
+def rust_source_helpers(text, whole_file_is_test):
+    """Names of test-code functions in this file whose body reads product source.
+
+    A product function that embeds a template is behaviour, so only functions in test code count: items under a
+    test cfg or test attribute, or every function when the file itself is a test file.
+    """
     masked, _ = mask(text, rust=True)
+    tests_only = without_rust_tests(text)
     helpers = set()
     for match in RUST_FUNCTION.finditer(masked):
+        if not whole_file_is_test and tests_only[match.start()] == text[match.start()]:
+            continue
         brace, semicolon = masked.find("{", match.end()), masked.find(";", match.end())
         if brace < 0 or 0 <= semicolon < brace:
             continue
@@ -335,7 +341,7 @@ def hits(path, tests):
             reader = FileReader(path)
         except (OSError, UnicodeDecodeError):
             return
-        helpers = rust_source_helpers(reader.text) if TEXT_SUFFIXES[suffix] else frozenset()
+        helpers = rust_source_helpers(reader.text, is_test_path(Path(os.path.relpath(path)))) if TEXT_SUFFIXES[suffix] else frozenset()
         for test in tests:
             if TextReads(reader.lines(test), TEXT_SUFFIXES[suffix], helpers).asserts_on_source():
                 yield test

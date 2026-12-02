@@ -323,7 +323,6 @@ def without_rust_tests(text):
 
     for match in RUST_ATTRIBUTE.finditer(masked):
         name = re.sub(r"\s+", "", match[2]).rsplit("::", 1)[-1]
-        bracket = masked.find("]", match.end())
         if name == "cfg":
             opener = masked.find("(", match.end())
             if opener < 0 or not rust_test_predicate(masked[opener + 1:closing(masked, opener)]):
