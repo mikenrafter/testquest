@@ -1687,6 +1687,69 @@ class LintTests(TqCase):
         self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
                           if row["rule"] == "source-reading"], [(8, "error")])
 
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_gates_ast_grep_reads_of_product_paths(self):
+        # WHY: ast-grep can open product files directly without a filesystem read in the test.
+        # catches: M-184 missing ast-grep findInFiles product reads
+        self.write("renderer.ts", 'export const render = () => "dashboard";\n')
+        self.write("testdata/example.ts", "export const sample = 1;\n")
+        self.write("renderer.test.ts", """
+            import {expect, test} from "vitest";
+            import {findInFiles, Lang} from "@ast-grep/napi";
+
+            test("checks product syntax", async () => {
+                const count = await findInFiles(Lang.TypeScript, {
+                    paths: ["renderer.ts"],
+                    matcher: { rule: { kind: "arrow_function" } },
+                }, () => {});
+                expect(count).toBe(1);
+            });
+
+            test("checks fixture syntax", async () => {
+                const count = await findInFiles(Lang.TypeScript, {
+                    paths: ["testdata/example.ts"],
+                    matcher: { rule: { kind: "variable_declarator" } },
+                }, () => {});
+                expect(count).toBe(1);
+            });
+        """)
+
+        output = json.loads(self.tq("lint", "renderer.test.ts", "--engine", "ast-grep", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(4, "error")])
+
+    def test_lint_follows_rust_source_read_through_same_module_helper(self):
+        # WHY: moving a source read into a helper does not turn it into a behavior assertion.
+        # catches: M-185 ignoring source-returning Rust helpers when checking assertions
+        self.write("renderer.rs", 'pub fn render() -> &\'static str { "dashboard" }\n')
+        self.write("lib.rs", """
+            mod renderer;
+
+            #[cfg(test)]
+            mod tests {
+                use super::renderer::render;
+
+                fn implementation() -> String {
+                    std::fs::read_to_string("renderer.rs").unwrap()
+                }
+
+                #[test]
+                fn checks_helper_source() {
+                    assert!(implementation().contains("dashboard"));
+                }
+
+                #[test]
+                fn calls_helper_but_checks_output() {
+                    let _source = implementation();
+                    assert_eq!(render(), "dashboard");
+                }
+            }
+        """)
+
+        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(12, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
