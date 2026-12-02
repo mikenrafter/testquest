@@ -39,8 +39,15 @@ JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
 RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
 RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
 MIN_LITERAL = 4
+# Changelog-style documents. Known miss, accepted: a doc named newsletter.md also matches.
 CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release)[^.]*(?:\.(?:md|rst|txt|adoc))?", re.IGNORECASE)
-TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py")
+TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py|tests\.py")
+TEST_DIRECTORIES = {"fixtures", "testdata", "__fixtures__", "__tests__"}
+
+
+def is_test_path(path):
+    """Test files by name (including Django's tests.py) or by living in a test data or Jest directory."""
+    return bool(TEST_FILENAME.fullmatch(path.name)) or not TEST_DIRECTORIES.isdisjoint(path.parts[:-1])
 
 
 class RemovedNames:
@@ -87,9 +94,9 @@ class RemovedNames:
 
     def is_evidence(self, path, *, base=False):
         # A base file that became a test (even edited) was never product evidence.
-        if base and TEST_FILENAME.fullmatch(self.renamed_to.get(path, path).name):
+        if base and is_test_path(self.renamed_to.get(path, path)):
             return False
-        return (path not in self.inspected and not TEST_FILENAME.fullmatch(path.name)
+        return (path not in self.inspected and not is_test_path(path)
                 and not CHANGELOG_FILENAME.fullmatch(path.name))
 
     def has_evidence(self, text, *source, prefix=""):
