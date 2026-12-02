@@ -67,7 +67,7 @@ class RemovedNames:
             listing = repo.git(self.repository, "ls-tree", "-r", "--name-only", "-z", self.ref)
             self.base = [os.fsdecode(name) for name in listing.split(b"\0") if name]
             self.renamed_to = {old: new for old, new, *_ in repo.differences(
-                self.repository, self.ref, renames=True) if old != new}
+                self.repository, self.ref, renames=True, break_rewrites=True) if old != new}
 
     def __call__(self, literal):
         if literal not in self.cache:
@@ -442,7 +442,7 @@ class FileReader:
 
     def lines(self, test):
         span = self.text.splitlines()[test.start - 1:test.end]
-        if test.span_columns is not None:
+        if test.span_columns is not None and span:
             first, last = test.span_columns
             span[-1] = span[-1][:last]
             span[0] = span[0][first:]
