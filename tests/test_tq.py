@@ -394,6 +394,71 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 6, "error")])
 
+    def test_lint_since_counts_ignored_base_files_and_new_worktree_evidence(self):
+        # WHY: base evidence is tracked, and working-tree evidence can be new or force-staged.
+        # catches: M-108 searching tracked files only, M-109 applying working-tree ignores to base
+        # reaches: when ignored tracked files lose their unique names, then only names without current evidence flag
+        self.git("init", "-q")
+        self.write(".gitignore", "dist/\n")
+        self.write(".git/info/exclude", "/private.txt\n")
+        self.write("dist/manifest.txt", "legacy-bundle\n")
+        self.write("private.txt", "legacy-private\n")
+        self.git("add", "-f", "dist/manifest.txt", "private.txt")
+        source = self.write("panels.txt", "moved-panel\nstaged-panel\n")
+        self.commit("Ship the original names")
+
+        self.write("dist/manifest.txt", "")
+        self.write("private.txt", "")
+        source.unlink()
+        self.write("new_panels.py", 'PANELS = ("moved-panel",)\n')
+        self.write("dist/new-manifest.txt", "staged-panel\n")
+        self.git("add", "-f", "dist/new-manifest.txt")
+        self.write("test_panels.py", """
+            def test_moved_panel_is_gone():
+                assert "moved-panel" not in render()
+
+            def test_staged_panel_is_gone():
+                assert "staged-panel" not in render()
+
+            def test_legacy_bundle_is_gone():
+                assert "legacy-bundle" not in render()
+
+            def test_legacy_private_is_gone():
+                assert "legacy-private" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [
+            ("test_panels.py", 7, "error"),
+            ("test_panels.py", 10, "error"),
+        ])
+
+    def test_lint_since_recognizes_nested_mixed_case_changelog_names(self):
+        # WHY: packages can keep their own release notes under mixed-case filenames.
+        # catches: M-110 matching only root paths, M-111 matching uppercase names only
+        # reaches: when a removed product name remains in nested release notes, then the notes do not hide the removal
+        self.git("init", "-q")
+        self.write("docs/changelog.md", "old-note-panel\n")
+        source = self.write("panels.txt", "retired-panel\nkeep-doc-panel\n")
+        self.commit("Ship the panel list and its history")
+
+        source.unlink()
+        self.write("docs/changelog.md", "")
+        self.write("packages/ui/ReleaseNotes.md", "Removed retired-panel\n")
+        self.write("skills/guide.md", "Use keep-doc-panel\n")
+        self.write("test_panels.py", """
+            def test_old_note_panel_is_gone():
+                assert "old-note-panel" not in render()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in render()
+
+            def test_keep_doc_panel_is_gone():
+                assert "keep-doc-panel" not in render()
+        """)
+        self.commit("Retire one panel and document the other")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 4, "error")])
+
     def test_lint_since_checks_surviving_text_for_deleted_path_names(self):
         # WHY: deleting a path need not retire the name it shares with an active flag.
         # catches: M-106 deciding from path deletion alone
