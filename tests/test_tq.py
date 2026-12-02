@@ -1,4 +1,5 @@
 """Black-box tests for the tq CLI. Lint and witness source is parsed only."""
+import importlib.util
 import json
 import os
 import re
@@ -27,6 +28,7 @@ RULES = {
     "no-crash",
     "nondistinguishing-literal",
     "parse-error",
+    "removed-absence",
     "self-compare",
     "self-derived-expected",
     "swallowed-assertion",
@@ -321,6 +323,95 @@ class LintTests(TqCase):
                 assert_eq!(calls, vec!["accepted"]);
             }
             """, "absence-no-control", ("// missing control",), "checks.rs")
+
+    def removed_absence_rows(self, base, *args):
+        output = self.tq("lint", "--since", base, *args, "--json", code=(0, 1))
+        return [
+            (row["path"], row["level"]) for row in json.loads(output)["findings"]
+            if row["rule"] == "removed-absence"
+        ]
+
+    def test_lint_since_flags_absence_of_deleted_file(self):
+        # WHY: a removed path is only visible in Git history after deletion.
+        # catches: looking for the deleted path only in the working tree
+        self.git("init", "-q")
+        legacy = self.write("assets/classic.css", "body { color: navy; }")
+        self.commit("Keep the classic stylesheet")
+        legacy.unlink()
+        self.write("test_assets.py", """
+            from pathlib import Path
+
+            def test_classic_stylesheet_is_gone():
+                assert not Path("assets/classic.css").exists()
+        """)
+        self.commit("Remove the classic stylesheet")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_assets.py", "error")])
+
+    def test_lint_since_flags_only_the_removed_name(self):
+        # WHY: the old name needs base evidence, and a replacement check gives the test an oracle.
+        # catches: flagging every negative assertion or requiring deletion of the whole source file
+        self.git("init", "-q")
+        self.write("renderer.py", 'def legacy_banner():\n    return "<marquee>Kite</marquee>"\n')
+        self.write("packets.py", """
+            def receive(packet, write):
+                if packet.startswith(b"data:"):
+                    write(packet.removeprefix(b"data:"))
+        """)
+        self.commit("Keep the old banner")
+        self.write("renderer.py", 'def render(title):\n    return f"<h1>{title}</h1>"\n')
+        self.write("test_removed_name.py", """
+            from pathlib import Path
+
+            def test_old_banner_name_is_gone():
+                assert "legacy_banner" not in Path("renderer.py").read_text()
+        """)
+        self.write("test_never_present.py", """
+            from pathlib import Path
+
+            def test_experimental_banner_name_is_absent():
+                assert "experimental_banner" not in Path("renderer.py").read_text()
+        """)
+        self.write("test_replacement.py", """
+            from pathlib import Path
+            from renderer import render
+
+            def test_replacement_banner():
+                assert "legacy_banner" not in Path("renderer.py").read_text()
+                assert render("Kite") == "<h1>Kite</h1>"
+        """)
+        self.write("test_packet.py", """
+            from packets import receive
+
+            def test_invalid_packet_writes_nothing():
+                written = []
+                receive(b"bad packet", written.append)
+                assert not written
+        """)
+        self.commit("Exercise removal and replacement assertions")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_removed_name.py", "error")])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_flags_typescript_negated_matcher(self):
+        # WHY: Vitest's negated matcher can check solely for removed markup.
+        # catches: implementing Git-aware absence checks only for Python
+        self.git("init", "-q")
+        self.write("panel.html", '<section id="retired-panel">Offers</section>')
+        self.commit("Keep the old panel")
+        self.write("panel.html", '<section aria-label="Offers">Offers</section>')
+        self.write("panel.test.ts", """
+            import {readFileSync} from "node:fs";
+            import {expect, test} from "vitest";
+
+            test("removes the old panel ID", () => {
+                const markup = readFileSync("panel.html", "utf8");
+                expect(markup).not.toContain("retired-panel");
+            });
+        """)
+        self.commit("Replace the panel markup")
+        self.assertEqual(
+            self.removed_absence_rows("HEAD^", "--engine", "ast-grep"),
+            [("panel.test.ts", "error")],
+        )
 
     def test_python_expected_value_provenance(self):
         # WHY: tracking the source of each operand through locals exposes circular evidence.
