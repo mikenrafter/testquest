@@ -98,8 +98,19 @@ class RemovedNames:
         # A base file that became a test (even edited) was never product evidence.
         if base and is_test_path(self.renamed_to.get(path, path)):
             return False
-        return (path not in self.inspected and not is_test_path(path)
+        # A Rust file can hold product code and its tests; has_evidence blanks the test items.
+        return ((path not in self.inspected or path.suffix == ".rs") and not is_test_path(path)
                 and not CHANGELOG_FILENAME.fullmatch(path.name))
+
+    def outside_rust_tests(self, path, text, prefix):
+        if prefix:
+            source = repo.git(self.repository, "show", prefix + path.as_posix()).decode("utf-8", "replace")
+        else:
+            try:
+                source = (self.repository / path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+        return text in without_rust_tests(source)
 
     def has_evidence(self, text, *source, prefix=""):
         try:
@@ -108,8 +119,14 @@ class RemovedNames:
             if error.returncode == 1:
                 return False
             raise
-        return any(self.is_evidence(Path(os.fsdecode(name).removeprefix(prefix)), base=bool(prefix))
-                   for name in found.split(b"\0") if name)
+        for name in found.split(b"\0"):
+            if not name:
+                continue
+            path = Path(os.fsdecode(name).removeprefix(prefix))
+            if self.is_evidence(path, base=bool(prefix)) and (
+                    path.suffix != ".rs" or self.outside_rust_tests(path, text, prefix)):
+                return True
+        return False
 
 
 def literal_path(node):
@@ -259,6 +276,52 @@ def python_test(source_tree, test):
     exact = [node for node in ast.walk(source_tree)
              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno == test.line]
     return exact[0] if exact else None
+
+
+RUST_CFG = re.compile(r"#\s*(!?)\s*\[\s*cfg\s*\(")
+RUST_NOT = re.compile(r"\bnot\s*\(")
+RUST_TEST_NAME = re.compile(r"\btest\b")
+
+
+def rust_test_predicate(predicate):
+    """True when a cfg predicate holds for test builds: `test` appears outside any `not(...)`."""
+    while match := RUST_NOT.search(predicate):
+        predicate = predicate[:match.start()] + predicate[closing(predicate, match.end() - 1) + 1:]
+    return bool(RUST_TEST_NAME.search(predicate))
+
+
+def rust_item_end(masked, start):
+    depth = 0
+    for index in range(start, len(masked)):
+        char = masked[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0 and char == "}":
+                return index + 1
+        elif char == ";" and depth == 0:
+            return index + 1
+    return len(masked)
+
+
+def without_rust_tests(text):
+    """Blank everything a `cfg(test)` attribute covers: items, nested modules, or the whole file."""
+    masked, _ = mask(text, rust=True)
+    blanked = list(text)
+    for match in RUST_CFG.finditer(masked):
+        opener = match.end() - 1
+        end = closing(masked, opener)
+        if not rust_test_predicate(masked[opener + 1:end]):
+            continue
+        if match[1]:
+            return ""
+        close_bracket = masked.find("]", end)
+        stop = rust_item_end(masked, close_bracket + 1 if close_bracket >= 0 else end)
+        for index in range(match.start(), stop):
+            if blanked[index] != "\n":
+                blanked[index] = " "
+    return "".join(blanked)
 
 
 def mask(text, rust):
@@ -424,9 +487,11 @@ def rust_assertions(text):
         elif kind is None and args:
             expression = args[0].strip()
             compact = expression.replace(" ", "")
-            if expression.startswith("!") and not expression.startswith("!="):
+            bangs = len(compact) - len(compact.lstrip("!"))
+            if bangs % 2 and not expression.startswith("!="):
                 absent = not compact.endswith(RUST_POSITIVE) and "matches!" not in compact
             else:
+                compact = compact[bangs:]
                 absent = compact.endswith(RUST_POSITIVE[:2]) or bool(re.search(r"\.len\(\)==0$", compact))
         else:
             absent = False
