@@ -46,18 +46,33 @@ class GoldenLabelRules(unittest.TestCase):
     def test_labels_must_match_a_difference_in_direction_and_form(self):
         diffs = [("c", "absence-no-control", 5, "lost"), ("c", "absence-no-control", 6, "gained"),
                  ("c", "no-assert", 7, "gained"), ("c", "no-assert", 8, "lost"), ("c", "no-assert", 9, "gained")]
-        labels = [{"case": "c", "rule": "absence-no-control", "line": 5, "label": "lost"},
-                  {"case": "c", "rule": "absence-no-control", "line": 6, "label": "lost"},
+        labels = [{"case": "c", "rule": "absence-no-control", "line": 5, "label": "lost: the check reads the recorder"},
+                  {"case": "c", "rule": "absence-no-control", "line": 6, "label": "lost: the check reads the recorder"},
                   {"case": "c", "rule": "no-assert", "line": 7, "label": "intentional: a reason"},
                   {"case": "c", "rule": "no-assert", "line": 8, "label": "fine"},
                   {"case": "c", "rule": "no-assert", "line": 9, "label": "intentional: "},
-                  {"case": "c", "rule": "guarded-assert", "line": 1, "label": "gained"}]
-        self.assertEqual(unexplained(diffs + [("d", "no-assert", 1, "lost")], labels), [
+                  {"case": "c", "rule": "guarded-assert", "line": 1, "label": "gained: a check can be skipped"},
+                  {"case": "c", "rule": "no-assert", "line": 10, "label": "gained: the test has no check"}]
+        self.assertEqual(unexplained(diffs + [("c", "no-assert", 10, "gained"), ("d", "no-assert", 1, "lost")], labels), [
             "label lost but row is gained: c absence-no-control line 6",
-            "label 'fine' is not lost, gained or 'intentional: <reason>': c no-assert line 8",
-            "label 'intentional: ' is not lost, gained or 'intentional: <reason>': c no-assert line 9",
+            "label 'fine' needs a lost, gained or intentional prefix followed by ': <reason>': c no-assert line 8",
+            "label 'intentional: ' needs a lost, gained or intentional prefix followed by ': <reason>': c no-assert line 9",
             "unlabelled lost: d no-assert line 1",
-            "stale label 'gained': c guarded-assert line 1",
+            "stale label 'gained: a check can be skipped': c guarded-assert line 1",
+        ])
+
+    def test_directional_labels_require_a_reason(self):
+        # WHY: a bare direction records a change without explaining why it is acceptable.
+        # catches: accepting a bare direction or treating whitespace as a reason.
+        diffs = [("c", "no-assert", 1, "lost"), ("c", "no-assert", 2, "gained"),
+                 ("c", "no-assert", 3, "gained")]
+        labels = [{"case": "c", "rule": "no-assert", "line": 1, "label": "lost"},
+                  {"case": "c", "rule": "no-assert", "line": 2, "label": "gained"},
+                  {"case": "c", "rule": "no-assert", "line": 3, "label": "gained:  "}]
+        self.assertEqual(unexplained(diffs, labels), [
+            "label 'lost' needs a lost, gained or intentional prefix followed by ': <reason>': c no-assert line 1",
+            "label 'gained' needs a lost, gained or intentional prefix followed by ': <reason>': c no-assert line 2",
+            "label 'gained:  ' needs a lost, gained or intentional prefix followed by ': <reason>': c no-assert line 3",
         ])
 
     def test_every_label_names_a_golden_case(self):
