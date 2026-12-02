@@ -333,7 +333,8 @@ def without_rust_tests(text):
         if match[1]:
             depth = masked.count("{", 0, match.start()) - masked.count("}", 0, match.start())
             if depth <= 0:
-                return ""
+                blank(0, len(masked))
+                break
             stop, level = len(masked), 0
             for index in range(bracket, len(masked)):
                 if masked[index] == "{":

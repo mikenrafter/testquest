@@ -8,6 +8,9 @@ from pathlib import Path
 
 from test_tq import ROOT, TqCase
 
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 
 def rust_snippets():
     """Every Rust-looking string in the suite's tests and fixtures."""
@@ -47,7 +50,7 @@ class RustSourceReadingTests(TqCase):
             }
         """)
         rows, code = self.rows("lib.rs")
-        self.assertEqual(rows, [("lib.rs", 5, "advisory")])
+        self.assertEqual(rows, [("lib.rs", 4, "advisory")])
         self.assertEqual(code, 0)
 
     def test_python_and_typescript_source_reading_stay_gating(self):

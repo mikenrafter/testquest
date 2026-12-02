@@ -418,9 +418,10 @@ def find(paths, *, select=None, owners=None, parser=None):
         file_rows = []
         for line, name in sorted(issues):
             rule = RULES[name]
-            prefix = "advisory: " if rule.level == "advisory" else ""
+            level = rule_level(name, path)
+            prefix = "advisory: " if level == "advisory" else ""
             for message in messages.get((line, name), (rule.message,)):
-                file_rows.append(finding(path, line, name, prefix + message, rule.level))
+                file_rows.append(finding(path, line, name, prefix + message, level))
         allows = suppression_notes(path, comments, file_rows)
         apply_suppressions(file_rows, allows)
         if select is None:
@@ -441,6 +442,13 @@ def find(paths, *, select=None, owners=None, parser=None):
         row["fix"] = fix_for(row["rule"])
         (suppressed if "reason" in row else findings).append(row)
     return LintResult(findings, suppressed)
+
+
+def rule_level(name, path):
+    """Rust source-reading is advisory until a run over real crates shows no false positives."""
+    if name == "source-reading" and path.suffix == ".rs":
+        return "advisory"
+    return RULES[name].level
 
 
 def different_callees(actual, expected):

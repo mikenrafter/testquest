@@ -8,10 +8,14 @@ TypeScript, JavaScript and Rust tests are read from their source text with strin
 """
 
 import ast
+from dataclasses import dataclass
+from functools import lru_cache
 import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 
+from . import repo
 from .removed_absence import (FIXTURE_DIRECTORIES, JS_STATEMENT, RUST_MACRO, FileReader, call_name, closing,
                               is_test_path, mask, own_nodes, python_test, split_top, without_rust_tests)
 
@@ -161,8 +165,41 @@ JS_PROGRAM = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*createProgram\s*\(")
 JS_DECLARATION = re.compile(r"(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=(?![=>])")
 JS_FIND_IN_FILES = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*findInFiles\s*\(")
 JS_WRITE = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*(?:writeFileSync|writeFile|appendFileSync|appendFile)\s*\(")
-RUST_READ = re.compile(r"(?<![\w.:])(?:include_str!|include_bytes!|(?:(?:std|tokio|async_std)::)?fs::read(?:_to_string)?|read_to_string)\s*\(")
-RUST_WRITE = re.compile(r"(?<![\w.:])(?:(?:std::)?fs::write|(?:(?:std::)?fs::)?File::create)\s*\(")
+
+
+@dataclass(frozen=True)
+class FilesystemCall:
+    """A Rust call that reads or writes a file, with the module prefixes it is accepted under."""
+    direction: str
+    name: str
+    prefixes: tuple[str, ...]
+
+
+ASYNC_FS = ("fs::", "std::fs::", "tokio::fs::", "async_std::fs::")
+FILESYSTEM_CALLS = (
+    FilesystemCall("read", "include_str!", ("",)),
+    FilesystemCall("read", "include_bytes!", ("",)),
+    FilesystemCall("read", "read_to_string", ("", *ASYNC_FS)),
+    FilesystemCall("read", "read", ASYNC_FS),
+    FilesystemCall("write", "write", ASYNC_FS),
+    FilesystemCall("write", "File::create", ("", *ASYNC_FS)),
+)
+
+
+def call_pattern(direction):
+    """One pattern for every call of a direction, built from FILESYSTEM_CALLS."""
+    alternatives = []
+    for call in FILESYSTEM_CALLS:
+        if call.direction != direction:
+            continue
+        prefixes = "|".join(re.escape(prefix) for prefix in sorted(call.prefixes, key=len, reverse=True) if prefix)
+        optional = "?" if "" in call.prefixes else ""
+        alternatives.append(f"(?:{prefixes}){optional}{re.escape(call.name)}" if prefixes else re.escape(call.name))
+    return re.compile(rf"(?<![\w.:])(?:{'|'.join(alternatives)})\s*\(")
+
+
+RUST_READ = call_pattern("read")
+RUST_WRITE = call_pattern("write")
 RUST_PATH_ROOT = re.compile(r"(?:Path::new|PathBuf::from)\s*\(")
 RUST_FUNCTION = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
 RUST_LET = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]+)?=")
@@ -330,6 +367,21 @@ def rust_source_helpers(text, whole_file_is_test):
     return frozenset(helpers)
 
 
+@lru_cache(maxsize=None)
+def repository_root(directory):
+    try:
+        return repo.root(directory)
+    except (subprocess.CalledProcessError, OSError):
+        return None
+
+
+def in_test_path(path):
+    """Whether a file is a test file by its path from the repository root, wherever tq runs from."""
+    resolved = Path(path).resolve()
+    root = repository_root(resolved.parent)
+    return is_test_path(resolved.relative_to(root) if root else Path(os.path.relpath(resolved)))
+
+
 TEXT_SUFFIXES = {".rs": True, ".ts": False, ".tsx": False, ".js": False, ".jsx": False, ".mjs": False, ".cjs": False}
 
 
@@ -341,7 +393,7 @@ def hits(path, tests):
             reader = FileReader(path)
         except (OSError, UnicodeDecodeError):
             return
-        helpers = rust_source_helpers(reader.text, is_test_path(Path(os.path.relpath(path)))) if TEXT_SUFFIXES[suffix] else frozenset()
+        helpers = rust_source_helpers(reader.text, in_test_path(path)) if TEXT_SUFFIXES[suffix] else frozenset()
         for test in tests:
             if TextReads(reader.lines(test), TEXT_SUFFIXES[suffix], helpers).asserts_on_source():
                 yield test
