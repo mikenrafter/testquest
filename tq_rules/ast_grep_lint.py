@@ -2042,7 +2042,7 @@ class Flow:
             if len(entries) != 1 and self.syntax.language != "rust":
                 continue
             _, value = entries[0]
-            raw = literal(self.syntax, value)
+            raw = rust_numeric_value(literal(self.syntax, value))
             if raw in ([], (), {}, False, 0):
                 recorders[name] = "empty" if type(raw) in {list, tuple, dict} else "counter"
             elif value.kind() in CALLS:
@@ -2050,8 +2050,8 @@ class Flow:
                 if call.name in {("Vec", "new"), ("Vec", "default"), ("Vec", "with_capacity"),
                                   ("VecDeque", "new"), ("list",)}:
                     recorders[name] = "empty"
-                elif call.name[-2:] == ("Cell", "new") and call.arguments and literal(
-                        self.syntax, call.arguments[0]) in (False, 0):
+                elif call.name[-2:] == ("Cell", "new") and call.arguments and rust_numeric_value(
+                        literal(self.syntax, call.arguments[0])) in (False, 0):
                     recorders[name] = "counter"
 
         inputs = defaultdict(list)
