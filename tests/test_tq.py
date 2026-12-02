@@ -1244,6 +1244,80 @@ class LintTests(TqCase):
                                 if row["rule"] in {"removed-absence", "source-reading"}),
                          [(3, "removed-absence", "error"), (3, "source-reading", "error")])
 
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_gates_typescript_product_reads_and_ast_assertions(self):
+        # WHY: both text and AST assertions can inspect TypeScript implementation instead of running it.
+        # catches: M-158 missing fs.readFileSync checks, M-159 missing compiler AST assertions, M-160 flagging TypeScript fixture or data reads
+        self.write("renderer.ts", 'export const render = () => "dashboard";\n')
+        self.write("__fixtures__/example.ts", "export const sample = 1;\n")
+        self.write("golden.json", '{"title": "dashboard"}\n')
+        self.write("renderer.test.ts", """
+            import {expect, test} from "vitest";
+            import * as fs from "node:fs";
+            import * as ts from "typescript";
+            import {render} from "./renderer";
+
+            test("checks product text", () => {
+                expect(fs.readFileSync("renderer.ts", "utf8")).toContain("dashboard");
+            });
+
+            test("checks product AST", () => {
+                const source = fs.readFileSync("renderer.ts", "utf8");
+                const ast = ts.createSourceFile("renderer.ts", source, ts.ScriptTarget.Latest);
+                expect(ast.statements).toHaveLength(1);
+            });
+
+            test("checks runtime output", () => {
+                expect(render()).toBe("dashboard");
+            });
+
+            test("checks fixture and data", () => {
+                expect(fs.readFileSync("__fixtures__/example.ts", "utf8")).toContain("sample");
+                expect(fs.readFileSync("golden.json", "utf8")).toContain("dashboard");
+            });
+        """)
+
+        output = json.loads(self.tq("lint", "renderer.test.ts", "--engine", "ast-grep", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(6, "error"), (10, "error")])
+
+    def test_lint_gates_rust_included_and_read_product_source(self):
+        # WHY: Rust compile-time includes and runtime file reads can both expose source for assertions.
+        # catches: M-161 missing include_str!, M-162 missing fs::read_to_string, M-163 flagging Rust fixture or data reads
+        self.write("renderer.rs", 'pub fn render() -> &\'static str { "dashboard" }\n')
+        self.write("fixtures/example.rs", "pub fn sample() {}\n")
+        self.write("golden.txt", "dashboard\n")
+        self.write("lib.rs", """
+            mod renderer;
+            #[cfg(test)]
+            mod tests {
+                use super::renderer::render;
+                use std::fs;
+
+                #[test]
+                fn checks_included_source() {
+                    assert!(include_str!("renderer.rs").contains("dashboard"));
+                }
+
+                #[test]
+                fn checks_read_source() {
+                    let source = fs::read_to_string("renderer.rs").unwrap();
+                    assert!(source.contains("dashboard"));
+                }
+
+                #[test]
+                fn checks_output_and_fixtures() {
+                    assert_eq!(render(), "dashboard");
+                    assert!(include_str!("fixtures/example.rs").contains("sample"));
+                    assert!(fs::read_to_string("golden.txt").unwrap().contains("dashboard"));
+                }
+            }
+        """)
+
+        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(8, "error"), (13, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
