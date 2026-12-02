@@ -104,7 +104,7 @@ Flags a test that reads the text of a product source file, or parses it into a s
 
 A read counts when the path is a literal (or a constant of the same test) naming code or markup, such as `.py`, `.ts`, `.rs`, `.html`, `.css`, `.sql` or `.sh`, and an assertion uses the value that was read or a syntax tree built from it. A read the assertions never use does not flag. These do not flag: a file the test writes itself, a file under `fixtures/`, `testdata/` or `__fixtures__/`, data such as JSON, YAML, CSV, TXT or images, and a path the test cannot resolve, such as a parameter or a helper's return value. The one helper that is followed is a Rust function in test code of the same file (under a test `cfg` or a test attribute, or in a test file under the path rules above, judged from the repository root) whose body reads product source: a test that asserts on its result reads source. A product function that embeds a file with `include_str!` is behaviour, not a helper. A read at module scope or in `setUpClass` that a test asserts on is not followed. The finding sits on the test's header line, where `# tq: allow source-reading REASON` goes.
 
-**Rust.** Rust findings are advisory for now: they appear as `advisory:` rows, do not fail `tq lint`, and the allow comment still suppresses them. Rust is read with regular expressions, not a parser. It moves to gating after a run over a pinned set of real crates in which every finding was checked by hand and none was a false positive. Python, TypeScript and JavaScript findings gate.
+**Rust.** Rust findings gate like the others. Rust is read with regular expressions, not a parser, so expect more false positives there than in Python or TypeScript; mark an intended read with the allow comment.
 
 Bad:
 
