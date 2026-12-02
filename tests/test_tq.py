@@ -481,6 +481,28 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 4, "error")])
 
+    def test_lint_since_reads_unstaged_contents_of_ignored_tracked_file(self):
+        # WHY: tracked evidence is read from the working tree even when an ignored file has a different index copy.
+        # catches: M-125 replacing the tracked working-tree grep with an index grep
+        self.git("init", "-q")
+        self.write(".gitignore", "dist/\n")
+        manifest = self.write("dist/manifest.txt", "retired-entry\n")
+        self.git("add", "-f", "dist/manifest.txt")
+        source = self.write("entries.txt", "active-entry\n")
+        self.commit("Ship a tracked manifest and entries file")
+
+        source.unlink()
+        manifest.write_text("active-entry\n")
+        self.write("test_entries.py", """
+            def test_active_entry_is_gone():
+                assert "active-entry" not in entries()
+
+            def test_retired_entry_is_gone():
+                assert "retired-entry" not in entries()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_entries.py", 4, "error")])
+
     def test_lint_since_checks_surviving_text_for_deleted_path_names(self):
         # WHY: deleting a path need not retire the name it shares with an active flag.
         # catches: M-106 deciding from path deletion alone
