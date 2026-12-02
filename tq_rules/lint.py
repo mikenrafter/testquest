@@ -5,6 +5,7 @@ import re
 from . import removed_absence, source_reading
 from .rules import RULES, fix_for
 from .source import CollectionControls, finding, scan_paths
+from .test_syntax import SyntaxUnavailable
 
 
 ORDERED_NAME = re.compile(r"reverse|order|swap|endian|rotate|crc|encode", re.I)
@@ -407,8 +408,10 @@ def find(paths, *, select=None, owners=None, parser=None):
             if test.issue_messages:
                 for issue, message in test.issue_messages.items():
                     messages.setdefault(issue, []).append(message)
-        for test in source_reading.hits(path, tests):
-            issues.add((test.line, "source-reading"))
+        try:
+            issues.update((line, "source-reading") for line in source_reading.hits(path, tests))
+        except SyntaxUnavailable as error:
+            rows.append(finding(path, 1, "source-reading", f"Cannot run source-reading: {error}."))
         selected = selected_tests.get(path)
         if removed is not None and selected:
             for test, gone in removed_absence.hits(removed, path, selected):

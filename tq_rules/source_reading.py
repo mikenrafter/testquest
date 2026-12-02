@@ -4,20 +4,16 @@ A test reads product source when it loads the text of a code or markup file (or 
 AST) and an assertion uses that value. Such a test passes when the spelling is present, whether or
 not the code runs. Reads of files the test cannot resolve statically, of non-code data, and of
 files under fixtures/, testdata/ or __fixtures__/ are not product reads. Python is read with `ast`;
-TypeScript, JavaScript and Rust tests are read from their source text with strings and comments masked.
+TypeScript, JavaScript and Rust tests are read with ast-grep.
 """
 
 import ast
-from dataclasses import dataclass
-from functools import lru_cache
-import os
 from pathlib import Path, PurePosixPath
-import re
-import subprocess
 
-from . import repo
-from .removed_absence import (FIXTURE_DIRECTORIES, JS_STATEMENT, RUST_MACRO, FileReader, call_name, closing,
-                              is_test_path, mask, own_nodes, python_test, split_top, without_rust_tests)
+from .test_source import FIXTURE_DIRECTORIES, FileReader, call_name, in_test_path, is_test_path, own_nodes, python_test
+from .test_syntax import (RUST_ASSERTIONS, is_rust_test, js_assertion_root, js_call, language_of,
+                          literals, parse, rust_calls, rust_functions, rust_test_regions, rust_test_site,
+                          string_text, walk)
 
 
 PRODUCT_SUFFIXES = {
@@ -165,247 +161,6 @@ class PythonReads:
         return False
 
 
-JS_READ = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*(?:readFileSync|readFile)\s*\(")
-JS_PROGRAM = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*createProgram\s*\(")
-JS_DECLARATION = re.compile(r"(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=(?![=>])")
-JS_FIND_IN_FILES = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*findInFiles\s*\(")
-JS_WRITE = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*(?:writeFileSync|writeFile|appendFileSync|appendFile)\s*\(")
-
-
-@dataclass(frozen=True)
-class FilesystemCall:
-    """A Rust call that reads or writes a file, with the module prefixes it is accepted under."""
-    direction: str
-    name: str
-    prefixes: tuple[str, ...]
-
-
-ASYNC_FS = ("fs::", "std::fs::", "tokio::fs::", "async_std::fs::")
-FILESYSTEM_CALLS = (
-    FilesystemCall("read", "include_str!", ("",)),
-    FilesystemCall("read", "include_bytes!", ("",)),
-    FilesystemCall("read", "read_to_string", ("", *ASYNC_FS)),
-    FilesystemCall("read", "read", ASYNC_FS),
-    FilesystemCall("write", "write", ASYNC_FS),
-    FilesystemCall("write", "File::create", ("", *ASYNC_FS)),
-)
-
-
-def call_pattern(direction):
-    """One pattern for every call of a direction, built from FILESYSTEM_CALLS."""
-    alternatives = []
-    for call in FILESYSTEM_CALLS:
-        if call.direction != direction:
-            continue
-        prefixes = "|".join(re.escape(prefix) for prefix in sorted(call.prefixes, key=len, reverse=True) if prefix)
-        optional = "?" if "" in call.prefixes else ""
-        alternatives.append(f"(?:{prefixes}){optional}{re.escape(call.name)}" if prefixes else re.escape(call.name))
-    return re.compile(rf"(?<![\w.:])(?:{'|'.join(alternatives)})\s*\(")
-
-
-RUST_READ = call_pattern("read")
-RUST_WRITE = call_pattern("write")
-RUST_PATH_ROOT = re.compile(r"(?:Path::new|PathBuf::from)\s*\(")
-RUST_FUNCTION = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
-RUST_LET = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]+)?=")
-
-
-class TextReads:
-    """Follow product source through one TypeScript or Rust test, read as masked text."""
-
-    def __init__(self, text, rust, helpers=frozenset()):
-        self.helpers = helpers
-        self.text = text
-        self.masked, self.strings = mask(text, rust)
-        self.rust = rust
-        self.bindings = {}
-        self.constants = {}
-        pattern = RUST_LET if rust else JS_DECLARATION
-        for match in pattern.finditer(self.masked):
-            end = self.statement_end(match.end())
-            self.bindings.setdefault(match[1], []).append((match.end(), end))
-            literal = self.literal(match.end(), end)
-            if literal is not None:
-                self.constants.setdefault(match[1], []).append(literal)
-        self.written = {same_path(path) for start, end in self.calls(RUST_WRITE if rust else JS_WRITE)
-                        if (path := self.path_of(*self.first_argument(start, end))) is not None}
-        self.reads = list(self.product_reads())
-        self.tainted = set()
-        changed = True
-        while changed:
-            changed = False
-            for name, spans in self.bindings.items():
-                if name not in self.tainted and any(self.carries(*span) for span in spans):
-                    self.tainted.add(name)
-                    changed = True
-
-    def statement_end(self, start):
-        """End of a binding: `;`, or a newline that does not continue the expression."""
-        depth = 0
-        for index in range(start, len(self.masked)):
-            char = self.masked[index]
-            if char in "([{":
-                depth += 1
-            elif char in ")]}":
-                depth -= 1
-                if depth < 0:
-                    return index
-            elif depth == 0 and char == ";":
-                return index
-            elif depth == 0 and char == "\n" and not self.rust and not self.continues(start, index):
-                return index
-        return len(self.masked)
-
-    def continues(self, start, newline):
-        """True when a formatter wrapped the expression: nothing yet after `=`, a trailing operator, or a next line that starts with one."""
-        so_far = self.masked[start:newline].rstrip()
-        following = self.masked[newline:].lstrip()
-        leading = following[:1] in {".", "?", ":", "&", "|", "+", "*", "%", "<", ">", "="} and following[:2] != "=>"
-        return not so_far or so_far[-1] in "+-*/%&|?:=,.<>(" or leading
-
-    def literal(self, start, end):
-        """The string literal that makes up a whole range, if any."""
-        inside = [(a, b) for a, b in self.strings if start <= a and b <= end]
-        if len(inside) == 1:
-            a, b = inside[0]
-            if self.masked[start:end].strip().lstrip("&").strip() == self.masked[a - 1:b + 1]:
-                return self.text[a:b]
-        return None
-
-    def path_of(self, start, end):
-        """The path an argument names, or None unless every part is a literal or a constant bound once."""
-        if self.rust:
-            return self.rust_path(self.masked[start:end].strip().lstrip("&").strip(), start)
-        if (literal := self.literal(start, end)) is not None:
-            return literal
-        return self.constant(self.masked[start:end].strip())
-
-    def constant(self, name):
-        found = self.constants.get(name, [])
-        return found[0] if len(found) == 1 and len(self.bindings.get(name, [])) == 1 else None
-
-    def rust_path(self, expression, offset):
-        """Resolve `"a"`, a constant, `Path::new(..)`/`PathBuf::from(..)`, and `.join(..)` chains of those."""
-        start = offset + self.masked[offset:].index(expression) if expression else offset
-        if (literal := self.literal(start, start + len(expression))) is not None:
-            return literal
-        if (root := RUST_PATH_ROOT.match(expression)) is None:
-            return self.constant(expression)
-        opener = root.end() - 1
-        parts = [self.path_of(start + opener + 1, start + closing(expression, opener))]
-        position = closing(expression, opener) + 1
-        while join := re.compile(r"\s*\.\s*join\s*\(").match(expression, position):
-            end = closing(expression, join.end() - 1)
-            parts.append(self.path_of(start + join.end(), start + end))
-            position = end + 1
-        if position != len(expression) or None in parts:
-            return None
-        return str(PurePosixPath(*parts))
-
-    def calls(self, pattern):
-        for match in pattern.finditer(self.masked):
-            yield match.end() - 1, closing(self.masked, match.end() - 1) + 1
-
-    def first_argument(self, opener, end):
-        arguments = split_top(self.masked, opener + 1, end - 1)
-        if not arguments:
-            return opener + 1, opener + 1
-        begin = opener + 1 + self.masked[opener + 1:end - 1].find(arguments[0])
-        return begin, begin + len(arguments[0])
-
-    def product_reads(self):
-        for match in (RUST_READ if self.rust else JS_READ).finditer(self.masked):
-            opener = match.end() - 1
-            end = closing(self.masked, opener)
-            path = self.path_of(*self.first_argument(opener, end + 1))
-            if path is not None and same_path(path) not in self.written and product_path(path):
-                yield match.start(), end + 1
-        if self.rust:
-            for name in self.helpers:
-                for match in re.finditer(rf"(?<![\w.:]){re.escape(name)}\s*\(", self.masked):
-                    yield match.start(), closing(self.masked, match.end() - 1) + 1
-            return
-        for match in JS_PROGRAM.finditer(self.masked):
-            opener = match.end() - 1
-            end = closing(self.masked, opener)
-            if any(product_path(self.text[a:b]) for a, b in self.strings
-                   if opener < a and b < end and "[" in self.masked[opener:a] and "]" in self.masked[b:end + 1]):
-                yield match.start(), end + 1
-        for match in JS_FIND_IN_FILES.finditer(self.masked):
-            end = closing(self.masked, match.end() - 1)
-            if any(product_path(self.text[a:b]) and same_path(self.text[a:b]) not in self.written
-                   for a, b in self.strings if match.end() < a and b < end):
-                yield match.start(), end + 1
-
-    def carries(self, start, end):
-        if any(start <= a and b <= end for a, b in self.reads):
-            return True
-        region = self.masked[start:end]
-        return any(re.search(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", region) for name in self.tainted)
-
-    def asserts_on_source(self):
-        pattern = RUST_MACRO if self.rust else JS_STATEMENT
-        for match in pattern.finditer(self.masked):
-            opener = match.end() - 1
-            if self.carries(opener, closing(self.masked, opener) + 1):
-                return True
-        return False
-
-
-def rust_source_helpers(text, whole_file_is_test):
-    """Names of test-code functions in this file whose body reads product source.
-
-    A product function that embeds a template is behaviour, so only functions in test code count: items under a
-    test cfg or test attribute, or every function when the file itself is a test file.
-    """
-    masked, _ = mask(text, rust=True)
-    tests_only = without_rust_tests(text)
-    helpers = set()
-    for match in RUST_FUNCTION.finditer(masked):
-        if not whole_file_is_test and tests_only[match.start()] == text[match.start()]:
-            continue
-        brace, semicolon = masked.find("{", match.end()), masked.find(";", match.end())
-        if brace < 0 or 0 <= semicolon < brace:
-            continue
-        if TextReads(text[brace:closing(masked, brace) + 1], rust=True).reads:
-            helpers.add(match[1])
-    return frozenset(helpers)
-
-
-@lru_cache(maxsize=None)
-def repository_root(directory):
-    try:
-        return repo.root(directory)
-    except (subprocess.CalledProcessError, OSError):
-        return None
-
-
-def in_test_path(path):
-    """Whether a file is a test file by its path from the repository root, wherever tq runs from."""
-    resolved = Path(path).resolve()
-    root = repository_root(resolved.parent)
-    return is_test_path(resolved.relative_to(root) if root else Path(os.path.relpath(resolved)))
-
-
-TEXT_SUFFIXES = {".rs": True, ".ts": False, ".tsx": False, ".js": False, ".jsx": False, ".mjs": False, ".cjs": False}
-
-
-def hits(path, tests):
-    """Yield each test that asserts on the text or syntax of a product source file."""
-    suffix = Path(path).suffix
-    if suffix in TEXT_SUFFIXES:
-        try:
-            reader = FileReader(path)
-        except (OSError, UnicodeDecodeError):
-            return
-        helpers = rust_source_helpers(reader.text, in_test_path(path)) if TEXT_SUFFIXES[suffix] else frozenset()
-        for test in tests:
-            if TextReads(reader.lines(test), TEXT_SUFFIXES[suffix], helpers).asserts_on_source():
-                yield test
-        return
-    yield from python_hits(path, tests)
-
-
 def python_hits(path, tests):
     """Yield each Python test that asserts on the text or AST of a product source file."""
     if Path(path).suffix != ".py":
@@ -418,4 +173,150 @@ def python_hits(path, tests):
     for test in tests:
         function = python_test(tree, test)
         if function is not None and PythonReads(function).asserts_on_source():
-            yield test
+            yield test.line
+
+
+RUST_FS_PREFIXES = (("fs",), ("std", "fs"), ("tokio", "fs"), ("async_std", "fs"))
+RUST_READS = {("read_to_string",)} | {
+    (*prefix, name) for prefix in RUST_FS_PREFIXES for name in ("read", "read_to_string")
+}
+RUST_WRITES = {("File", "create")} | {
+    (*prefix, *name) for prefix in RUST_FS_PREFIXES for name in (("write",), ("File", "create"))
+}
+RUST_INCLUDES = {("include_str",), ("include_bytes",)}
+JS_READS = {"readFileSync", "readFile"}
+JS_WRITES = {"writeFileSync", "writeFile", "appendFileSync", "appendFile"}
+
+
+class SyntaxReads:
+    """Follow file contents through the bindings and assertions of one test body."""
+
+    def __init__(self, syntax, body, helpers=frozenset()):
+        self.syntax = syntax
+        self.body = body
+        self.helpers = helpers
+        self.rust = syntax.language == "rust"
+        self.bindings = {}
+        for node in walk(body):
+            kind = node.kind()
+            if kind in {"let_declaration", "variable_declarator", "assignment_expression"}:
+                fields = {"let_declaration": ("pattern", "value"), "variable_declarator": ("name", "value"),
+                          "assignment_expression": ("left", "right")}[kind]
+                name, value = (node.field(field) for field in fields)
+                if name is not None and name.kind() == "identifier":
+                    self.bindings.setdefault(name.text(), []).append(value)
+        self.constants = {name: string_text(values[0]) for name, values in self.bindings.items()
+                          if len(values) == 1}
+        self.calls = list(self.call_sites(body))
+        self.written = {same_path(path) for _, name, args, macro in self.calls
+                        if not macro and name in (RUST_WRITES if self.rust else JS_WRITES)
+                        and args and (path := self.path(args[0])) is not None}
+        self.tainted = set()
+
+    def call_sites(self, node):
+        if self.rust:
+            for part, call in rust_calls(self.syntax, node):
+                yield part, call.name, call.arguments, call.macro
+        else:
+            for part in walk(node):
+                if part.kind() == "call_expression":
+                    name, _, arguments = js_call(part)
+                    yield part, name, arguments, False
+
+    def path(self, node):
+        from .ast_grep import unwrap
+
+        node = unwrap(node)
+        if node is None:
+            return None
+        if (value := string_text(node)) is not None:
+            return value
+        if node.kind() == "identifier":
+            return self.constants.get(node.text())
+        if self.rust and node.kind() == "reference_expression":
+            return self.path(node.field("value"))
+        if self.rust and node.kind() == "call_expression":
+            call = self.syntax.call(node)
+            if len(call.arguments) != 1 or (argument := self.path(call.arguments[0])) is None:
+                return None
+            if call.name in {("Path", "new"), ("PathBuf", "from")}:
+                return argument
+            if call.method == "join" and call.receiver is not None:
+                if (root := self.path(call.receiver)) is not None:
+                    return str(PurePosixPath(root, argument))
+        return None
+
+    def product_read(self, name, arguments, macro):
+        if self.rust:
+            if not macro and name in self.helpers:
+                return True
+            reads = name in (RUST_INCLUDES if macro else RUST_READS)
+        else:
+            if name == "createProgram":
+                arrays = (part for arg in arguments for part in walk(arg) if part.kind() == "array")
+                return any(product_path(path) for path in literals(arrays))
+            if name == "findInFiles":
+                return any(product_path(path) and same_path(path) not in self.written
+                           for path in literals(arguments))
+            reads = name in JS_READS
+        return bool(reads and arguments and (path := self.path(arguments[0])) is not None
+                    and same_path(path) not in self.written and product_path(path))
+
+    def carries(self, node):
+        return (any(part.kind() == "identifier" and part.text() in self.tainted for part in walk(node))
+                or any(self.product_read(name, args, macro)
+                       for _, name, args, macro in self.call_sites(node)))
+
+    def asserts_on_source(self):
+        if not any(self.product_read(name, args, macro) for _, name, args, macro in self.calls):
+            return False
+        while True:
+            added = {name for name, values in self.bindings.items() if name not in self.tainted
+                     and any(value is not None and self.carries(value) for value in values)}
+            if not added:
+                break
+            self.tainted.update(added)
+        for node, name, args, macro in self.calls:
+            if self.rust:
+                if macro and name and name[-1] in RUST_ASSERTIONS and any(self.carries(arg) for arg in args):
+                    return True
+            elif js_assertion_root(node) in {"assert", "expect"} and any(self.carries(arg) for arg in args):
+                return True
+        return False
+
+
+def rust_hits(text, whole_file_is_test):
+    syntax = parse(text, "rust")
+    regions = list(rust_test_regions(syntax.root))
+    functions = [(owner, function, body) for owner, function in rust_functions(syntax)
+                 if (body := function.field("body")) is not None]
+    helpers = set()
+    for owner, function, body in functions:
+        start = owner.absolute(function)
+        if whole_file_is_test or any(begin <= start < end for begin, end in regions):
+            reads = SyntaxReads(owner, body)
+            if any(reads.product_read(name, args, macro) for _, name, args, macro in reads.calls):
+                if (name := function.field("name")) is not None:
+                    helpers.add((name.text(),))
+    for owner, function, body in functions:
+        if is_rust_test(function) and SyntaxReads(owner, body, helpers).asserts_on_source():
+            yield rust_test_site(owner, function, text)[0]
+
+
+def hits(path, tests):
+    """Yield the lines of tests that assert on product source."""
+    language = language_of(path)
+    if language is None:
+        yield from python_hits(path, tests)
+        return
+    try:
+        reader = FileReader(path)
+    except (OSError, UnicodeDecodeError):
+        return
+    if language == "rust":
+        yield from rust_hits(reader.text, in_test_path(path))
+    else:
+        for test in tests:
+            syntax = parse(reader.lines(test), language)
+            if SyntaxReads(syntax, syntax.root).asserts_on_source():
+                yield test.line

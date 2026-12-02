@@ -1,11 +1,23 @@
 import os
-import re
 from pathlib import Path
 import subprocess
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 
-SCP_REMOTE = re.compile(r"(?P<user>[^/@:]+@)?(?P<host>\[[^\]]+\]|[^/:]+):(?P<path>.+)")
+def split_scp_remote(remote):
+    """Return the user, host and path for a Git SCP-style remote, if present."""
+    candidate, at, remainder = remote.partition("@")
+    candidates = [(candidate + at, remainder)] if at and candidate and not any(
+        char in candidate for char in "/:") else []
+    for user, host_and_path in [*candidates, ("", remote)]:
+        if host_and_path.startswith("["):
+            bracketed, close, rest = host_and_path.partition("]")
+            if close and len(bracketed) > 1 and rest.startswith(":") and len(rest) > 1 and "\n" not in rest:
+                return user, bracketed + close, rest[1:]
+        host, colon, path = host_and_path.partition(":")
+        if colon and host and "/" not in host and path and "\n" not in path:
+            return user, host, path
+    return None
 
 
 def git(repository, *arguments):
@@ -60,18 +72,19 @@ def normalize_remote(remote, base):
         path = parts.path.rstrip("/").removesuffix(".git")
         return urlunsplit((parts.scheme, host, path, "", ""))
 
-    scp = SCP_REMOTE.fullmatch(remote)
+    scp = split_scp_remote(remote)
     if scp:
-        return (scp["user"] or "") + scp["host"].lower() + ":" + scp["path"].rstrip("/").removesuffix(".git")
+        user, host, path = scp
+        return user + host.lower() + ":" + path.rstrip("/").removesuffix(".git")
     return str((base / remote).resolve())
 
 
 def remote_name(repository):
-    scp = SCP_REMOTE.fullmatch(repository)
+    scp = split_scp_remote(repository)
     if "://" in repository:
         path = urlsplit(repository).path
     else:
-        path = scp["path"] if scp else repository
+        path = scp[2] if scp else repository
     return path.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
 
 

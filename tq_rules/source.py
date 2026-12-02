@@ -6,14 +6,7 @@ import subprocess
 import tokenize
 
 from .ast_grep_languages import EXTENDED_LANGUAGES, ECMASCRIPT_OUTPUT
-
-
-@dataclass(frozen=True)
-class Comment:
-    line: int
-    column: int
-    text: str
-    standalone: bool
+from .source_types import Comment
 
 
 @dataclass

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from ast_grep_py import SgRoot
 
-from .source import Comment
+from .source_types import Comment
 
 
 COMMENTS = {"comment", "line_comment", "block_comment"}
