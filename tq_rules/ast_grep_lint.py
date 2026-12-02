@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 from math import comb, prod
 import operator
@@ -231,6 +231,233 @@ def range_size(start, stop, step=1):
         return None
     distance = (stop - start) * (1 if step > 0 else -1)
     return max(0, (distance + abs(step) - 1) // abs(step))
+
+
+@dataclass
+class RecorderUse:
+    kind: str
+    closures: tuple
+    site: int
+    node: object
+    operation_site: int
+    producer: tuple | None = None
+
+
+@dataclass(frozen=True)
+class RecorderBinding:
+    declaration: int
+    mutable_alias: bool = False
+
+
+@dataclass
+class RustRecorder:
+    kind: str
+    closure_depth: int
+    uses: list[RecorderUse] = field(default_factory=list)
+
+    def unobserved_callback(self):
+        if any(use.kind == "check" for use in self.uses):
+            return None
+        reads = {use.closures for use in self.uses if use.kind == "read"}
+        for use in self.uses:
+            if use.kind == "write" and use.closures and all(
+                    chain[:len(use.closures)] == use.closures for chain in reads):
+                return use.site
+        return None
+
+
+def local_pattern_names(pattern):
+    if pattern is None:
+        return
+    kind = pattern.kind()
+    if kind in {"identifier", "shorthand_field_identifier"}:
+        yield pattern.text().removeprefix("r#")
+    elif kind == "field_pattern":
+        yield from local_pattern_names(pattern.field("pattern") or pattern.field("name"))
+    elif kind == "parameter":
+        yield from local_pattern_names(pattern.field("pattern"))
+    elif kind in {"tuple_pattern", "slice_pattern", "mut_pattern", "ref_pattern",
+                  "reference_pattern", "captured_pattern", "or_pattern", "struct_pattern",
+                  "tuple_struct_pattern", "match_pattern"}:
+        for child in children(pattern):
+            if child != pattern.field("type") and child != pattern.field("condition"):
+                yield from local_pattern_names(child)
+
+
+def recorder_identifier(node):
+    node = unwrap(node)
+    if node is not None and node.kind() == "reference_expression":
+        node = unwrap(node.field("value"))
+    return node if node is not None and node.kind() == "identifier" else None
+
+
+def recorder_initializers(pattern, value):
+    if pattern is None or value is None:
+        return
+    if pattern.kind() == "identifier":
+        yield pattern, value
+    elif pattern.kind() == "mut_pattern":
+        for child in children(pattern):
+            yield from recorder_initializers(child, value)
+    elif pattern.kind() == "tuple_pattern" and value.kind() == "tuple_expression":
+        targets, values = children(pattern), children(value)
+        if len(targets) == len(values):
+            for target, initializer in zip(targets, values):
+                yield from recorder_initializers(target, initializer)
+
+
+def assignment_targets(node):
+    node = unwrap(node)
+    if node is None:
+        return
+    if node.kind() == "identifier":
+        yield node
+    elif node.kind() in {"array_expression", "tuple_expression"}:
+        for child in children(node):
+            yield from assignment_targets(child)
+    elif node.kind() in {"field_expression", "index_expression"}:
+        yield from assignment_targets(children(node)[0])
+    elif node.kind() == "unary_expression" and node.children()[0].kind() == "*":
+        yield from assignment_targets(children(node)[0])
+
+
+def mutable_reference(node):
+    node = unwrap(node)
+    return node is not None and node.kind() == "reference_expression" and any(
+        child.kind() == "mutable_specifier" for child in children(node)
+    )
+
+
+class RustRecorderUses:
+    """Resolve local recorder uses by source position across macro argument trees."""
+
+    def __init__(self, flow):
+        self.flow = flow
+        self.recorders = {}
+        self.identities = {}
+        self.checks = set()
+        for check in flow.checks:
+            syntax = self.operand_syntax(check)
+            for expression in (check.predicate, check.left, check.right):
+                if expression is not None:
+                    start = syntax.absolute(expression)
+                    self.checks.add((start, start + expression.range().end.index - offset(expression)))
+        self.visit(flow.syntax, flow.body, {})
+
+    @staticmethod
+    def operand_syntax(check):
+        if check.source.kind() == "macro_invocation":
+            args = check.syntax.macro_arguments(check.source)
+            if isinstance(args, Expansion):
+                return args.syntax
+        return check.syntax
+
+    def identity(self, syntax, node):
+        identifier = recorder_identifier(node)
+        return self.identities.get(syntax.absolute(identifier)) if identifier is not None else None
+
+    def visit(self, syntax, node, scope, closures=(), call_site=None, macro_site=None,
+              check=None, write=None):
+        if node is None:
+            return
+        kind = node.kind()
+        position = syntax.absolute(node)
+        if (position, position + node.range().end.index - offset(node)) in self.checks:
+            check = closures
+
+        def visit(child, bindings=scope, *, closures=closures, call_site=call_site, write=write):
+            self.visit(syntax, child, bindings, closures, call_site, macro_site, check, write)
+
+        if kind == "identifier":
+            local = scope.get(node.text().removeprefix("r#"))
+            if local is None:
+                return
+            self.identities[position] = local.declaration
+            recorder = self.recorders[local.declaration]
+            chain = tuple(closure for closure, _ in closures[recorder.closure_depth:])
+            if write is not None and position in write[0]:
+                _, operation, producer = write
+                site = closures[-1][1] if chain and closures[-1][1] is not None else position
+                recorder.uses.append(RecorderUse("write", chain, site, operation, syntax.absolute(operation), producer))
+            else:
+                recorder.uses.append(RecorderUse("check" if check == closures else "read", chain, position, node, position))
+        elif kind == "block":
+            bindings = scope.copy()
+            for child in children(node):
+                visit(child, bindings)
+        elif kind in {"let_declaration", "let_condition"}:
+            value = node.field("value")
+            pattern = node.field("pattern")
+            visit(value)
+            visit(node.field("alternative"))
+            scope.update(dict.fromkeys(local_pattern_names(pattern)))
+            if kind == "let_declaration":
+                for identifier, initializer in recorder_initializers(pattern, value):
+                    name = identifier.text().removeprefix("r#")
+                    if recorder_kind := self.flow.recorder_kind(syntax, initializer):
+                        declaration = syntax.absolute(identifier)
+                        scope[name] = RecorderBinding(declaration)
+                        self.recorders[declaration] = RustRecorder(recorder_kind, len(closures))
+                    elif mutable_reference(initializer) and (identity := self.identity(syntax, initializer)) is not None:
+                        scope[name] = RecorderBinding(identity, mutable_alias=True)
+        elif kind == "closure_expression":
+            bindings = scope.copy()
+            parameters = node.field("parameters")
+            for parameter in children(parameters) if parameters is not None else ():
+                bindings.update(dict.fromkeys(local_pattern_names(parameter)))
+            callback_site = macro_site if macro_site is not None else call_site
+            visit(node.field("body"), bindings, closures=(*closures, (position, callback_site)), call_site=None)
+        elif kind in {"for_expression", "match_arm"}:
+            pattern = node.field("pattern")
+            bindings = scope | dict.fromkeys(local_pattern_names(pattern))
+            if kind == "for_expression":
+                visit(node.field("value"))
+                visit(node.field("body"), bindings)
+            else:
+                visit(pattern.field("condition") if pattern is not None else None, bindings)
+                visit(node.field("value"), bindings)
+        elif kind in {"if_expression", "while_expression"}:
+            bindings = scope.copy()
+            visit(node.field("condition"), bindings)
+            visit(node.field("consequence") or node.field("body"), bindings)
+            visit(node.field("alternative"))
+        elif kind in {"assignment_expression", "compound_assignment_expr"}:
+            left = node.field("left")
+            targets = {syntax.absolute(target) for target in assignment_targets(left)}
+            visit(left, write=(targets, node, None))
+            visit(node.field("right"))
+        elif kind == "call_expression":
+            call = syntax.call(node)
+            target = recorder_identifier(call.receiver) if call.method in RECORDING else None
+            visit(node.field("function"), call_site=position,
+                  write=({syntax.absolute(target)}, node, None) if target is not None else None)
+            for slot, arg in enumerate(call.arguments):
+                target = recorder_identifier(arg)
+                argument_write = None
+                if target is not None:
+                    local = scope.get(target.text().removeprefix("r#"))
+                    if local is not None and (mutable_reference(arg) or local.mutable_alias):
+                        owner = self.flow.receiver_owner(call.receiver, position)
+                        callee = (*owner, call.method) if owner else call.name
+                        producer = self.flow.file.resolve_function(callee, self.flow.scope) or callee
+                        argument_write = ({syntax.absolute(target)}, node, (producer, slot, "mut"))
+                visit(arg, call_site=position, write=argument_write)
+        elif kind == "macro_invocation":
+            call = syntax.call(node)
+            if isinstance(call.arguments, Expansion):
+                operand_count = 2 if call.method.endswith(("_eq", "_ne")) else 1
+                for index, arg in enumerate(call.arguments):
+                    argument_check = closures if call.method in RUST_ASSERTIONS and index < operand_count else check
+                    self.visit(call.arguments.syntax, arg, scope.copy(), closures, call_site,
+                               macro_site if macro_site is not None else position, argument_check)
+            elif call.name == ("serde_json", "json"):
+                tree = macro_tree(node)
+                if tree is not None:
+                    visit(tree)
+        elif kind not in {"function_item", "const_item", "static_item", "scoped_identifier",
+                          "scoped_type_identifier", "macro_definition", "use_declaration"}:
+            for child in children(node):
+                visit(child)
 
 
 class Flow:
@@ -1580,10 +1807,11 @@ class Flow:
                         and (alias := self.resolve(call.name, site)) is not None
                         and (alias_name := parts(unwrap(alias))) and alias_name != call.name):
                     recognized, outcome = self.file.check_call(Call(alias_name, call.arguments, None), self.scope)
+            extracts_validator = False
             if self.syntax.language == "rust" and call.method in {"unwrap", "expect"} and call.receiver is not None:
                 inner = unwrap(call.receiver)
                 if inner.kind() in CALLS and self.syntax.call(inner).method.startswith(("validate", "verify", "check")):
-                    recognized = outcome = True
+                    recognized = outcome = extracts_validator = True
                 if inner.kind() in CALLS and self.file.pending_helpers and self.syntax.call(inner).method in {
                         "recv_timeout", "wait_timeout", "timeout"}:
                     recognized = outcome = True
@@ -1647,7 +1875,7 @@ class Flow:
                 check.guarded = self.comprehension_guard(check)
                 if self.syntax.language == "rust" and not call.macro:
                     check.reachability = (
-                        lint.helper(call.method) or call.method.startswith("debug_assert")
+                        extracts_validator or lint.helper(call.method) or call.method.startswith("debug_assert")
                         or call.receiver is None and self.file.is_rust_test_helper(call.name, self.scope)
                     )
                 checked = self.record(check)
@@ -1807,6 +2035,20 @@ class Flow:
         if any(start < site < before for key in relevant for site in self.recorder_escapes[key]):
             return path
         return (*original, *path[1:])
+
+    def checks_clone_equality(self, check, name):
+        tokens = set(name.lower().replace("-", "_").split("_"))
+        if not tokens & {"clone", "cloned"} or not tokens & {"equal", "equality", "considered"}:
+            return False
+        for copied, original in ((check.left, check.right), (check.right, check.left)):
+            copied = unwrap(copied)
+            if copied is not None and copied.kind() == "identifier":
+                copied = self.resolve(parts(copied), check.location)
+            if copied is not None and copied.kind() == "call_expression":
+                call = self.syntax.call(copied)
+                if call.method == "clone" and not call.arguments and shape(call.receiver) == shape(original):
+                    return True
+        return False
 
     def compares_itself(self, check, name, comments):
         operator, left, right = check.operator, check.left, check.right
@@ -2049,55 +2291,43 @@ class Flow:
         return None
 
     def recorder_evidence(self):
+        rust = self.syntax.language == "rust"
+        uses = RustRecorderUses(self) if rust else None
         recorders = {}
-        for name, entries in self.bindings.items():
-            if len(name) != 1 or not entries or entries[0][1] is None:
-                continue
-            if len(entries) != 1 and self.syntax.language != "rust":
-                continue
-            _, value = entries[0]
-            if self.syntax.language == "rust" and value.inside(kind="closure_expression"):
-                continue
-            if kind := self.recorder_kind(self.syntax, value):
-                recorders[name] = kind
-
         inputs = defaultdict(list)
         writes = defaultdict(list)
         calls = self.calls.copy()
-        callback_kind = "lambda" if self.syntax.language == "python" else "closure_expression"
-        if self.syntax.language == "python":
+        if rust:
+            for identity, recorder in uses.recorders.items():
+                recorders[identity] = recorder.kind
+                for use in recorder.uses:
+                    if use.producer is not None:
+                        inputs[identity].append((use.producer, use.operation_site))
+                    elif use.kind == "write" and use.node.kind() == "call_expression":
+                        writes[identity].append((use.operation_site, use.node))
+        else:
+            for name, entries in self.bindings.items():
+                if len(name) == 1 and len(entries) == 1:
+                    (_, value), = entries
+                    if value is not None and (kind := self.recorder_kind(self.syntax, value)):
+                        recorders[name] = kind
             for node in query(self.body, "function_definition", "lambda"):
                 if node.kind() == "function_definition" and not any(
                         parts(arg) == (function_name(node),) for _, call in self.calls for arg in call.arguments):
                     continue
                 calls.extend((call, self.syntax.call(call)) for call in query(node, "call"))
-        for node, call in calls:
-            site = self.syntax.absolute(node)
-            receiver = self.recorder_path(call.receiver, site)
-            if receiver in recorders and call.method in RECORDING and (
-                    self.syntax.language != "rust" or not self.closure_local(node, receiver)):
-                writes[receiver].append((site, node))
-            for index, arg in enumerate(call.arguments):
-                if arg.kind() == "keyword_argument":
-                    slot = child_text(arg.field("name"))
-                    arg = arg.field("value")
-                else:
-                    slot = index
-                if arg is not None and arg.kind() == "reference_expression":
-                    name = self.recorder_path(children(arg)[-1], site)
-                    is_recorder = any(child.kind() == "mutable_specifier" for child in children(arg))
-                else:
+            for node, call in calls:
+                site = self.syntax.absolute(node)
+                receiver = self.recorder_path(call.receiver, site)
+                if receiver in recorders and call.method in RECORDING:
+                    writes[receiver].append((site, node))
+                for index, arg in enumerate(call.arguments):
+                    slot = child_text(arg.field("name")) if arg.kind() == "keyword_argument" else index
+                    arg = arg.field("value") if arg.kind() == "keyword_argument" else arg
                     path = self.recorder_path(arg, site)
-                    name = path if self.syntax.language == "rust" else path[:-1]
-                    value = self.resolve(parts(arg), site) if self.syntax.language == "rust" else None
-                    is_recorder = (value is not None and value.kind() == "reference_expression" and
-                                   any(part.kind() == "mutable_specifier" for part in children(value))
-                                   if self.syntax.language == "rust" else path[-1:] and path[-1] in RECORDING)
-                if is_recorder and name in recorders:
-                    owner = self.receiver_owner(call.receiver, site) if self.syntax.language == "rust" else ()
-                    callee = (*owner, call.method) if owner else call.name
-                    producer = self.file.resolve_function(callee, self.scope) or callee
-                    inputs[name].append(((producer, slot, "mut" if self.syntax.language == "rust" else path[-1]), site))
+                    if path[:-1] in recorders and path[-1] in RECORDING:
+                        producer = self.file.resolve_function(call.name, self.scope) or call.name
+                        inputs[path[:-1]].append(((producer, slot, path[-1]), site))
 
         positive = defaultdict(list)
         negative = defaultdict(list)
@@ -2106,44 +2336,46 @@ class Flow:
             for operand, present in self.observations(check):
                 if operand is not None:
                     observations.append((operand, present, check))
-                if name := self.recorder_path(operand, check.location):
+                name = (uses.identity(uses.operand_syntax(check), operand) if rust else
+                        self.recorder_path(operand, check.location))
+                if name is not None and (rust or name):
                     (positive if present else negative)[name].append(check)
         controlled = {producer for name, checks in positive.items() for producer, site in inputs[name]
                       if not writes[name] and len({key for key, _ in inputs[name]}) == 1
                       and any(site < check.location for check in checks)}
-        if self.syntax.language == "rust":
+        if rust:
             self.file.recorder_witnesses.update((producer, slot) for producer, slot, _ in controlled
                                                if producer in self.file.functions)
-        reported_writes = set()
         for name in recorders.keys() - positive.keys():
             if name in negative and recorders[name] == "empty":
                 if self.is_failure_collector(writes[name]) and not inputs[name]:
                     continue
-                if self.syntax.language == "python" and self._deleted_or_shrunk(name, negative[name], calls):
+                if not rust and self._deleted_or_shrunk(name, negative[name], calls):
                     continue
                 for check in negative[name]:
                     producers = {producer for producer, site in inputs[name] if site < check.location}
                     if producers & controlled:
                         continue
-                    if self.syntax.language == "rust" and len(producers) == 1:
+                    if rust and len(producers) == 1:
                         producer, slot, _ = next(iter(producers))
                         if producer in self.file.functions and not writes[name]:
                             self.file.recorder_absences.append(((producer, slot), self.file.line_at(check.location)))
                             continue
                     yield self.file.line_at(check.location)
-            elif name in writes and name not in negative:
+            elif not rust and name in writes and name not in negative:
                 methods = {parts(call.receiver) for _, call in calls if call.method not in RECORDING}
-                if name not in methods and not self.is_read_in_checks(name) and not self.serialized(name):
+                if name not in methods and not self.is_read_in_checks(name):
                     for site, node in writes[name]:
-                        if not any(parent.kind() in {callback_kind, "function_definition"}
-                                   for parent in node.ancestors() if offset(parent) > offset(self.body)):
-                            continue
-                        if self.syntax.language == "rust":
-                            reported_writes.add(name)
-                            site = self.callback_site(self.syntax, self.body, node)
-                        yield self.file.line_at(site)
-                        break
-        yield from self.unobserved_callback_writes(recorders, reported_writes)
+                        if any(parent.kind() in {"lambda", "function_definition"}
+                               for parent in node.ancestors() if offset(parent) > offset(self.body)):
+                            yield self.file.line_at(site)
+                            break
+        if rust:
+            for recorder in uses.recorders.values():
+                if (site := recorder.unobserved_callback()) is not None:
+                    yield self.file.line_at(site)
+        else:
+            yield from self.unobserved_python_assignments(recorders)
         self.detector_absences(observations)
 
     def _deleted_or_shrunk(self, name, checks, calls):
@@ -2167,174 +2399,22 @@ class Flow:
             for node, call in calls if call.method not in SHRINKING
         )
 
-    def serialized(self, name):
-        if self.syntax.language != "rust":
-            return False
-        for node, call in self.calls:
-            if call.macro and call.name == ("serde_json", "json") and not any(
-                    parent.kind() == "closure_expression" for parent in node.ancestors()):
-                if any(parts(identifier) == name for identifier in query(node, "identifier")
-                       if identifier.inside(kind="token_tree")):
-                    return True
-        return False
-
     def is_read_in_checks(self, name):
-        for check in self.checks:
-            for expression in (check.predicate, check.left, check.right):
-                if expression is not None and any(
-                        parts(node) == name and not (
-                            self.syntax.language == "rust" and any(
-                                parent.kind() == "closure_expression" and offset(parent) >= offset(expression)
-                                for parent in node.ancestors()
-                            )
-                        ) for node in query(expression, "identifier")):
-                    return True
-        return False
+        return any(parts(node) == name for check in self.checks
+                   for expression in (check.predicate, check.left, check.right) if expression is not None
+                   for node in query(expression, "identifier"))
 
-    def closure_local(self, node, name, declaration=None):
-        def binds(pattern):
-            return pattern is not None and any(parts(identifier) == name
-                                               for identifier in query(pattern, "identifier"))
-
-        boundary = declaration.parent() if declaration is not None else None
-        for parent in node.ancestors():
-            if parent.kind() == "closure_expression":
-                parameters = parent.field("parameters")
-                if parameters is not None and any(
-                        binds(parameter.field("pattern") if parameter.kind() == "parameter" else parameter)
-                        for parameter in children(parameters)):
-                    return True
-            elif parent.inside(kind="closure_expression"):
-                kind = parent.kind()
-                if kind == "block":
-                    for local in children(parent):
-                        if offset(local) >= offset(node):
-                            break
-                        if (local.kind() == "let_declaration"
-                                and (declaration is None or offset(local) > offset(declaration))
-                                and local.range().end.index <= offset(node)
-                                and binds(local.field("pattern"))):
-                            return True
-                elif kind in {"for_expression", "match_arm"}:
-                    body = parent.field("body") if kind == "for_expression" else parent.field("value")
-                    if body is not None and offset(body) <= offset(node) and binds(parent.field("pattern")):
-                        return True
-                elif kind in {"if_expression", "while_expression"}:
-                    condition = parent.field("condition")
-                    body = parent.field("consequence") if kind == "if_expression" else parent.field("body")
-                    if (condition is not None and body is not None
-                            and offset(body) <= offset(node) < body.range().end.index
-                            and any(binds(clause.field("pattern")) for clause in query(condition, "let_condition"))):
-                        return True
-            if parent == boundary:
-                break
-        return False
-
-    def callback_site(self, syntax, body, node):
-        for parent in node.ancestors():
-            if parent.kind() != "closure_expression":
-                continue
-            for owner in parent.ancestors():
-                if owner.kind() == "call_expression" and offset(owner) >= offset(body):
-                    return syntax.absolute(owner)
-            break
-        return syntax.absolute(node)
-
-    def nested_callback_writes(self, syntax, body):
-        """A callback crosses a closure boundary inside the recorder's declaring block.
-
-        Reads in that block outside the writing closure observe the recorder.
-        An async block alone creates no callback boundary.
-        """
-        assignments = {"assignment_expression", "compound_assignment_expr"}
-        for declaration in query(body, "let_declaration"):
-            block = declaration.parent()
-            if block.kind() != "block" or not block.inside(kind="closure_expression"):
-                continue
-            name, value = binding(declaration)
-            if len(name) != 1 or value is None or not (kind := self.recorder_kind(syntax, value)):
-                continue
-            start = declaration.range().end.index
-
-            def refers_to_recorder(node):
-                return offset(node) >= start and not self.closure_local(node, name, declaration)
-
-            for write in query(block, *sorted(assignments), "call_expression"):
-                if not refers_to_recorder(write):
-                    continue
-                closure = next((parent for parent in write.ancestors()
-                                if parent.kind() == "closure_expression" and offset(parent) > offset(block)), None)
-                if closure is None:
-                    continue
-                target, _ = binding(write)
-                if write.kind() == "call_expression":
-                    call = syntax.call(write)
-                    target = parts(call.receiver) if call.method in RECORDING else ()
-                elif kind != "counter":
-                    continue
-                if target != name:
-                    continue
-
-                def reads(identifier):
-                    if parts(identifier) != name or not refers_to_recorder(identifier):
-                        return False
-                    for parent in identifier.ancestors():
-                        if parent == closure:
-                            return False
-                        pattern = parent.field("pattern")
-                        if pattern is not None and offset(pattern) <= offset(identifier) < pattern.range().end.index:
-                            return False
-                        if parent.kind() == "assignment_expression" and parent.field("left") == identifier:
-                            return False
-                        if parent.kind() == "call_expression":
-                            call = syntax.call(parent)
-                            if call.method in RECORDING and call.receiver == identifier:
-                                return False
-                        if parent == block:
-                            break
-                    return True
-
-                if not any(reads(identifier) for identifier in query(block, "identifier")):
-                    yield self.callback_site(syntax, block, write)
-                    break
-
-    def unobserved_callback_writes(self, recorders, reported_writes):
-        closures, assignments = (
-            (("lambda", "function_definition"), ("assignment", "augmented_assignment"))
-            if self.syntax.language == "python" else
-            (("closure_expression",), ("assignment_expression", "compound_assignment_expr"))
-        )
-        bodies = [(self.syntax, self.body, None)]
-        if self.syntax.language == "rust":
-            bodies.extend((call.arguments.syntax, argument, self.syntax.absolute(node))
-                          for node, call in self.calls if call.macro and isinstance(call.arguments, Expansion)
-                          for argument in call.arguments)
+    def unobserved_python_assignments(self, recorders):
         reported = set()
-        for syntax, body, outer_site in bodies:
-            if syntax.language == "rust":
-                reported.update(self.file.line_at(outer_site if outer_site is not None else site)
-                                for site in self.nested_callback_writes(syntax, body))
-            for closure in query(body, *closures):
-                is_python_fn = closure.kind() == "function_definition"
-                nonlocal_names = {child.text() for statement in (
-                    query(closure, "nonlocal_statement") if is_python_fn else []) for child in children(statement)}
-                for statement in query(closure, *assignments, *(
-                        ("call_expression",) if syntax.language == "rust" else ())):
-                    name, _ = binding(statement)
-                    if statement.kind() == "call_expression":
-                        call = syntax.call(statement)
-                        name = parts(call.receiver) if call.method in RECORDING else ()
-                    if (name not in recorders or statement.kind() != "call_expression" and recorders[name] != "counter"
-                            or is_python_fn and name[0] not in nonlocal_names or self.is_read_in_checks(name)
-                            or self.serialized(name)):
-                        continue
-                    site = syntax.absolute(statement)
-                    if syntax.language == "rust":
-                        if name in reported_writes or self.closure_local(statement, name):
-                            continue
-                        reported_writes.add(name)
-                        site = self.callback_site(syntax, body, statement)
-                    reported.add(self.file.line_at(outer_site if outer_site is not None else site))
+        for closure in query(self.body, "lambda", "function_definition"):
+            is_function = closure.kind() == "function_definition"
+            nonlocal_names = {child.text() for statement in (
+                query(closure, "nonlocal_statement") if is_function else []) for child in children(statement)}
+            for statement in query(closure, "assignment", "augmented_assignment"):
+                name, _ = binding(statement)
+                if (recorders.get(name) == "counter" and
+                        (not is_function or name[0] in nonlocal_names) and not self.is_read_in_checks(name)):
+                    reported.add(self.file.line_at(self.syntax.absolute(statement)))
         yield from sorted(reported)
 
     def is_failure_collector(self, sites):
@@ -3435,7 +3515,9 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
             if check.truth(lambda node: flow.reaching_facts.branch_boolean(node, check.location)) is True:
                 test.issues.append((check_line, "const-truth"))
             compares_itself = flow.compares_itself(check, test.name, line_comments)
-            if check.operator == "==" and not compares_itself and (
+            if check.operator == "==" and not compares_itself and not (
+                syntax.language == "rust" and flow.checks_clone_equality(check, test.name)
+            ) and (
                 not pins or not pinned_oracle(flow.reaching_facts, check, pins)
             ) and (
                 same_product(flow.reaching_facts, check)

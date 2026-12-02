@@ -2605,6 +2605,36 @@
   {
    "case": "r2/probe_fixture",
    "rule": "absence-no-control",
+   "line": 29,
+   "label": "intentional: the test-level counter has a distinct declaration from the earlier closure-local accumulator and is never read"
+  },
+  {
+   "case": "r2/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 64,
+   "label": "intentional: the callback writes the outer counter after the inner shadow block ends and the outer counter is never read"
+  },
+  {
+   "case": "r3/probe2_fixture",
+   "rule": "absence-no-control",
+   "line": 18,
+   "label": "intentional: the outer assertion checks a different declaration from the unread nested counter"
+  },
+  {
+   "case": "r3/probe2_fixture",
+   "rule": "absence-no-control",
+   "line": 29,
+   "label": "intentional: the two unread counters have distinct declarations and each has its own writing callback"
+  },
+  {
+   "case": "r3/probe3_fixture",
+   "rule": "absence-no-control",
+   "line": 29,
+   "label": "intentional: true positive under the S6 rule; the regex reader missed it"
+  },
+  {
+   "case": "r2/probe_fixture",
+   "rule": "absence-no-control",
    "line": 76,
    "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
   },
