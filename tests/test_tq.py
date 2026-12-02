@@ -1611,6 +1611,40 @@ class LintTests(TqCase):
 
         self.assertIn("suite.rs::stable", versions)
 
+    def test_lint_since_keeps_rust_product_modules_guarded_by_not_test(self):
+        # WHY: code guarded by not(test) belongs to the product build even next to test-only modules.
+        # catches: M-182 treating negated test cfg as a test-only span
+        self.git("init", "-q")
+        source = self.write("lib.rs", """
+            #[cfg(not(test))]
+            mod product {
+                pub const BANNER: &str = "release-banner";
+            }
+
+            #[cfg(test)]
+            mod checks {
+                const SAMPLE: &str = "test-banner";
+            }
+        """)
+        self.commit("Ship the release code and a test sample")
+        source.write_text(textwrap.dedent("""
+            #[cfg(test)]
+            mod checks {
+                #[test]
+                fn checks_release_banner() {
+                    assert!(!render().contains("release-banner"));
+                }
+
+                #[test]
+                fn checks_test_banner() {
+                    assert!(!render().contains("test-banner"));
+                }
+            }
+        """).lstrip("\n"))
+        self.commit("Remove the release banner and sample")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 4, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
