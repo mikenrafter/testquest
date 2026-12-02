@@ -243,6 +243,14 @@ class RecorderUse:
     producer: tuple | None = None
 
 
+@dataclass
+class RecorderWrite:
+    targets: set[int]
+    operation: object
+    producer: tuple | None = None
+    reads: bool = False
+
+
 @dataclass(frozen=True)
 class RecorderBinding:
     declaration: int
@@ -328,6 +336,13 @@ def mutable_reference(node):
     )
 
 
+def consumes_call_result(node):
+    parent = node.parent()
+    while parent is not None and parent.kind() in {"parenthesized_expression", "block"}:
+        parent = parent.parent()
+    return parent is not None and parent.kind() not in {"expression_statement", "closure_expression"}
+
+
 class RustRecorderUses:
     """Resolve local recorder uses by source position across macro argument trees."""
 
@@ -338,7 +353,10 @@ class RustRecorderUses:
         self.checks = set()
         for check in flow.checks:
             syntax = self.operand_syntax(check)
-            for expression in (check.predicate, check.left, check.right):
+            expressions = (check.predicate, check.left, check.right)
+            if check.outcome and check.source.kind() == "call_expression":
+                expressions = (*expressions, *syntax.call(check.source).arguments)
+            for expression in expressions:
                 if expression is not None:
                     start = syntax.absolute(expression)
                     self.checks.add((start, start + expression.range().end.index - offset(expression)))
@@ -365,7 +383,7 @@ class RustRecorderUses:
         if (position, position + node.range().end.index - offset(node)) in self.checks:
             check = closures
 
-        def visit(child, bindings=scope, *, closures=closures, call_site=call_site, write=write):
+        def visit(child, bindings=scope, *, closures=closures, call_site=call_site, check=check, write=write):
             self.visit(syntax, child, bindings, closures, call_site, macro_site, check, write)
 
         if kind == "identifier":
@@ -375,12 +393,13 @@ class RustRecorderUses:
             self.identities[position] = local.declaration
             recorder = self.recorders[local.declaration]
             chain = tuple(closure for closure, _ in closures[recorder.closure_depth:])
-            if write is not None and position in write[0]:
-                _, operation, producer = write
+            if write is not None and position in write.targets:
                 site = closures[-1][1] if chain and closures[-1][1] is not None else position
-                recorder.uses.append(RecorderUse("write", chain, site, operation, syntax.absolute(operation), producer))
-            else:
-                recorder.uses.append(RecorderUse("check" if check == closures else "read", chain, position, node, position))
+                recorder.uses.append(RecorderUse("write", chain, site, write.operation,
+                                                 syntax.absolute(write.operation), write.producer))
+                if write.producer is None or not (write.reads or check == closures):
+                    return
+            recorder.uses.append(RecorderUse("check" if check == closures else "read", chain, position, node, position))
         elif kind == "block":
             bindings = scope.copy()
             for child in children(node):
@@ -424,13 +443,13 @@ class RustRecorderUses:
         elif kind in {"assignment_expression", "compound_assignment_expr"}:
             left = node.field("left")
             targets = {syntax.absolute(target) for target in assignment_targets(left)}
-            visit(left, write=(targets, node, None))
+            visit(left, write=RecorderWrite(targets, node))
             visit(node.field("right"))
         elif kind == "call_expression":
             call = syntax.call(node)
             target = recorder_identifier(call.receiver) if call.method in RECORDING else None
             visit(node.field("function"), call_site=position,
-                  write=({syntax.absolute(target)}, node, None) if target is not None else None)
+                  write=RecorderWrite({syntax.absolute(target)}, node) if target is not None else None)
             for slot, arg in enumerate(call.arguments):
                 target = recorder_identifier(arg)
                 argument_write = None
@@ -440,7 +459,10 @@ class RustRecorderUses:
                         owner = self.flow.receiver_owner(call.receiver, position)
                         callee = (*owner, call.method) if owner else call.name
                         producer = self.flow.file.resolve_function(callee, self.flow.scope) or callee
-                        argument_write = ({syntax.absolute(target)}, node, (producer, slot, "mut"))
+                        helper_call = Call(callee, call.arguments, call.receiver)
+                        _, checks = self.flow.file.check_call(helper_call, self.flow.scope)
+                        argument_write = RecorderWrite({syntax.absolute(target)}, node, (producer, slot, "mut"),
+                                                       reads=checks or consumes_call_result(node))
                 visit(arg, call_site=position, write=argument_write)
         elif kind == "macro_invocation":
             call = syntax.call(node)
@@ -450,10 +472,8 @@ class RustRecorderUses:
                     argument_check = closures if call.method in RUST_ASSERTIONS and index < operand_count else check
                     self.visit(call.arguments.syntax, arg, scope.copy(), closures, call_site,
                                macro_site if macro_site is not None else position, argument_check)
-            elif call.name == ("serde_json", "json"):
-                tree = macro_tree(node)
-                if tree is not None:
-                    visit(tree)
+            else:
+                visit(macro_tree(node), check=closures if call.method in RUST_ASSERTIONS else check)
         elif kind not in {"function_item", "const_item", "static_item", "scoped_identifier",
                           "scoped_type_identifier", "macro_definition", "use_declaration"}:
             for child in children(node):
