@@ -189,6 +189,38 @@ class GatingRules(TqCase):
             }
             """, "absence-no-control")
 
+    def test_rust_callback_writes_need_an_outside_observation(self):
+        self.check_rows("checks.rs", """
+            #[test]
+            fn unchecked_count() {
+                let mut calls = 0usize;
+                let response = dispatch(|bytes| {
+                    calls += bytes;
+                }); // flag here
+                assert!(response.accepted());
+            }
+
+            #[test]
+            fn checked_log() {
+                let log = RefCell::new(Vec::new());
+                let response = dispatch(|bytes| {
+                    log.borrow_mut().push(bytes);
+                });
+                assert!(response.accepted());
+                assert_eq!(log.borrow().as_slice(), &[4]);
+            }
+
+            #[test]
+            fn local_count() {
+                let calls = 4usize;
+                let response = dispatch(|mut calls| {
+                    calls += 1;
+                    calls
+                });
+                assert!(response.accepted());
+            }
+            """, "absence-no-control")
+
     def test_python_self_compare(self):
         # WHY: aliases add no independent expected value, while deliberate repeat calls can.
         # catches: resolving distinct calls as aliases or ignoring rebinding and field writes
