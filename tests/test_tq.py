@@ -787,6 +787,29 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 1, "error")])
 
+    def test_lint_since_checks_deleted_path_text_outside_selected_tests(self):
+        # WHY: restricting the lint scan to a test file does not restrict the repository evidence search.
+        # catches: M-130 dropping untracked evidence from the deleted-path branch
+        self.git("init", "-q")
+        retained = self.write("assets/classic.css", "body { color: navy; }\n")
+        removed = self.write("assets/legacy.css", "body { color: gray; }\n")
+        self.commit("Ship the classic and legacy stylesheets")
+
+        retained.unlink()
+        removed.unlink()
+        self.write("config/redirects.py", 'REDIRECTS = {"assets/classic.css": "assets/modern.css"}\n')
+        self.write("docs/CHANGELOG.md", "Removed assets/legacy.css\n")
+        self.write("tests/test_assets.py", """
+            def test_classic_stylesheet_is_gone():
+                assert "assets/classic.css" not in render()
+
+            def test_legacy_stylesheet_is_gone():
+                assert "assets/legacy.css" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD", "tests/test_assets.py"),
+                         [("tests/test_assets.py", 4, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
