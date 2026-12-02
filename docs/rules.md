@@ -59,6 +59,30 @@ def test_valid_config_reports_no_errors():
 
 **Exemptions.** Exempt when the same test, or another test in the same scan calling the same detector, includes a positive observation showing that the recorder can fire. Suppress with `# tq: allow absence-no-control REASON` when an independent observation establishes that the recorder can fire.
 
+### `removed-absence`
+
+Flags a test whose every check says that a name, path or markup the change removed is gone. It runs with `tq lint --since BASE` and `tq slice check --base BASE`, and reads Python, TypeScript, JavaScript and Rust tests.
+
+**Why it can pass on broken code.** Any implementation that lacks the old thing passes, including one that does nothing. The check says nothing about the replacement.
+
+A literal counts as removed when it names a path in the base revision that no longer exists, or text found in the base revision that no file still has. A name that never existed in the base revision, a check on an input ("an invalid packet writes nothing") and a test that also asserts a value the code computes are not flagged.
+
+Bad:
+
+```python
+def test_classic_stylesheet_is_gone():
+    assert not Path("assets/classic.css").exists()
+```
+
+Fix:
+
+```python
+def test_theme_uses_the_modern_stylesheet():
+    assert render_theme("dark") == "<link href='assets/modern.css'>"
+```
+
+**Exemptions.** Exempt when the absence is the contract itself, such as a file that must not ship. Suppress with `# tq: allow removed-absence REASON`.
+
 ### `const-truth`
 
 Flags an assertion whose predicate always evaluates to true, such as `assert True`, `assert x == 1 or True`, or `assert!(true)`.

@@ -10,6 +10,7 @@ import tokenize
 
 from . import repo
 from .ast_grep_languages import EXTENDED_LANGUAGES
+from .removed_absence import RemovedNames
 from .source import scan_paths
 
 
@@ -86,6 +87,7 @@ class ChangedTests:
         self.parser = parser
         self.ref = repo.resolve(repository, ref)
         self.untracked = repo.untracked(repository)
+        self.removed = RemovedNames(repository, self.ref)
         self.changed = {
             new: (old, blob) for old, new, blob, _ in
             repo.differences(repository, self.ref, renames=True) if source_path(new) or (parser is not None and new.suffix in EXTENDED_LANGUAGES)

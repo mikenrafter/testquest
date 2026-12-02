@@ -322,6 +322,38 @@ RULES = {
         ),
         command="lint",
     ),
+    "removed-absence": Rule(
+        "Every check asserts that something the change removed is gone.",
+        "The absence is the contract itself, such as a file that must not ship, and the replacement is tested elsewhere.",
+        Recipe(
+            (
+                "Run the replacement through the production entry point.",
+                "Assert the value or behaviour the replacement computes, so an implementation that merely lacks the old thing fails.",
+                "Keep an absence check only beside that positive assertion, or drop it when deleting the old code is the whole change.",
+            ),
+            "Reject a positive check on setup data, or an absence check on a fresh name that never existed in the base revision.",
+            {
+                "py": ("""
+                    def test_classic_stylesheet_is_gone():
+                        assert not Path("assets/classic.css").exists()
+                    """, """
+                    def test_theme_uses_the_modern_stylesheet():
+                        assert render_theme("dark") == "<link href='assets/modern.css'>"
+                    """),
+                "ts": ("""
+                    test("removes the old panel ID", () => {
+                      expect(readFileSync("panel.html", "utf8")).not.toContain("retired-panel");
+                    });
+                    """, """
+                    test("labels the offers panel", () => {
+                      const panel = render(<Panel />);
+                      expect(panel.getByRole("region", { name: "Offers" })).toBeInTheDocument();
+                    });
+                    """),
+            },
+        ),
+        command="lint",
+    ),
     "micro-snapshot": Rule(
         "Several literal substring checks pin only parts of the same output.",
         "The fragments are independent facts that must survive rewording.",
