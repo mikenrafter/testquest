@@ -1482,6 +1482,91 @@ class LintTests(TqCase):
                                             "--json", code=(0, 1)))
                 self.assertEqual([row for row in output["findings"] if row["rule"] == "source-reading"], [])
 
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_tracks_typescript_compiler_and_imported_reads_to_assertions(self):
+        # WHY: a compiler can read product source directly, while an unused read proves nothing about an assertion.
+        # catches: M-174 missing direct compiler reads, M-175 missing named file reads, M-176 flagging unused TypeScript reads, M-177 using fixture substrings or incomplete data exemptions
+        self.write("fixture_loader.ts", 'export const render = () => "dashboard";\n')
+        self.write("testdata/sample.ts", "export const sample = 1;\n")
+        self.write("page.html", "<h1>Dashboard</h1>\n")
+        self.write("config.yaml", "port: 8080\n")
+        self.write("renderer.test.ts", """
+            import {expect, test} from "vitest";
+            import {readFileSync} from "node:fs";
+            import * as fs from "node:fs";
+            import * as ts from "typescript";
+            import {render} from "./fixture_loader";
+
+            test("asserts on a compiler program", () => {
+                const program = ts.createProgram(["fixture_loader.ts"], {});
+                expect(program.getSourceFile("fixture_loader.ts")!.statements).toHaveLength(1);
+            });
+
+            test("asserts on an imported file reader", () => {
+                expect(readFileSync("fixture_loader.ts", "utf8")).toContain("dashboard");
+            });
+
+            test("checks markup source", () => {
+                expect(readFileSync("page.html", "utf8")).toContain("Dashboard");
+            });
+
+            test("reads product source without checking it", () => {
+                const source = fs.readFileSync("fixture_loader.ts", "utf8");
+                expect(render()).toBe("dashboard");
+            });
+
+            test("checks fixture and data", () => {
+                expect(readFileSync("testdata/sample.ts", "utf8")).toContain("sample");
+                expect(readFileSync("config.yaml", "utf8")).toContain("8080");
+            });
+
+            test("checks only whose path is supplied", () => {
+                const path = getFixturePath();
+                expect(readFileSync(path, "utf8")).toContain("dashboard");
+            });
+        """)
+
+        output = json.loads(self.tq("lint", "renderer.test.ts", "--engine", "ast-grep", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(7, "error"), (12, "error"), (16, "error")])
+
+    def test_lint_tracks_rust_syn_input_and_ignores_reads_unused_by_assertions(self):
+        # WHY: parsed Rust source is implementation evidence, but a separate runtime assertion remains independent.
+        # catches: M-178 missing syn parse provenance, M-179 flagging unused Rust reads
+        self.write("renderer.rs", 'pub fn render() -> &\'static str { "dashboard" }\n')
+        self.write("testdata/sample.rs", "pub fn fixture() {}\n")
+        self.write("lib.rs", """
+            mod renderer;
+
+            #[cfg(test)]
+            mod tests {
+                use super::renderer::render;
+                use std::fs;
+
+                #[test]
+                fn asserts_on_syn_output() {
+                    let syntax = syn::parse_file(include_str!("renderer.rs")).unwrap();
+                    assert_eq!(syntax.items.len(), 1);
+                }
+
+                #[test]
+                fn reads_without_using_source_in_assertions() {
+                    let source = fs::read_to_string("renderer.rs").unwrap();
+                    assert_eq!(render(), "dashboard");
+                }
+
+                #[test]
+                fn parses_fixture() {
+                    let syntax = syn::parse_file(include_str!("testdata/sample.rs")).unwrap();
+                    assert_eq!(syntax.items.len(), 1);
+                }
+            }
+        """)
+
+        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(9, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
