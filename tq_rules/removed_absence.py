@@ -75,8 +75,9 @@ class RemovedNames:
         return self.cache[literal]
 
     def decide(self, literal):
-        text = literal.replace("\\", "/").strip()
-        if len(text) < MIN_LITERAL or "\n" in text:
+        raw = literal.strip()
+        text = raw.replace("\\", "/")
+        if len(text) < MIN_LITERAL or "\n" in text or "\0" in text:
             return False
         self.load()
         path = text.removeprefix("./").strip("/")
@@ -89,8 +90,9 @@ class RemovedNames:
                     self.has_evidence(text) or self.has_evidence(text, "--untracked"))
         # `git grep --untracked` also applies ignore rules to tracked files, so the working
         # tree takes two searches: tracked files (ignored or not), then untracked unignored ones.
-        return self.has_evidence(text, self.ref, prefix=self.ref + ":") and not (
-            self.has_evidence(text) or self.has_evidence(text, "--untracked"))
+        # Backslashes are only path separators for the path match above; searched text stays as written.
+        return self.has_evidence(raw, self.ref, prefix=self.ref + ":") and not (
+            self.has_evidence(raw) or self.has_evidence(raw, "--untracked"))
 
     def is_evidence(self, path, *, base=False):
         # A base file that became a test (even edited) was never product evidence.
@@ -101,7 +103,7 @@ class RemovedNames:
 
     def has_evidence(self, text, *source, prefix=""):
         try:
-            found = repo.git(self.repository, "grep", "-I", "-l", "-z", "-F", "-e", text, *source, "--")
+            found = repo.git(self.repository, "grep", "--no-color", "-I", "-l", "-z", "-F", "-e", text, *source, "--")
         except subprocess.CalledProcessError as error:
             if error.returncode == 1:
                 return False
