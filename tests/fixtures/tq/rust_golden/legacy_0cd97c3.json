@@ -2992,6 +2992,24 @@
    "rule": "absence-no-control",
    "line": 206,
    "label": "intentional: an implicit format capture reads the recorder in the assertion"
+  },
+  {
+   "case": "p2/bare-writes",
+   "rule": "absence-no-control",
+   "line": 18,
+   "label": "intentional: the void mutable producer writes the recorder without any observation"
+  },
+  {
+   "case": "p2/bare-writes",
+   "rule": "absence-no-control",
+   "line": 32,
+   "label": "intentional: consuming the mutable producer's return value inside the writing statement supplies no separate read of the recorder"
+  },
+  {
+   "case": "p2/bare-writes",
+   "rule": "absence-no-control",
+   "line": 39,
+   "label": "intentional: reading the assignment's own right side is part of the update and supplies no separate observation"
   }
  ]
 }
