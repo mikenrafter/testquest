@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-from . import repo, rust
+from . import repo
 from .python import test_functions
 
 
@@ -51,19 +51,30 @@ def rust_context(path):
     return crate, module
 
 
-def rust_imports(tokens, module):
-    for index, token in enumerate(tokens):
-        if token.text == "use":
-            clause = next(iter(rust.split(tokens[index + 1:], ";")), ())
-            for path, _ in rust.use_paths(clause):
-                if path[0] == "crate":
-                    yield path[1:]
-        if token.text == "mod" and index + 2 < len(tokens):
-            location, target = tokens[index + 1:index + 3]
-            if target.text == ";":
-                yield (*module, location.text)
-            if target.text == "{":
-                yield from rust_imports(target.children, (*module, location.text))
+def rust_inventory(source, path, module):
+    from .test_syntax import SyntaxUnavailable, parse
+
+    try:
+        syntax = parse(source, "rust")
+    except SyntaxUnavailable as error:
+        raise ValueError(f"Cannot inventory {path}: {error}") from error
+    from .ast_grep import namespace, query
+    from .ast_grep_lint import File
+
+    file = File(source, "rust", path, syntax=syntax)
+    imports = {
+        target[1:] for target in file.imports.values() if target[:1] == ("crate",)
+    }
+    imports.update(target[1:] for paths in file.glob_imports.values()
+                   for target in paths if target[:1] == ("crate",))
+    imports.update((*module, *namespace(node), node.field("name").text())
+                   for node in query(syntax.root, "mod_item")
+                   if node.field("body") is None and node.field("name") is not None)
+    names = {node.text().removeprefix("r#") for node in query(
+        syntax.root, "identifier", "field_identifier", "type_identifier",
+    )}
+    names.update(part for target in imports for part in target)
+    return imports, names, any(file.inventory())
 
 
 def is_test_file(path):
@@ -86,13 +97,11 @@ def inventory(repository):
         source = full.read_text(encoding="utf-8")
         in_tests = is_test_file(path)
         if path.suffix == ".rs":
-            tokens, _ = rust.tokenize(source)
-            grouped = rust.group(tokens)
             crate, module = rust_context(path)
             importer = ("rust", crate, module[:1])
-            imports = set(rust_imports(grouped, module))
-            if in_tests or any(rust.test_functions(grouped)):
-                references.append((path, {tok.text for tok in tokens if tok.kind == "word"}))
+            imports, names, contains_tests = rust_inventory(source, path, module)
+            if in_tests or contains_tests:
+                references.append((path, names))
             if not in_tests:
                 sources[path] = ("rust", crate, module, importer, imports)
         else:

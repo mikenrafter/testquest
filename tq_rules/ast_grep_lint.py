@@ -11,6 +11,7 @@ import tomllib
 
 from . import ast_grep_micro as micro, lint
 from .ast_grep import (
+    Expansion,
     CALLS, COMMENTS, FUNCTIONS, MEMBERS, NAMES, RUST_ASSERTIONS, SCOPES, Call, Syntax,
     attribute_name, attributes, children, line, location, macro_name, macro_tree, namespace,
     offset, opposite, parts, query, shape, split_operands, syntax_errors, unwrap,
@@ -93,6 +94,10 @@ def literal(syntax, node):
     return UNKNOWN
 
 
+def rust_numeric_value(value):
+    return value.value if isinstance(value, lint.SuffixedNumber) else value
+
+
 def tri_truth(syntax, node, known=None):
     node = unwrap(node)
     value = literal(syntax, node)
@@ -119,6 +124,8 @@ def tri_truth(syntax, node, known=None):
             second = known(right) if second is UNKNOWN else second
         if UNKNOWN not in (first, second):
             if operator in {"==", "!="}:
+                if syntax.language == "rust":
+                    first, second = rust_numeric_value(first), rust_numeric_value(second)
                 return (first == second) == (operator == "==")
             if first is None or second is None or type(first) is bool or type(second) is bool:
                 return (first is second) == (operator == "is")
@@ -152,6 +159,8 @@ class Check:
                 first = known(self.left) if first is UNKNOWN else first
                 second = known(self.right) if second is UNKNOWN else second
             if UNKNOWN not in (first, second):
+                if self.syntax.language == "rust":
+                    first, second = rust_numeric_value(first), rust_numeric_value(second)
                 return (first == second) == (self.operator == "==")
         return UNKNOWN
 
@@ -434,6 +443,11 @@ class Flow:
         value = literal(self.syntax, node)
         if isinstance(value, (str, bytes)):
             return len(value)
+        if self.syntax.language == "rust" and kind == "string_literal" and node.text().startswith('b"'):
+            payload = node.text()[2:-1]
+            while payload.startswith(("\\\n", "\\\r\n")):
+                payload = payload[payload.index("\n") + 1:].lstrip()
+            return 0 if not payload else None if exact else 1
         if kind == "list_comprehension":
             clauses = children(node)[1:]
             if all(clause.kind() == "for_in_clause" for clause in clauses):
@@ -508,7 +522,9 @@ class Flow:
                 if lower is None and not exact:
                     lower = self.known_value(elements[0], minimum=True)
                 ends = [lower, self.known_value(elements[1], minimum=not exact)]
-                if ends[1] is None and not exact and len(name := parts(elements[1])) == 1 and name[0] in self.strategies:
+                name = parts(elements[1])
+                if (ends[1] is None and not exact and len(name) == 1
+                        and not self.bindings[name] and name[0] in self.strategies):
                     ends[1] = self.strategy_minimum(self.strategies[name[0]])
                 inclusive = any(child.kind() == "..=" for child in node.children())
                 if None not in ends:
@@ -898,6 +914,19 @@ class Flow:
                 value is not None and not isinstance(value, tuple) for value in rows):
             return {parts(pattern): rows}
         return {}
+
+    def restrict_outer_range(self, iterator):
+        bounds = children(iterator)
+        if len(bounds) != 2:
+            return
+        operator, counter, delta = split_operands(bounds[0])
+        name = parts(counter)
+        domain = self.loop_ranges.get(name)
+        stop = self.known_value(bounds[1])
+        amount = self.known_value(delta)
+        if operator == "+" and domain is not None and stop is not None and amount is not None:
+            inclusive = any(child.kind() == "..=" for child in iterator.children())
+            self.loop_ranges = {**self.loop_ranges, name: range(domain.start, min(domain.stop, stop - amount + inclusive))}
 
     def loop_range(self, node):
         if node is None or node.kind() != "range_expression":
@@ -1410,6 +1439,9 @@ class Flow:
             condition = node.field("condition")
             evaluated = self.visit(iterator) if iterator is not None else self.visit(condition)
             size = self.size(iterator)
+            enclosing_ranges = self.loop_ranges
+            if self.syntax.language == "rust" and iterator is not None and iterator.kind() == "range_expression":
+                self.restrict_outer_range(iterator)
             known_boolean = None
             if self.reaching_facts is not None:
                 site = self.syntax.absolute(node)
@@ -1465,7 +1497,7 @@ class Flow:
             if not runs:
                 self.collection_growth = defaultdict(list, before)
             self.loop_values = outer_values
-            self.loop_ranges = outer_ranges
+            self.loop_ranges = enclosing_ranges
             self.loop_bounds = outer_bounds
             alternate = self.visit(node.field("alternative"))
             return evaluated or runs and checked or loop_invariant or alternate
@@ -1552,11 +1584,14 @@ class Flow:
                 inner = unwrap(call.receiver)
                 if inner.kind() in CALLS and self.syntax.call(inner).method.startswith(("validate", "verify", "check")):
                     recognized = outcome = True
-                if (call.method == "expect" and self.scope[-1].endswith("_request_format")
+                if inner.kind() in CALLS and self.file.pending_helpers and self.syntax.call(inner).method in {
+                        "recv_timeout", "wait_timeout", "timeout"}:
+                    recognized = outcome = True
+                if (call.method == "expect" and self.scope and self.scope[-1].endswith("_request_format")
                         and call.arguments and integer(self.syntax, call.arguments[0]) is not None):
                     recognized = outcome = False
             if self.syntax.language == "rust" and call.method in {"unwrap_err", "expect_err"} and call.receiver is not None:
-                recognized = outcome = True
+                recognized = outcome = not self.file.pending_helpers
             if self.syntax.language == "rust" and call.macro and (
                     call.method.endswith(("_select", "_select_biased"))
                     or call.method in {"select", "select_biased", "join", "try_join"}):
@@ -1689,6 +1724,14 @@ class Flow:
             if target is not None:
                 return parts(self.file.functions[target].field("return_type"))
         path = parts(node)
+        if path == ("self",) and self.scope in self.file.functions:
+            if any(parent.kind() == "impl_item" for parent in self.file.functions[self.scope].ancestors()):
+                return self.scope[:-1]
+        if len(path) == 1 and path not in seen:
+            for declaration in query(self.body, "let_declaration"):
+                if (self.syntax.absolute(declaration) < before and parts(declaration.field("pattern")) == path
+                        and (annotation := parts(declaration.field("type")))):
+                    return annotation
         if len(path) == 1 and path not in seen and (value := self.resolve(path, before)) is not None:
             return self.receiver_owner(value, self.syntax.absolute(value), seen | {path})
         return ()
@@ -1805,6 +1848,24 @@ class Flow:
                     return False
         return True
 
+    def measures_reachability(self):
+        increments = {
+            parts(node.field("left")) for node in query(self.body, "compound_assignment_expr")
+            if any(child.kind() == "+=" for child in node.children())
+            and (amount := integer(self.syntax, node.field("right"))) is not None and amount > 0
+        }
+        reverse = {">": "<", ">=": "<=", "<": ">", "<=": ">="}
+        for check in self.checks:
+            if check.guarded:
+                continue
+            for operand, other, operator in ((check.left, check.right, check.operator),
+                                             (check.right, check.left, reverse.get(check.operator, check.operator))):
+                value = integer(self.syntax, other)
+                if parts(operand) in increments and value is not None and (
+                        operator == ">" and value == 0 or operator in {"==", ">="} and value > 0):
+                    return True
+        return False
+
     def success_only(self, check):
         if check.kind == "check_returncode":
             return True
@@ -1814,6 +1875,13 @@ class Flow:
             return call.method in {"is_ok", "success"} and not call.arguments
         if check.operator == "==":
             for operand, other in ((check.left, check.right), (check.right, check.left)):
+                if self.syntax.language == "rust" and operand is not None and other is not None:
+                    status = self.syntax.call(operand) if operand.kind() in CALLS else None
+                    expected = self.syntax.call(other) if other.kind() in CALLS else None
+                    if (status is not None and status.method == "code" and not status.arguments
+                            and expected is not None and expected.name == ("Some",)
+                            and len(expected.arguments) == 1 and integer(self.syntax, expected.arguments[0]) == 0):
+                        return True
                 name = parts(operand)
                 if name and name[-1] in {"returncode", "exit_code"} and integer(self.syntax, other) == 0:
                     return True
@@ -1824,6 +1892,9 @@ class Flow:
         if not checks:
             return False
         if lint.claims_effect(name):
+            if self.syntax.language == "rust" and all(
+                    self.success_only(check) or self.status_only_helper(check, frozenset()) for check in checks):
+                return False
             observations = [check for check in checks if check.kind in RUST_ASSERTIONS | {"assert"}]
             if observations and all(self.success_only(check) for check in observations) and all(
                     self.success_only(check) or check.kind not in RUST_ASSERTIONS | {"assert"}
@@ -1839,6 +1910,19 @@ class Flow:
             return True
         return not self.setup_only(checks)
 
+    def status_only_helper(self, check, seen):
+        if check.source.kind() != "call_expression":
+            return False
+        call = self.syntax.call(check.source)
+        target = self.file.resolve_function(call.name, self.scope)
+        if target is None or target in seen:
+            return False
+        helper = Flow(self.file, self.file.syntax, body_of(self.file.functions[target]), target)
+        helper.visit(helper.body)
+        checks = [candidate for candidate in helper.checks if candidate.outcome]
+        return bool(checks) and all(helper.success_only(candidate)
+                                    or helper.status_only_helper(candidate, seen | {target}) for candidate in checks)
+
     def setup_only(self, checks):
         direct = {self.syntax.absolute(node): node for node in direct_statements(self.body)}
         if any(check.location not in direct for check in checks):
@@ -1847,14 +1931,25 @@ class Flow:
         for check in checks:
             operands = (check.predicate,) if check.predicate is not None else (check.left, check.right)
             for operand in (part for part in operands if part is not None):
-                if any(self.syntax.call(call).method not in {"len", "bool"}
+                accessors = {"len", "bool"}
+                if self.syntax.language == "rust":
+                    accessors.update({"is_empty", "exists", "is_dir", "is_file"})
+                if any(self.syntax.call(call).method not in accessors
                        for call in query(operand, *self.call_kinds)):
                     return False
                 seen.update(identifier.text() for identifier in query(operand, "identifier"))
         for node, call in self.calls:
             site = self.syntax.absolute(node)
-            if site <= checks[-1].location or site not in direct:
+            if site <= checks[-1].location:
                 continue
+            if site not in direct:
+                if self.syntax.language != "rust":
+                    continue
+                declaration = node.parent()
+                if (declaration is None or declaration.kind() != "let_declaration"
+                        or child_text(declaration.field("pattern")) != "_"
+                        or self.syntax.absolute(declaration) not in direct):
+                    continue
             if call.method in {"drop", "close", "remove_dir_all", "unlink"}:
                 continue
             if call.macro and call.method not in {"println", "eprintln", "dbg"}:
@@ -1942,7 +2037,9 @@ class Flow:
     def recorder_evidence(self):
         recorders = {}
         for name, entries in self.bindings.items():
-            if len(name) != 1 or len(entries) != 1 or entries[0][1] is None:
+            if len(name) != 1 or not entries or entries[0][1] is None:
+                continue
+            if len(entries) != 1 and self.syntax.language != "rust":
                 continue
             _, value = entries[0]
             raw = literal(self.syntax, value)
@@ -2073,7 +2170,12 @@ class Flow:
         for check in self.checks:
             for expression in (check.predicate, check.left, check.right):
                 if expression is not None and any(
-                        parts(node) == name for node in query(expression, "identifier")):
+                        parts(node) == name and not (
+                            self.syntax.language == "rust" and any(
+                                parent.kind() == "closure_expression" and offset(parent) >= offset(expression)
+                                for parent in node.ancestors()
+                            )
+                        ) for node in query(expression, "identifier")):
                     return True
         return False
 
@@ -2083,20 +2185,33 @@ class Flow:
             if self.syntax.language == "python" else
             (("closure_expression",), ("assignment_expression", "compound_assignment_expr"))
         )
-        for closure in query(self.body, *closures):
-            is_python_fn = closure.kind() == "function_definition"
-            nonlocal_names = {child.text() for statement in (query(closure, "nonlocal_statement") if is_python_fn else [])
-                              for child in children(statement)}
-            for statement in query(closure, *assignments):
-                name, _ = binding(statement)
-                if (recorders.get(name) == "counter" and (not is_python_fn or name[0] in nonlocal_names)
-                        and not self.is_read_in_checks(name)):
-                    site = self.syntax.absolute(statement)
-                    if self.syntax.language == "rust":
-                        site = next((self.syntax.absolute(parent) for parent in statement.ancestors()
-                                     if parent.kind() == "call_expression" and parent.inside(kind="block")),
-                                    site)
-                    yield self.file.line_at(site)
+        bodies = [(self.syntax, self.body, None)]
+        if self.syntax.language == "rust":
+            bodies.extend((call.arguments.syntax, argument, self.syntax.absolute(node))
+                          for node, call in self.calls if call.macro and isinstance(call.arguments, Expansion)
+                          for argument in call.arguments)
+        reported = set()
+        for syntax, body, outer_site in bodies:
+            for closure in query(body, *closures):
+                is_python_fn = closure.kind() == "function_definition"
+                nonlocal_names = {child.text() for statement in (
+                    query(closure, "nonlocal_statement") if is_python_fn else []) for child in children(statement)}
+                for statement in query(closure, *assignments, *(
+                        ("call_expression",) if syntax.language == "rust" else ())):
+                    name, _ = binding(statement)
+                    if statement.kind() == "call_expression":
+                        call = syntax.call(statement)
+                        name = parts(call.receiver) if call.method in RECORDING else ()
+                    if (name not in recorders or statement.kind() != "call_expression" and recorders[name] != "counter"
+                            or is_python_fn and name[0] not in nonlocal_names or self.is_read_in_checks(name)
+                            or self.serialized(name)):
+                        continue
+                    site = syntax.absolute(statement)
+                    if syntax.language == "rust":
+                        site = next((syntax.absolute(parent) for parent in closure.ancestors()
+                                     if parent.kind() == "call_expression" and offset(parent) >= offset(body)), site)
+                    reported.add(self.file.line_at(outer_site if outer_site is not None else site))
+        yield from sorted(reported)
 
     def is_failure_collector(self, sites):
         if not sites:
@@ -2251,8 +2366,8 @@ class Flow:
 
 
 class File:
-    def __init__(self, source, language, path, scan_root=None):
-        self.syntax = Syntax.parse(source, language)
+    def __init__(self, source, language, path, scan_root=None, *, syntax=None):
+        self.syntax = syntax or Syntax.parse(source, language)
         self.lines = [0]
         for index, char in enumerate(source):
             if char == "\n":
@@ -2390,6 +2505,8 @@ class File:
         definitions = getattr(self, table)
         rust = self.syntax.language == "rust"
         if rust and name[0] in {"self", "super", "crate"}:
+            while scope in self.functions:
+                scope = scope[:-1]
             return self.rust_definition(name, scope, table, seen)
         for end in range(len(scope), -1, -1):
             owner = scope[:end]
@@ -2431,6 +2548,9 @@ class File:
         elif name[0] == self.rust_context()[2]:
             absolute = name[1:]
         else:
+            for end in range(len(scope), -1, -1):
+                if (candidate := (*scope[:end], *name)) in getattr(self, table):
+                    return self, candidate, getattr(self, table)[candidate]
             return None
         if not absolute:
             return None
@@ -2541,9 +2661,11 @@ class File:
                             source = stream.read()
                     else:
                         source = candidate.read_text(encoding="utf-8")
-                    file = File(source, self.syntax.language, candidate, self.scan_root)
-                    file.module_files = self.module_files
-                except (OSError, UnicodeError, ValueError, SyntaxError):
+                    syntax = Syntax.parse(source, self.syntax.language)
+                    if self.syntax.language != "rust" or not rust_tree_too_deep(syntax.root):
+                        file = File(source, self.syntax.language, candidate, self.scan_root, syntax=syntax)
+                        file.module_files = self.module_files
+                except (OSError, UnicodeError, ValueError, SyntaxError, RecursionError):
                     pass
             self.module_files[candidate] = file
         return self.module_files[candidate]
@@ -2576,6 +2698,9 @@ class File:
         definitions = self.macros if macro else self.functions
         if name[0] == "self" and self.syntax.language == "python":
             return self.python_method(scope[:-1], name[1:])
+        if self.syntax.language == "rust" and not macro:
+            definition = self.fixture_definition(name, scope, "functions")
+            return definition[1] if definition is not None and definition[0] is self else None
         if name[0] == "crate":
             name = name[1:]
         for count in range(len(scope), -1, -1):
@@ -2618,7 +2743,7 @@ class File:
                     prefix = "fn tq() {"
                     syntax = Syntax.parse(prefix + source[1:-1] + "}", "rust")
                     body = syntax.root.find(kind="block")
-                    flow = Flow(self, syntax, body, target)
+                    flow = Flow(self, syntax, body, target[:-1])
                     flow.visit(body)
                     checks |= any(check.outcome for check in flow.checks)
             else:
@@ -2626,9 +2751,12 @@ class File:
                 flow = Flow(self, self.syntax, body_of(function), target)
                 flow.visit(flow.body)
                 checks = any(check.outcome and (check.kind not in FAILURES
-                             and check.kind not in {"expect", "unwrap_or_else"}
+                             and (check.kind not in {"expect", "unwrap_or_else"}
+                                  or self.timeout_check(check))
                              and not check.kind.startswith("debug_assert")
-                             or target[-1].startswith(("assert", "check", "verify")))
+                             or target[-1].startswith(("assert", "check", "verify"))
+                             or check.kind == "panic" and any(
+                                 parent.kind() == "impl_item" for parent in function.ancestors()))
                              for check in flow.checks)
                 if not checks and self.syntax.language == "python":
                     returned = [node for node in query(body_of(function), "return_statement")
@@ -2644,6 +2772,11 @@ class File:
             return checks
         finally:
             self.pending_helpers.remove(key)
+
+    def timeout_check(self, check):
+        call = self.syntax.call(check.source)
+        return (call.receiver is not None and unwrap(call.receiver).kind() in CALLS
+                and self.syntax.call(unwrap(call.receiver)).method in {"recv_timeout", "wait_timeout", "timeout"})
 
     _RUST_SETUP_PREFIXES = (
         "build_", "make_", "create_", "setup_", "layout_", "menu_", "generic_",
@@ -2682,16 +2815,17 @@ class File:
         same_file = caller_scope is not None
         if method.startswith(self._RUST_SETUP_PREFIXES) and not lint.helper(method):
             return False, False
-        if not same_file and "tests" not in self.path.parts and not (
+        if not same_file and not associated and "tests" not in self.path.parts and not (
                 lint.helper(method) or method.startswith(("assert", "check", "verify"))):
             return False, False
-        if associated:
-            in_tests = "tests" in self.path.parts or "src" not in self.path.parts
-            if constructor or (same_file and not in_tests and target[:-2] != caller_scope[:-1]):
-                return False, False
-        elif same_file and not lint.helper(method) and (
-                len(target) > 1 or target[:-1] != caller_scope[:-1]) and target[:-1] != caller_scope:
+        if associated and constructor:
             return False, False
+        if same_file and not associated and not lint.helper(method):
+            owner = caller_scope
+            while owner in self.functions:
+                owner = owner[:-1]
+            if target[:-1] != owner and target[:-1] != caller_scope:
+                return False, False
         parameters = definition.field("type_parameters")
         has_bounds = (
             parameters is not None and bool(query(parameters, "trait_bounds"))
@@ -2701,18 +2835,21 @@ class File:
         if method.startswith(("assert", "check")) and has_bounds:
             return True, True
         verifies = self.checks_in_helper(target, macro)
-        return verifies or lint.helper(method) and not macro, verifies
+        return verifies, verifies
 
     def check_call(self, call, scope):
         method = call.method
         if call.macro and method in RUST_ASSERTIONS | FAILURES:
             return True, True
         if (target := self.resolve_function(call.name, scope, macro=call.macro)) is not None:
-            if self.syntax.language == "rust" and not call.macro and call.receiver is None:
+            if self.syntax.language == "rust" and not call.macro:
+                if (call.receiver is None and not method.startswith(("assert", "check", "verify"))
+                        and any(parent.kind() == "impl_item" for parent in self.functions[target].ancestors())):
+                    return False, False
                 return self._rust_helper_verifies(target, method, scope, False)
             verifies = self.checks_in_helper(target, call.macro)
             return verifies or lint.helper(method) and not call.macro, verifies
-        if self.syntax.language == "rust" and not call.macro and call.receiver is None:
+        if self.syntax.language == "rust" and not call.macro:
             if (helper := self.fixture_function(call.name, scope)) is not None:
                 owner_file, target, _ = helper
                 return owner_file._rust_helper_verifies(target, method, None, False)
@@ -3067,6 +3204,30 @@ def no_crash_test(flow, test, comments, missing):
     return False
 
 
+def rust_syntax_errors(root):
+    errors = {line(node) for node in query(root, "ERROR")
+              if not any(parent.kind() in {"string_literal", "raw_string_literal"} for parent in node.ancestors())}
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.is_leaf() and not node.text():
+            if node.kind() in {")", "]", "}"}:
+                errors.add(line(node))
+        else:
+            pending.extend(node.children())
+    return sorted(errors)
+
+
+def rust_tree_too_deep(root):
+    pending = [(root, 0)]
+    while pending:
+        node, depth = pending.pop()
+        if depth >= 512:
+            return True
+        pending.extend((child, depth + 1) for child in children(node))
+    return False
+
+
 def parse(source, path, *, scan_root=None, collection_controls=None, inventory=False, observe=None):
     from .ast_grep_catches import swallowed_assertions
     from .ast_grep_origins import (
@@ -3094,7 +3255,13 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
         return parse_jvm(source, path, JVM_LANGUAGES[path.suffix], scan_root=scan_root,
                          collection_controls=collection_controls, inventory=inventory, observe=observe)
     file = File(source, "rust" if path.suffix == ".rs" else "python", path, scan_root)
-    if file.syntax.language == "python" and (errors := syntax_errors(file.syntax.root)):
+    if file.syntax.language == "rust" and rust_tree_too_deep(file.syntax.root):
+        raise RecursionError("Rust syntax tree exceeds the analysis depth")
+    if file.syntax.language == "python":
+        errors = syntax_errors(file.syntax.root, missing=True)
+    else:
+        errors = rust_syntax_errors(file.syntax.root)
+    if errors:
         if observe is not None:
             observe(path, [], syntax_errors(file.syntax.root, missing=True), [])
         raise SyntaxError("invalid syntax", (str(path), errors[0], 0, ""))
@@ -3104,6 +3271,7 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
     spans = {(comment.line, comment.column) for comment in comments if comment.standalone}
     observations = []
     pending_recorders = []
+    pending_oracles = []
     control_helpers = set()
     for syntax, fn, test, attrs, initial in file.inventory():
         if body_of(fn) is None:
@@ -3145,6 +3313,9 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
             check.kind == "expect" or ignored_diagnostic and check.kind in FAILURES | {"unwrap"}
             for check in flow.checks
         )
+        if syntax.language == "rust":
+            test.conditional = any(call.macro and call.method == "prop_assume" for _, call in flow.calls)
+            test.measured = flow.measures_reachability()
         test.guarded = any(check.reachability for check in flow.checks) and not (
             guaranteed or should_panic or ignored_tool)
         if not (should_panic or ignored):
@@ -3168,7 +3339,7 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
         if file.syntax.language == "rust":
             from .ast_grep_rust_oracles import Oracles
 
-            test.issues.extend((file.line_at(site), "self-derived-expected") for site in Oracles(file, flow).issues(pins))
+            pending_oracles.append((Oracles(file, flow), test, pins))
         if not ignored:
             control_helpers.update(target for _, call in flow.calls if not call.macro
                                    and (target := file.resolve_function(call.name, flow.scope)) is not None)
@@ -3188,6 +3359,10 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
         tests.append(test)
         file.incomplete.extend(syntax.macro_errors)
         syntax.macro_errors.clear()
+    if pending_oracles:
+        from .ast_grep_rust_oracles import rust_oracle_issues
+
+        rust_oracle_issues(pending_oracles)
     for key, site, test in pending_recorders:
         if key not in file.recorder_witnesses:
             test.issues.append((site, "absence-no-control"))

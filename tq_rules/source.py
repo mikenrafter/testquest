@@ -83,12 +83,13 @@ class CollectionControls:
 
 
 IGNORED = {".git", "__pycache__", ".venv", "node_modules", "target"}
+RUST_PARSER_UNAVAILABLE = "Rust analysis, including source-reading and removed-absence, requires ast-grep-py."
 
 
 def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None, inventory=False, parser=None):
     """Yield parsed files and append a diagnostic for each skipped file."""
     if parser is None:
-        from . import python, rust
+        from . import python
 
     paths = {}
     cwd = Path.cwd()
@@ -124,8 +125,19 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                         source = stream.read()
                     parse = parser or python.parse
                 else:
+                    parse = parser
+                    if parse is None:
+                        try:
+                            from .ast_grep_lint import parse
+                        except ModuleNotFoundError as error:
+                            if error.name != "ast_grep_py":
+                                raise
+                            errors.append(finding(
+                                path, 1, "parse-error",
+                                RUST_PARSER_UNAVAILABLE,
+                            ))
+                            continue
                     source = path.read_text(encoding="utf-8")
-                    parse = parser or rust.parse
                 parsed = parse(source, path, scan_root=paths[path],
                                collection_controls=controls, inventory=inventory)
             except (RecursionError, MemoryError):

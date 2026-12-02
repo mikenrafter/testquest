@@ -5,8 +5,8 @@ from collections import defaultdict
 import sys
 
 from . import lint
-from .ast_grep import CALLS, COMMENTS, MEMBERS, NAMES, children, macro_name, offset, parts, unwrap
-from .ast_grep_lint import UNKNOWN, body_of, literal
+from .ast_grep import CALLS, COMMENTS, MEMBERS, NAMES, children, macro_name, offset, parts, query, unwrap
+from .ast_grep_lint import UNKNOWN, body_of, direct_statements, literal
 
 NESTED = {"function_definition", "function_item", "class_definition", "impl_item", "mod_item",
           "attribute_item"} | COMMENTS
@@ -1236,7 +1236,7 @@ class Literals:
                 return False
         if subject is None:
             return False
-        return self.lacks_cardinality(owner, node, subject, line)
+        return self.lacks_cardinality(owner, node, subject)
 
     def strip(self, node):
         node = unwrap(node)
@@ -1256,7 +1256,7 @@ class Literals:
             return (*base, node.field("field").text()) if base else ()
         return ()
 
-    def lacks_cardinality(self, owner, node, subject, line):
+    def lacks_cardinality(self, owner, node, subject):
         path = self.path_nodes(subject)
         if not path or self.mutated(path[0]):
             return False
@@ -1296,7 +1296,13 @@ class Literals:
                 continue
             if other_method in RUST_CHECKS and other_method.endswith("_eq") and len(other_arguments) >= 2:
                 first, second = other_arguments[:2]
-                if all(self.method_name(other_owner, part) == "len" for part in (first, second)):
+                lengths = [self.method_name(other_owner, part) == "len" for part in (first, second)]
+                if all(lengths):
+                    continue
+                if any(is_length and number(literal(other_owner, expected)) in {2, 3}
+                       and self.path_nodes(other_owner.call(unwrap(observed)).receiver) == path
+                       for observed, expected, is_length in ((first, second, lengths[0]), (second, first, lengths[1]))
+                       ) and self.sorts_hash_iteration(owner, subject):
                     continue
             for argument in other_arguments[:2]:
                 for _, inner in walk(other_owner, argument):
@@ -1317,6 +1323,35 @@ class Literals:
         if node is None or node.kind() not in CALLS or node.kind() == "macro_invocation":
             return None
         return owner.call(node)
+
+    def sorts_hash_iteration(self, owner, subject):
+        source_owner, source = self.resolve(owner, subject)
+        call = self.call_at(source_owner, source)
+        if call is None or call.receiver is not None:
+            return False
+        definition = self.file.fixture_function(call.name, self.scope)
+        if definition is None:
+            return False
+        file, _, function = definition
+        statements = list(direct_statements(body_of(function)))
+        if not statements or not (returned := parts(statements[-1])):
+            return False
+        bindings = {parts(node.field("pattern")): node for node in statements[:-1]
+                    if node.kind() == "let_declaration"}
+        result = bindings.get(returned)
+        collected = self.call_at(file.syntax, result.field("value")) if result is not None else None
+        if collected is None or collected.method != "collect" or collected.arguments:
+            return False
+        iteration = self.call_at(file.syntax, collected.receiver)
+        if iteration is None or iteration.arguments or iteration.method not in {"into_iter", "iter", "keys", "into_keys"}:
+            return False
+        items = bindings.get(parts(iteration.receiver))
+        if items is None or not any(
+                name.text() in {"HashMap", "HashSet"} for name in query(items, "identifier", "type_identifier")):
+            return False
+        return any(offset(statement) > offset(result) and (call := self.call_at(file.syntax, statement)) is not None
+                   and parts(call.receiver) == returned and call.method in {"sort", "sort_unstable"}
+                   and not call.arguments for statement in statements)
 
     def projection_source(self, owner, value):
         """`rows.iter().map(..).collect()` reads from rows; return that name."""

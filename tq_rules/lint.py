@@ -4,7 +4,7 @@ import re
 
 from . import removed_absence, source_reading
 from .rules import RULES, fix_for
-from .source import CollectionControls, finding, scan_paths
+from .source import RUST_PARSER_UNAVAILABLE, CollectionControls, finding, scan_paths
 from .test_syntax import SyntaxUnavailable
 
 
@@ -392,7 +392,12 @@ def find(paths, *, select=None, owners=None, parser=None):
     files = list(scan_paths(paths, rows, refine_guards=True, collection_controls=controls,
                             inventory=select is not None, parser=parser))
     if select is not None:
-        rows.clear()
+        includes_path = getattr(select, "includes_path", None)
+        unavailable = [row for row in rows if row["message"] == RUST_PARSER_UNAVAILABLE
+                       and (includes_path is None or includes_path(row["path"]))]
+        rows[:] = unavailable + [finding(
+            row["path"], 1, "removed-absence", "Rust removed-absence requires ast-grep-py.",
+        ) for row in unavailable if hasattr(select, "removed_names")]
     controls.finish()
     removed_names = getattr(select, "removed_names", None)
     selected_tests = {}
