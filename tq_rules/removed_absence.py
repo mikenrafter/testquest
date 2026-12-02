@@ -1,12 +1,12 @@
 """Find tests whose every check says that something the change removed is gone.
 
 A path is "removed" when the base revision has it and the working tree no longer does.
-Removed text also needs a base holder outside test files. Python tests are read with `ast`; TypeScript, JavaScript and Rust tests are read from
-their source text with strings and comments masked. Other languages are not inspected.
+Text is "removed" when it occurs outside tests at base and no longer does. Python tests
+are read with `ast`. TypeScript, JavaScript and Rust tests are read from their source text
+with strings and comments masked. Other languages are not inspected.
 """
 
 import ast
-from itertools import accumulate
 import os
 from pathlib import Path
 import re
@@ -48,18 +48,15 @@ class RemovedNames:
     def __init__(self, repository, ref, selected_tests):
         self.repository = Path(repository)
         self.ref = ref
-        self.inspected = {Path(os.path.relpath(path, repository)): tests
+        self.inspected = {Path(os.path.relpath(path, repository))
                           for path, tests in selected_tests.items() if tests}
         self.base = None
-        self.changed = None
         self.cache = {}
 
     def load(self):
         if self.base is None:
             listing = repo.git(self.repository, "ls-tree", "-r", "--name-only", "-z", self.ref)
             self.base = [os.fsdecode(name) for name in listing.split(b"\0") if name]
-            self.changed = {str(old): new for old, new, _, _
-                            in repo.differences(self.repository, self.ref, renames=True)}
 
     def __call__(self, literal):
         if literal not in self.cache:
@@ -78,51 +75,21 @@ class RemovedNames:
                      or name.startswith(path + "/") or f"/{path}/" in name]
             if known:
                 return not any((self.repository / name).exists() for name in known)
-        holders = self.holders(text)
-        return any(not self.is_test_holder(name) for name in holders) and not any(
-            self.still_has(name, text) for name in holders)
+        return self.has_evidence(text, self.ref, prefix=self.ref + ":") and not self.has_evidence(
+            text, "--untracked")
 
-    def is_test_holder(self, name):
-        current_name = Path(self.changed.get(name, name))
-        return current_name in self.inspected or bool(TEST_FILENAME.fullmatch(Path(name).name))
+    def is_evidence(self, path):
+        return path not in self.inspected and not TEST_FILENAME.fullmatch(path.name)
 
-    def holders(self, text):
+    def has_evidence(self, text, source, *, prefix=""):
         try:
-            found = repo.git(self.repository, "grep", "-I", "-l", "-z", "-F", "-e", text, self.ref, "--")
-        except subprocess.CalledProcessError:
-            return []
-        prefix = self.ref + ":"
-        return [os.fsdecode(name).removeprefix(prefix) for name in found.split(b"\0") if name]
-
-    def still_has(self, name, text):
-        current_name = Path(self.changed.get(name, name))
-        current = self.repository / current_name
-        tests = self.inspected.get(current_name)
-        if name not in self.changed and not tests:
-            return current.exists()
-        try:
-            source = current.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        return any(text in segment for segment in outside_tests(source, tests)) if tests else text in source
-
-
-def outside_tests(source, tests):
-    """Yield the separate stretches of current text outside inspected test spans."""
-    offsets = list(accumulate(map(len, source.splitlines(keepends=True)), initial=0))
-    spans = []
-    for test in tests:
-        if test.span_columns is None:
-            spans.append((offsets[test.start - 1], offsets[test.end]))
-        else:
-            first, last = test.span_columns
-            spans.append((offsets[test.start - 1] + first, offsets[test.end - 1] + last))
-    cursor = 0
-    for start, end in sorted(spans):
-        if start > cursor:
-            yield source[cursor:start]
-        cursor = max(cursor, end)
-    yield source[cursor:]
+            found = repo.git(self.repository, "grep", "-I", "-l", "-z", "-F", "-e", text, source, "--")
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 1:
+                return False
+            raise
+        return any(self.is_evidence(Path(os.fsdecode(name).removeprefix(prefix)))
+                   for name in found.split(b"\0") if name)
 
 
 def literal_path(node):

@@ -442,8 +442,7 @@ class LintTests(TqCase):
 
     @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
     def test_lint_since_flags_absence_in_edited_typescript_test(self):
-        # WHY: a test's own assertion cannot keep a removed name alive, while its neighbor can.
-        # catches: counting the whole file as a survivor or excluding text outside the callback
+        # The current ID moves to a new product file and still counts as present.
         self.git("init", "-q")
         self.write("panel.html", '<section id="retired-panel" class="active-panel">Offers</section>')
         self.write("panel.test.ts", """
@@ -451,7 +450,7 @@ class LintTests(TqCase):
             import {expect, test} from "vitest";
 
             const markup = readFileSync("panel.html", "utf8");
-            const activePanel = "active-panel"; test("checks current panel", () => {
+            test("checks current panel", () => {
                 expect(markup).toContain("active-panel");
             });
             test("checks old panel", () => {
@@ -462,6 +461,7 @@ class LintTests(TqCase):
         self.write("panel.html", '<section aria-label="Offers">Offers</section>')
         path = self.repo / "panel.test.ts"
         self.write("panel.test.ts", path.read_text().replace(".toContain(", ".not.toContain("))
+        self.write("panel-ids.ts", 'export const activePanel = "active-panel";\n')
         self.commit("Replace panel markup and check for missing IDs")
         self.assertEqual(
             self.removed_absence_rows("HEAD^", "--engine", "ast-grep"),
@@ -562,6 +562,91 @@ class LintTests(TqCase):
         """)
         self.commit("Move the rendering check into a unittest class")
         self.assertEqual(self.removed_absence_rows("HEAD^"), [])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_flags_removed_id_in_typescript_test_title(self):
+        self.git("init", "-q")
+        self.write("panel.html", '<section id="retired-panel">Offers</section>')
+        path = self.write("panel.test.ts", """
+            import {readFileSync} from "node:fs";
+            import {expect, test} from "vitest";
+
+            const markup = readFileSync("panel.html", "utf8");
+            test("renders retired-panel", () => {
+                expect(markup).toContain("retired-panel");
+            });
+        """)
+        self.commit("Render the old panel")
+        self.write("panel.html", '<section aria-label="Offers">Offers</section>')
+        path.write_text(path.read_text().replace("renders", "drops").replace(".toContain", ".not.toContain"))
+        self.commit("Drop the panel ID and edit its test")
+        self.assertEqual(
+            self.removed_absence_rows("HEAD^", "--engine", "ast-grep"),
+            [("panel.test.ts", 5, "error")],
+        )
+
+    def test_lint_since_flags_removed_name_below_form_feed(self):
+        self.git("init", "-q")
+        self.write("renderer.py", 'def legacy_banner():\n    return "old"\n')
+        path = self.write("test_renderer.py", """
+            from pathlib import Path
+            \x0c
+            def test_banner():
+                assert "legacy_banner" in Path("renderer.py").read_text()
+        """)
+        self.commit("Render and test the old banner")
+        self.write("renderer.py", 'def render():\n    return "new"\n')
+        path.write_text(path.read_text().replace(" in Path", " not in Path"))
+        self.commit("Replace the banner and edit its test")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_renderer.py", 3, "error")])
+
+    def test_lint_since_flags_same_removed_name_in_subdirectory_and_repo(self):
+        self.git("init", "-q")
+        self.write("renderer.py", 'def legacy_banner():\n    return "old"\n')
+        source = """
+            from pathlib import Path
+
+            def test_banner():
+                assert "legacy_banner" in Path("renderer.py").read_text()
+        """
+        unit = self.write("tests/unit/test_renderer.py", source)
+        integration = self.write("tests/integration/test_renderer.py", source)
+        self.commit("Render and test the old banner")
+        self.write("renderer.py", 'def render():\n    return "new"\n')
+        for path in (unit, integration):
+            path.write_text(path.read_text().replace(" in Path", " not in Path"))
+        self.commit("Replace the banner and edit both tests")
+        unit_row = ("tests/unit/test_renderer.py", 3, "error")
+        self.assertEqual(
+            sorted(self.removed_absence_rows("HEAD^")),
+            [("tests/integration/test_renderer.py", 3, "error"), unit_row],
+        )
+        self.assertEqual(self.removed_absence_rows("HEAD^", "tests/unit"), [unit_row])
+
+    def test_lint_since_flags_literal_that_product_now_builds_dynamically(self):
+        # A positive test still exercises the name. The rule trades runtime precision
+        # for one evidence check based on literal text in files outside the tests.
+        self.git("init", "-q")
+        self.write("banner.py", """def render():\n    return '<div class="promo-banner">Sale</div>'\n""")
+        self.write("test_banner.py", """
+            from banner import render
+
+            def test_promo_banner():
+                assert "promo-banner" in render()
+        """)
+        self.commit("Render and test the fixed promo banner")
+        self.write("banner.py", """def render(kind):\n    return f'<div class="{kind}-banner">Sale</div>'\n""")
+        self.write("test_banner.py", """
+            from banner import render
+
+            def test_promo_banner():
+                assert "promo-banner" in render("promo")
+
+            def test_plain_banner_is_not_promo():
+                assert "promo-banner" not in render("plain")
+        """)
+        self.commit("Build banner classes from their kind")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_banner.py", 6, "error")])
 
     def test_lint_since_checks_each_test_for_absence_of_removed_names(self):
         # WHY: a replacement test and current behavior must stay allowed alongside a removal.
