@@ -730,6 +730,63 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD"), [("test_renderer.py", 4, "error")])
 
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_survives_empty_span_after_file_is_truncated(self):
+        # WHY: the file can change between collecting a test span and reading its assertions.
+        # catches: M-128 indexing into an empty column-bounded test span
+        from tq_rules import ast_grep_lint, history, lint
+
+        self.git("init", "-q")
+        product = self.write("markup.txt", "retired-banner\n")
+        self.commit("Ship a banner")
+        product.unlink()
+        truncated = self.write("banner.test.ts", """
+            import {expect, test} from "vitest";
+            test("removes the banner", () => {
+                expect(render()).not.toContain("retired-banner");
+            });
+        """)
+        stable = self.write("test_banner.py", """
+            def test_banner_is_gone():
+                assert "retired-banner" not in render()
+        """)
+
+        def parse_then_truncate(source, path, **options):
+            parsed = ast_grep_lint.parse(source, path, **options)
+            if path == truncated:
+                path.write_text("")
+            return parsed
+
+        changes = history.ChangedTests(self.repo, "HEAD", parser=parse_then_truncate)
+        try:
+            findings = lint.find([truncated, stable], select=changes, parser=parse_then_truncate).findings
+        except IndexError as error:
+            self.fail(f"Lint raised while rereading a truncated test: {error}")
+        self.assertEqual(
+            [(Path(row["path"]).name, row["rule"]) for row in findings if row["rule"] == "removed-absence"],
+            [("test_banner.py", "removed-absence")],
+        )
+
+    def test_lint_since_keeps_rename_and_recreated_path_as_separate_changes(self):
+        # WHY: a renamed test retains its history when a new test takes the old filename.
+        # catches: M-129 treating the renamed destination as a new test after the old path is reused
+        self.git("init", "-q")
+        product = self.write("renderer.py", 'PANELS = ("moved-panel", "new-panel")\n')
+        self.write("test_panels.py", """
+            def test_existing_panel_behavior():
+                assert "moved-panel" not in render()
+        """)
+        self.commit("Ship the panels and a preexisting behavior test")
+        self.git("mv", "test_panels.py", "test_archived.py")
+        self.write("test_panels.py", """
+            def test_replacement_panel_behavior():
+                assert "new-panel" not in replacement()
+        """)
+        product.unlink()
+        self.commit("Retire the panels, move the old test, and add a new test at its old path")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 1, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
