@@ -327,7 +327,7 @@ class LintTests(TqCase):
     def removed_absence_rows(self, base, *args):
         output = self.tq("lint", "--since", base, *args, "--json", code=(0, 1))
         return [
-            (row["path"], row["level"]) for row in json.loads(output)["findings"]
+            (row["path"], row["line"], row["level"]) for row in json.loads(output)["findings"]
             if row["rule"] == "removed-absence"
         ]
 
@@ -345,7 +345,7 @@ class LintTests(TqCase):
                 assert not Path("assets/classic.css").exists()
         """)
         self.commit("Remove the classic stylesheet")
-        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_assets.py", "error")])
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_assets.py", 3, "error")])
 
     def test_lint_since_flags_only_the_removed_name(self):
         # WHY: the old name needs base evidence, and a replacement check gives the test an oracle.
@@ -388,7 +388,7 @@ class LintTests(TqCase):
                 assert not written
         """)
         self.commit("Exercise removal and replacement assertions")
-        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_removed_name.py", "error")])
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_removed_name.py", 3, "error")])
 
     @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
     def test_lint_since_flags_typescript_negated_matcher(self):
@@ -410,7 +410,124 @@ class LintTests(TqCase):
         self.commit("Replace the panel markup")
         self.assertEqual(
             self.removed_absence_rows("HEAD^", "--engine", "ast-grep"),
-            [("panel.test.ts", "error")],
+            [("panel.test.ts", 4, "error")],
+        )
+
+    def test_lint_since_checks_each_test_for_absence_of_removed_names(self):
+        # WHY: a replacement test and current behavior must stay allowed alongside a removal.
+        # catches: using base presence alone, grouping assertions by file, or requiring one assertion
+        self.git("init", "-q")
+        self.write("renderer.py", """
+            def render(title):
+                return f'<marquee class="legacy-banner">{title}</marquee>'
+        """)
+        self.write("card.py", """
+            def render_card(text):
+                return f'<div class="right-fade">{text}</div>' if len(text) > 10 else f"<div>{text}</div>"
+        """)
+        self.commit("Keep the legacy banner and current card")
+        self.write("renderer.py", 'def render(title):\n    return f"<h1>{title}</h1>"\n')
+        self.write("test_renderer.py", """
+            from pathlib import Path
+            from renderer import render
+
+            def test_replacement_banner():
+                assert render("Kite") == "<h1>Kite</h1>"
+
+            def test_old_banner_is_gone():
+                source = Path("renderer.py").read_text()
+                assert "legacy-banner" not in source
+                assert "marquee" not in source
+        """)
+        self.write("test_card.py", """
+            from card import render_card
+
+            def test_short_card_has_no_fade():
+                assert "right-fade" not in render_card("Kite")
+        """)
+        self.commit("Replace the banner and test current rendering")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_renderer.py", 7, "error")])
+
+    def test_lint_since_flags_absence_of_moved_path(self):
+        # WHY: moving a stylesheet removes its old path even though the content survives.
+        # catches: collecting only git deletions and dropping the old side of renames
+        self.git("init", "-q")
+        self.git("config", "diff.renames", "true")
+        self.write("assets/classic.css", "body { color: navy; }")
+        self.commit("Keep the classic stylesheet")
+        self.git("mv", "assets/classic.css", "assets/theme.css")
+        self.write("test_assets.py", """
+            from pathlib import Path
+
+            def test_classic_stylesheet_is_gone():
+                assert not Path("assets/classic.css").exists()
+        """)
+        self.commit("Move the stylesheet")
+        self.assertIn(
+            "R100\tassets/classic.css\tassets/theme.css\n",
+            self.git("diff", "--name-status", "HEAD^", "HEAD"),
+        )
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_assets.py", 3, "error")])
+
+    def test_lint_since_recognizes_python_absence_spellings(self):
+        # WHY: unittest assertions, negated membership, and zero counts can express the same check.
+        # catches: recognizing only the original absence assertion spellings
+        self.git("init", "-q")
+        self.write("panel.html", '<section id="retired-panel">Offers</section>')
+        self.commit("Keep the old panel")
+        self.write("panel.html", '<section aria-label="Offers">Offers</section>')
+        self.write("test_panel.py", """
+            from pathlib import Path
+            from unittest import TestCase
+
+            class PanelTests(TestCase):
+                def test_assert_not_in(self):
+                    self.assertNotIn("retired-panel", Path("panel.html").read_text())
+
+                def test_negated_membership(self):
+                    assert not ("retired-panel" in Path("panel.html").read_text())
+
+                def test_zero_count(self):
+                    assert Path("panel.html").read_text().count("retired-panel") == 0
+        """)
+        self.commit("Replace the panel markup")
+        self.assertEqual(
+            sorted(self.removed_absence_rows("HEAD^")),
+            [("test_panel.py", line, "error") for line in (5, 8, 11)],
+        )
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_limits_typescript_flags_to_removed_absence(self):
+        # WHY: the same negated matcher can check current behavior or accompany a replacement check.
+        # catches: flagging TypeScript negated matchers without base evidence or despite a positive expect
+        self.git("init", "-q")
+        self.write("panel.html", '<section id="retired-panel">Offers</section>')
+        self.commit("Keep the old panel")
+        self.write("panel.html", '<section aria-label="Offers">Offers</section>')
+        self.write("panel.test.ts", """
+            import {readFileSync} from "node:fs";
+            import {expect, test} from "vitest";
+
+            test("omits the experimental panel ID", () => {
+                const markup = readFileSync("panel.html", "utf8");
+                expect(markup).not.toContain("experimental-panel");
+            });
+
+            test("replaces the old panel ID", () => {
+                const markup = readFileSync("panel.html", "utf8");
+                expect(markup).not.toContain("retired-panel");
+                expect(markup).toContain('aria-label="Offers"');
+            });
+
+            test("removes the old panel ID", () => {
+                const markup = readFileSync("panel.html", "utf8");
+                expect(markup).not.toContain("retired-panel");
+            });
+        """)
+        self.commit("Replace the panel markup")
+        self.assertEqual(
+            self.removed_absence_rows("HEAD^", "--engine", "ast-grep"),
+            [("panel.test.ts", 15, "error")],
         )
 
     def test_python_expected_value_provenance(self):
