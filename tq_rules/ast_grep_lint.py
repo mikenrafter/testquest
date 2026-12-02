@@ -240,7 +240,6 @@ class RecorderUse:
     site: int
     node: object
     operation_site: int
-    statement: int
     producer: tuple | None = None
 
 
@@ -265,21 +264,16 @@ class RustRecorder:
     uses: list[RecorderUse] = field(default_factory=list)
 
     def unobserved_callback(self):
-        """Find a callback write without an observation.
-
-        A read in another statement of the writing closure makes the write
-        carried state. A check or a read outside that closure also observes it.
-        """
+        """A callback write is unobserved when no check reads it and every read lies inside the writing operation."""
         if any(use.kind == "check" for use in self.uses):
             return None
         reads = [use for use in self.uses if use.kind == "read"]
         for use in self.uses:
             if use.kind != "write" or not use.closures:
                 continue
-            depth = len(use.closures)
-            if not any(read.closures[:depth] != use.closures or
-                       read.closures == use.closures and read.statement != use.statement
-                       for read in reads):
+            start = use.operation_site
+            stop = start + use.node.range().end.index - offset(use.node)
+            if not any(not start <= read.site < stop for read in reads):
                 return use.site
         return None
 
@@ -419,19 +413,16 @@ class RustRecorderUses:
         return self.identities.get(syntax.absolute(identifier)) if identifier is not None else None
 
     def visit(self, syntax, node, scope, closures=(), call_site=None, macro_site=None,
-              check=None, write=None, statement=None):
+              check=None, write=None):
         if node is None:
             return
         kind = node.kind()
         position = syntax.absolute(node)
-        if statement is None:
-            statement = position
         if (position, position + node.range().end.index - offset(node)) in self.checks:
             check = closures
 
-        def visit(child, bindings=scope, *, closures=closures, call_site=call_site,
-                  check=check, write=write, statement=statement):
-            self.visit(syntax, child, bindings, closures, call_site, macro_site, check, write, statement)
+        def visit(child, bindings=scope, *, closures=closures, call_site=call_site, check=check, write=write):
+            self.visit(syntax, child, bindings, closures, call_site, macro_site, check, write)
 
         if kind == "identifier":
             local = scope.get(node.text().removeprefix("r#"))
@@ -443,15 +434,15 @@ class RustRecorderUses:
             if write is not None and position in write.targets:
                 site = closures[-1][1] if chain and closures[-1][1] is not None else position
                 recorder.uses.append(RecorderUse("write", chain, site, write.operation,
-                                                 syntax.absolute(write.operation), statement, write.producer))
+                                                 syntax.absolute(write.operation), write.producer))
                 if write.producer is None or not (write.reads or check == closures):
                     return
             recorder.uses.append(RecorderUse("check" if check == closures else "read", chain,
-                                             position, node, position, statement))
+                                             position, node, position))
         elif kind == "block":
             bindings = scope.copy()
             for child in children(node):
-                visit(child, bindings, statement=None)
+                visit(child, bindings)
         elif kind in {"let_declaration", "let_condition"}:
             value = node.field("value")
             pattern = node.field("pattern")
@@ -474,7 +465,7 @@ class RustRecorderUses:
                 bindings.update(dict.fromkeys(local_pattern_names(parameter)))
             callback_site = macro_site if macro_site is not None else call_site
             visit(node.field("body"), bindings, closures=(*closures, (position, callback_site)),
-                  call_site=None, statement=None)
+                  call_site=None)
         elif kind in {"for_expression", "match_arm"}:
             pattern = node.field("pattern")
             bindings = scope | dict.fromkeys(local_pattern_names(pattern))
@@ -521,13 +512,12 @@ class RustRecorderUses:
                         recorder = self.recorders[local.declaration]
                         chain = tuple(closure for closure, _ in closures[recorder.closure_depth:])
                         kind = "check" if check == closures else "read"
-                        recorder.uses.append(RecorderUse(kind, chain, position, template, position, statement))
+                        recorder.uses.append(RecorderUse(kind, chain, position, template, position))
                 operand_count = 2 if call.method.endswith(("_eq", "_ne")) else 1
                 for index, arg in enumerate(call.arguments):
                     argument_check = closures if call.method in RUST_ASSERTIONS and index < operand_count else check
                     self.visit(call.arguments.syntax, arg, scope.copy(), closures, call_site,
-                               macro_site if macro_site is not None else position, argument_check,
-                               statement=statement)
+                               macro_site if macro_site is not None else position, argument_check)
             else:
                 visit(macro_tree(node), check=closures if call.method in RUST_ASSERTIONS else check)
         elif kind not in {"function_item", "const_item", "static_item", "scoped_identifier",
