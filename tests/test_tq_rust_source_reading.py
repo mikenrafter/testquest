@@ -32,9 +32,9 @@ class RustSourceReadingTests(TqCase):
         return [(row["path"], row["line"], row["level"]) for row in json.loads(result.stdout)["findings"]
                 if row["rule"] == rule], result.returncode
 
-    def test_rust_source_reading_is_advisory_and_allowable(self):
-        # WHY: Rust detection is regex-based, so its findings inform without blocking until a measured run earns gating.
-        # catches: a Rust source-reading row at error level, an exit code of 1 from an advisory row, an allow that does not suppress it
+    def test_rust_source_reading_gates_and_is_allowable(self):
+        # WHY: owner Q-31 (2026-12-02): Rust source-reading blocks like every other language.
+        # catches: a Rust source-reading row at advisory level, an exit code of 0 from a gating row, an allow that does not suppress it
         self.write("lib.rs", """
             #[cfg(test)]
             mod tests {
@@ -50,8 +50,8 @@ class RustSourceReadingTests(TqCase):
             }
         """)
         rows, code = self.rows("lib.rs")
-        self.assertEqual(rows, [("lib.rs", 4, "advisory")])
-        self.assertEqual(code, 0)
+        self.assertEqual(rows, [("lib.rs", 4, "error")])
+        self.assertEqual(code, 1)
 
     def test_python_and_typescript_source_reading_stay_gating(self):
         # WHY: the narrowing applies to Rust only.
@@ -126,8 +126,8 @@ class RustSourceReadingTests(TqCase):
             }
         """)
         rows, code = self.rows("src/tests.rs")
-        self.assertEqual(rows, [("src/tests.rs", 8, "advisory")])
-        self.assertEqual(code, 0)
+        self.assertEqual(rows, [("src/tests.rs", 8, "error")])
+        self.assertEqual(code, 1)
 
     def test_async_writes_then_reads_of_own_file_are_not_source_reads(self):
         # WHY: a file the test writes itself is its own, however the write is spelled.
@@ -160,8 +160,8 @@ class RustSourceReadingTests(TqCase):
             }
         """)
         self.assertEqual(self.rows("integration.rs", cwd=self.repo / "tests")[0],
-                         [("integration.rs", 6, "advisory")])
-        self.assertEqual(self.rows("tests/integration.rs")[0], [("tests/integration.rs", 6, "advisory")])
+                         [("integration.rs", 6, "error")])
+        self.assertEqual(self.rows("tests/integration.rs")[0], [("tests/integration.rs", 6, "error")])
 
         outer = self.scratch / "outer" / "tests"
         project = outer / "proj"

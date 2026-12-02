@@ -24,4 +24,4 @@ class SliceHoldout(test_tq.TqCase):
         """)
         output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0, 1)))
         self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
-                          if row["rule"] == "source-reading"], [(4, "advisory")])
+                          if row["rule"] == "source-reading"], [(4, "error")])

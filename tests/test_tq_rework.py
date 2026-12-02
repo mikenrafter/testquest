@@ -55,7 +55,7 @@ class ReworkTests(TqCase):
                                 "micro-snapshot", "misordered-expected", "no-crash", "nondistinguishing-literal",
                                 "self-derived-expected", "swallowed-assertion", "implementation-selector",
                                 "unawaited-navigation",
-                            } or (rule, language) == ("source-reading", "rs") else 1  # Rust source-reading is advisory
+                            } else 1
                             rows = json.loads(self.tq(command, *args, code=(exit_code,)))
                             if command == "lint":
                                 self.assertEqual(rows["suppressed"], [])

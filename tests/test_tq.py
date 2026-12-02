@@ -1315,9 +1315,9 @@ class LintTests(TqCase):
             }
         """)
 
-        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0,)))
+        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(1,)))
         self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
-                          if row["rule"] == "source-reading"], [(8, "advisory"), (13, "advisory")])
+                          if row["rule"] == "source-reading"], [(8, "error"), (13, "error")])
 
     def test_lint_since_bounds_rust_test_evidence_in_base_and_current_files(self):
         # WHY: test modules do not supply evidence, but product code after a test module still does.
@@ -1566,7 +1566,7 @@ class LintTests(TqCase):
 
         output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0, 1)))
         self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
-                          if row["rule"] == "source-reading"], [(9, "advisory")])
+                          if row["rule"] == "source-reading"], [(9, "error")])
 
     @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
     def test_lint_since_preserves_escape_text_when_literal_matches_deleted_path(self):
@@ -1748,7 +1748,7 @@ class LintTests(TqCase):
 
         output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0, 1)))
         self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
-                          if row["rule"] == "source-reading"], [(12, "advisory")])
+                          if row["rule"] == "source-reading"], [(12, "error")])
 
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
