@@ -260,7 +260,7 @@ class ReviewRound1Tests(TqCase):
 
     def test_lint_reads_async_filesystem_calls_in_rust(self):
         # WHY: tokio and async-std read files like std::fs does.
-        # catches: nit from review round 2, an S6 lookbehind that skipped `tokio::fs::read_to_string`
+        # catches: a lookbehind that skipped `tokio::fs::read_to_string`
         self.write("lib.rs", """
             #[cfg(test)]
             mod tests {
