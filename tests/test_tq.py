@@ -1318,6 +1318,66 @@ class LintTests(TqCase):
         self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
                           if row["rule"] == "source-reading"], [(8, "error"), (13, "error")])
 
+    def test_lint_since_bounds_rust_test_evidence_in_base_and_current_files(self):
+        # WHY: test modules do not supply evidence, but product code after a test module still does.
+        # catches: M-164 truncating a Rust file at its first test module, M-165 excluding only inspected current test spans, M-166 missing compound or inner test cfg
+        self.git("init", "-q")
+        product = self.write("lib.rs", """
+            pub fn render() -> &'static str { "retired-banner" }
+
+            #[cfg(all(test, unix))]
+            mod history {
+                const OLD: &str = "test-only-token";
+            }
+
+            pub fn footer() -> &'static str { "surviving-footer" }
+        """)
+        self.write("other.rs", """
+            mod nested {
+                #[cfg(any(test, feature = "examples"))]
+                mod fixtures {
+                    const MARKER: &str = "retired-banner";
+                }
+            }
+        """)
+        inner = self.write("checks.rs", '#![cfg(test)]\nconst SAMPLE: &str = "inner-only-token";\n')
+        self.commit("Ship banner, footer, and Rust test-only markers")
+
+        inner.unlink()
+        product.write_text(textwrap.dedent("""
+            pub fn render() -> &'static str { "active-banner" }
+
+            #[cfg(test)]
+            mod checks {
+                use super::{footer, render};
+
+                #[test]
+                fn retired_banner() {
+                    assert!(!render().contains("retired-banner"));
+                }
+
+                #[test]
+                fn test_only_token() {
+                    assert!(!render().contains("test-only-token"));
+                }
+
+                #[test]
+                fn inner_only_token() {
+                    assert!(!render().contains("inner-only-token"));
+                }
+
+                #[test]
+                fn footer_survives() {
+                    assert!(!footer().contains("surviving-footer"));
+                }
+            }
+
+            pub fn footer() -> &'static str { "surviving-footer" }
+        """).lstrip("\n"))
+        self.commit("Replace banner and exercise the evidence boundaries")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
