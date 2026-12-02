@@ -3,13 +3,16 @@
 A test reads product source when it loads the text of a code or markup file (or parses it into an
 AST) and an assertion uses that value. Such a test passes when the spelling is present, whether or
 not the code runs. Reads of files the test cannot resolve statically, of non-code data, and of
-files under fixtures/, testdata/ or __fixtures__/ are not product reads. Python is read with `ast`.
+files under fixtures/, testdata/ or __fixtures__/ are not product reads. Python is read with `ast`;
+TypeScript, JavaScript and Rust tests are read from their source text with strings and comments masked.
 """
 
 import ast
 from pathlib import Path, PurePosixPath
+import re
 
-from .removed_absence import FIXTURE_DIRECTORIES, FileReader, call_name, is_test_path, own_nodes, python_test
+from .removed_absence import (FIXTURE_DIRECTORIES, JS_STATEMENT, RUST_MACRO, FileReader, call_name, closing,
+                              is_test_path, mask, own_nodes, python_test, split_top)
 
 
 PRODUCT_SUFFIXES = {
@@ -148,7 +151,130 @@ class PythonReads:
         return False
 
 
+JS_READ = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*(?:readFileSync|readFile)\s*\(")
+JS_PROGRAM = re.compile(r"(?<![\w$])(?:[\w$]+\s*\.\s*)*createProgram\s*\(")
+JS_DECLARATION = re.compile(r"(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=(?![=>])")
+RUST_READ = re.compile(r"(?<![\w.])(?:include_str!|(?:(?:std::)?fs::)?read_to_string|(?:(?:std::)?fs::)?read)\s*\(")
+RUST_LET = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]+)?=")
+
+
+class TextReads:
+    """Follow product source through one TypeScript or Rust test, read as masked text."""
+
+    def __init__(self, text, rust):
+        self.text = text
+        self.masked, self.strings = mask(text, rust)
+        self.rust = rust
+        self.bindings = {}
+        self.constants = {}
+        pattern = RUST_LET if rust else JS_DECLARATION
+        for match in pattern.finditer(self.masked):
+            end = self.statement_end(match.end())
+            self.bindings.setdefault(match[1], []).append((match.end(), end))
+            literal = self.literal(match.end(), end)
+            if literal is not None:
+                self.constants.setdefault(match[1], []).append(literal)
+        self.reads = list(self.product_reads())
+        self.tainted = set()
+        changed = True
+        while changed:
+            changed = False
+            for name, spans in self.bindings.items():
+                if name not in self.tainted and any(self.carries(*span) for span in spans):
+                    self.tainted.add(name)
+                    changed = True
+
+    def statement_end(self, start):
+        depth = 0
+        for index in range(start, len(self.masked)):
+            char = self.masked[index]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return index
+            elif depth == 0 and (char == ";" or (char == "\n" and not self.rust and depth == 0)):
+                return index
+        return len(self.masked)
+
+    def literal(self, start, end):
+        """The string literal that makes up a whole range, if any."""
+        inside = [(a, b) for a, b in self.strings if start <= a and b <= end]
+        if len(inside) == 1:
+            a, b = inside[0]
+            if self.masked[start:end].strip().lstrip("&").strip() == self.masked[a - 1:b + 1]:
+                return self.text[a:b]
+        return None
+
+    def path_of(self, start, end):
+        """The path an argument names: a literal, or an identifier bound once to a literal."""
+        if self.rust:
+            inside = [(a, b) for a, b in self.strings if start <= a and b <= end]
+            if inside:
+                return self.text[inside[-1][0]:inside[-1][1]]
+        elif (literal := self.literal(start, end)) is not None:
+            return literal
+        name = self.masked[start:end].strip().lstrip("&").strip()
+        found = self.constants.get(name, [])
+        return found[0] if len(found) == 1 and len(self.bindings.get(name, [])) == 1 else None
+
+    def product_reads(self):
+        reads = RUST_READ if self.rust else JS_READ
+        for match in reads.finditer(self.masked):
+            opener = match.end() - 1
+            end = closing(self.masked, opener)
+            arguments = split_top(self.masked, opener + 1, end)
+            if not arguments:
+                continue
+            first_end = opener + 1 + self.masked[opener + 1:end].find(arguments[0]) + len(arguments[0])
+            first_start = first_end - len(arguments[0])
+            path = self.path_of(first_start, first_end)
+            if path is not None and product_path(path):
+                yield match.start(), end + 1
+        if not self.rust:
+            for match in JS_PROGRAM.finditer(self.masked):
+                opener = match.end() - 1
+                end = closing(self.masked, opener)
+                if any(product_path(self.text[a:b]) for a, b in self.strings
+                       if opener < a and b < end and "[" in self.masked[opener:a]
+                       and "]" in self.masked[b:end + 1]):
+                    yield match.start(), end + 1
+
+    def carries(self, start, end):
+        if any(start <= a and b <= end for a, b in self.reads):
+            return True
+        region = self.masked[start:end]
+        return any(re.search(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", region) for name in self.tainted)
+
+    def asserts_on_source(self):
+        pattern = RUST_MACRO if self.rust else JS_STATEMENT
+        for match in pattern.finditer(self.masked):
+            opener = match.end() - 1
+            if self.carries(opener, closing(self.masked, opener) + 1):
+                return True
+        return False
+
+
+TEXT_SUFFIXES = {".rs": True, ".ts": False, ".tsx": False, ".js": False, ".jsx": False, ".mjs": False, ".cjs": False}
+
+
 def hits(path, tests):
+    """Yield each test that asserts on the text or syntax of a product source file."""
+    suffix = Path(path).suffix
+    if suffix in TEXT_SUFFIXES:
+        try:
+            reader = FileReader(path)
+        except (OSError, UnicodeDecodeError):
+            return
+        for test in tests:
+            if TextReads(reader.lines(test), TEXT_SUFFIXES[suffix]).asserts_on_source():
+                yield test
+        return
+    yield from python_hits(path, tests)
+
+
+def python_hits(path, tests):
     """Yield each Python test that asserts on the text or AST of a product source file."""
     if Path(path).suffix != ".py":
         return
