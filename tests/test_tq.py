@@ -694,6 +694,42 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_checkout.py", 7, "error")])
 
+    def test_lint_since_finds_removed_text_with_git_color_always(self):
+        # WHY: Git color escapes can turn a historical pathname into an unrecognizable prefix.
+        # catches: M-126 allowing Git color configuration in the evidence query
+        self.git("init", "-q")
+        self.git("config", "color.ui", "always")
+        self.git("config", "color.grep", "always")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.commit("Ship the banner")
+        product.unlink()
+        self.write("test_renderer.py", """
+            def test_banner_is_gone():
+                assert "retired-banner" not in render()
+
+            def test_never_shipped_banner():
+                assert "never-shipped" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_renderer.py", 1, "error")])
+
+    def test_lint_since_skips_nul_literal_and_still_finds_removed_text(self):
+        # WHY: a parsed NUL cannot be passed to Git as a process argument.
+        # catches: M-127 forwarding NUL literals to the evidence query
+        self.git("init", "-q")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.commit("Ship the banner")
+        product.unlink()
+        self.write("test_renderer.py", r"""
+            def test_skips_nul_marker():
+                assert "marker\x00suffix" not in render()
+
+            def test_banner_is_gone():
+                assert "retired-banner" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_renderer.py", 4, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
