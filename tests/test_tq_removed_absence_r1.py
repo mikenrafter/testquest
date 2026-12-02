@@ -228,6 +228,56 @@ class ReviewRound1Tests(TqCase):
         self.assertEqual(self.rows("renderer.test.ts", "--engine", "ast-grep", rule="source-reading"),
                          [("renderer.test.ts", 4), ("renderer.test.ts", 10)])
 
+    def test_lint_ignores_product_functions_that_embed_files_as_helpers(self):
+        # WHY: only a test's own helper moves a source read out of sight; product code embedding a template is behaviour.
+        # catches: S10 treating every function in a Rust file as a source-returning test helper
+        self.write("src/schema.sql", "CREATE TABLE notes (id INTEGER);\n")
+        self.write("src/db.rs", """
+            pub fn schema() -> &'static str {
+                include_str!("schema.sql")
+            }
+
+            #[cfg(test)]
+            mod tests {
+                use super::*;
+
+                fn implementation() -> String {
+                    std::fs::read_to_string("db.rs").unwrap()
+                }
+
+                #[test]
+                fn migrations_apply() {
+                    assert!(migrate(schema()).is_ok());
+                }
+
+                #[test]
+                fn checks_helper_source() {
+                    assert!(implementation().contains("schema"));
+                }
+            }
+        """)
+        self.assertEqual(self.rows("src/db.rs", rule="source-reading"), [("src/db.rs", 17)])
+
+    def test_lint_reads_async_filesystem_calls_in_rust(self):
+        # WHY: tokio and async-std read files like std::fs does.
+        # catches: nit from review round 2, an S6 lookbehind that skipped `tokio::fs::read_to_string`
+        self.write("lib.rs", """
+            #[cfg(test)]
+            mod tests {
+                #[tokio::test]
+                async fn reads_source_async() {
+                    let text = tokio::fs::read_to_string("src/lib.rs").await.unwrap();
+                    assert!(text.contains("render"));
+                }
+
+                #[tokio::test]
+                async fn reads_through_another_module() {
+                    assert_eq!(parser::read("src/lib.rs").await, 42);
+                }
+            }
+        """)
+        self.assertEqual(self.rows("lib.rs", rule="source-reading"), [("lib.rs", 5)])
+
 
 if __name__ == "__main__":
     unittest.main()
