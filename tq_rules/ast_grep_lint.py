@@ -2034,6 +2034,20 @@ class Flow:
             elif operator in {"!=", ">"} and not value or operator == ">=" and type(value) is int and value > 0:
                 yield operand, True
 
+    def recorder_kind(self, syntax, value):
+        raw = rust_numeric_value(literal(syntax, value))
+        if raw in ([], (), {}, False, 0):
+            return "empty" if type(raw) in {list, tuple, dict} else "counter"
+        if value.kind() in CALLS:
+            call = syntax.call(value)
+            if call.name in {("Vec", "new"), ("Vec", "default"), ("Vec", "with_capacity"),
+                             ("VecDeque", "new"), ("list",)}:
+                return "empty"
+            if call.name[-2:] == ("Cell", "new") and call.arguments and rust_numeric_value(
+                    literal(syntax, call.arguments[0])) in (False, 0):
+                return "counter"
+        return None
+
     def recorder_evidence(self):
         recorders = {}
         for name, entries in self.bindings.items():
@@ -2044,17 +2058,8 @@ class Flow:
             _, value = entries[0]
             if self.syntax.language == "rust" and value.inside(kind="closure_expression"):
                 continue
-            raw = rust_numeric_value(literal(self.syntax, value))
-            if raw in ([], (), {}, False, 0):
-                recorders[name] = "empty" if type(raw) in {list, tuple, dict} else "counter"
-            elif value.kind() in CALLS:
-                call = self.syntax.call(value)
-                if call.name in {("Vec", "new"), ("Vec", "default"), ("Vec", "with_capacity"),
-                                  ("VecDeque", "new"), ("list",)}:
-                    recorders[name] = "empty"
-                elif call.name[-2:] == ("Cell", "new") and call.arguments and rust_numeric_value(
-                        literal(self.syntax, call.arguments[0])) in (False, 0):
-                    recorders[name] = "counter"
+            if kind := self.recorder_kind(self.syntax, value):
+                recorders[name] = kind
 
         inputs = defaultdict(list)
         writes = defaultdict(list)
@@ -2134,7 +2139,7 @@ class Flow:
                                    for parent in node.ancestors() if offset(parent) > offset(self.body)):
                             continue
                         if self.syntax.language == "rust":
-                            reported_writes.add(site)
+                            reported_writes.add(name)
                             site = self.callback_site(self.syntax, self.body, node)
                         yield self.file.line_at(site)
                         break
@@ -2186,11 +2191,12 @@ class Flow:
                     return True
         return False
 
-    def closure_local(self, node, name):
+    def closure_local(self, node, name, declaration=None):
         def binds(pattern):
             return pattern is not None and any(parts(identifier) == name
                                                for identifier in query(pattern, "identifier"))
 
+        boundary = declaration.parent() if declaration is not None else None
         for parent in node.ancestors():
             if parent.kind() == "closure_expression":
                 parameters = parent.field("parameters")
@@ -2201,12 +2207,13 @@ class Flow:
             elif parent.inside(kind="closure_expression"):
                 kind = parent.kind()
                 if kind == "block":
-                    for declaration in children(parent):
-                        if offset(declaration) >= offset(node):
+                    for local in children(parent):
+                        if offset(local) >= offset(node):
                             break
-                        if (declaration.kind() == "let_declaration"
-                                and declaration.range().end.index <= offset(node)
-                                and binds(declaration.field("pattern"))):
+                        if (local.kind() == "let_declaration"
+                                and (declaration is None or offset(local) > offset(declaration))
+                                and local.range().end.index <= offset(node)
+                                and binds(local.field("pattern"))):
                             return True
                 elif kind in {"for_expression", "match_arm"}:
                     body = parent.field("body") if kind == "for_expression" else parent.field("value")
@@ -2219,6 +2226,8 @@ class Flow:
                             and offset(body) <= offset(node) < body.range().end.index
                             and any(binds(clause.field("pattern")) for clause in query(condition, "let_condition"))):
                         return True
+            if parent == boundary:
+                break
         return False
 
     def callback_site(self, syntax, body, node):
@@ -2230,6 +2239,64 @@ class Flow:
                     return syntax.absolute(owner)
             break
         return syntax.absolute(node)
+
+    def nested_callback_writes(self, syntax, body):
+        """A callback crosses a closure boundary inside the recorder's declaring block.
+
+        Reads in that block outside the writing closure observe the recorder.
+        An async block alone creates no callback boundary.
+        """
+        assignments = {"assignment_expression", "compound_assignment_expr"}
+        for declaration in query(body, "let_declaration"):
+            block = declaration.parent()
+            if block.kind() != "block" or not block.inside(kind="closure_expression"):
+                continue
+            name, value = binding(declaration)
+            if len(name) != 1 or value is None or not (kind := self.recorder_kind(syntax, value)):
+                continue
+            start = declaration.range().end.index
+
+            def refers_to_recorder(node):
+                return offset(node) >= start and not self.closure_local(node, name, declaration)
+
+            for write in query(block, *sorted(assignments), "call_expression"):
+                if not refers_to_recorder(write):
+                    continue
+                closure = next((parent for parent in write.ancestors()
+                                if parent.kind() == "closure_expression" and offset(parent) > offset(block)), None)
+                if closure is None:
+                    continue
+                target, _ = binding(write)
+                if write.kind() == "call_expression":
+                    call = syntax.call(write)
+                    target = parts(call.receiver) if call.method in RECORDING else ()
+                elif kind != "counter":
+                    continue
+                if target != name:
+                    continue
+
+                def reads(identifier):
+                    if parts(identifier) != name or not refers_to_recorder(identifier):
+                        return False
+                    for parent in identifier.ancestors():
+                        if parent == closure:
+                            return False
+                        pattern = parent.field("pattern")
+                        if pattern is not None and offset(pattern) <= offset(identifier) < pattern.range().end.index:
+                            return False
+                        if parent.kind() == "assignment_expression" and parent.field("left") == identifier:
+                            return False
+                        if parent.kind() == "call_expression":
+                            call = syntax.call(parent)
+                            if call.method in RECORDING and call.receiver == identifier:
+                                return False
+                        if parent == block:
+                            break
+                    return True
+
+                if not any(reads(identifier) for identifier in query(block, "identifier")):
+                    yield self.callback_site(syntax, block, write)
+                    break
 
     def unobserved_callback_writes(self, recorders, reported_writes):
         closures, assignments = (
@@ -2244,6 +2311,9 @@ class Flow:
                           for argument in call.arguments)
         reported = set()
         for syntax, body, outer_site in bodies:
+            if syntax.language == "rust":
+                reported.update(self.file.line_at(outer_site if outer_site is not None else site)
+                                for site in self.nested_callback_writes(syntax, body))
             for closure in query(body, *closures):
                 is_python_fn = closure.kind() == "function_definition"
                 nonlocal_names = {child.text() for statement in (
@@ -2260,8 +2330,9 @@ class Flow:
                         continue
                     site = syntax.absolute(statement)
                     if syntax.language == "rust":
-                        if site in reported_writes or self.closure_local(statement, name):
+                        if name in reported_writes or self.closure_local(statement, name):
                             continue
+                        reported_writes.add(name)
                         site = self.callback_site(syntax, body, statement)
                     reported.add(self.file.line_at(outer_site if outer_site is not None else site))
         yield from sorted(reported)
