@@ -2937,6 +2937,18 @@
    "rule": "parse-error",
    "line": 2,
    "label": "intentional: the unclosed-file parse-error row anchors on `fn broken` instead of its attribute; test_tq_fix1 pins the row by file, not line"
+  },
+  {
+   "case": "p1/corpus/diff-core-empty",
+   "rule": "absence-no-control",
+   "line": 32,
+   "label": "intentional: the nested glob imports resolve the detector, whose only check compares two empty results and never witnesses a nonempty result"
+  },
+  {
+   "case": "r3/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 206,
+   "label": "intentional: an implicit format capture reads the recorder in the assertion"
   }
  ]
 }

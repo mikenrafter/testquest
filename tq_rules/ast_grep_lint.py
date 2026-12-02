@@ -336,6 +336,40 @@ def mutable_reference(node):
     )
 
 
+def format_captures(call):
+    if call.name[:-1] not in {(), ("std",), ("core",)}:
+        return ()
+    if call.method in {"format", "format_args", "print", "println", "eprint", "eprintln"}:
+        slot = 0
+    elif call.method in {"write", "writeln"}:
+        slot = 1
+    else:
+        return ()
+    if len(call.arguments) <= slot:
+        return ()
+    template = call.arguments[slot]
+    if template.kind() not in {"string_literal", "raw_string_literal"}:
+        return ()
+    supplied = {parts(arg.field("left")) for arg in call.arguments[slot + 1:]
+                if arg.kind() == "assignment_expression"}
+    captures = []
+    text = template.text()
+    cursor = 0
+    while (opening := text.find("{", cursor)) >= 0:
+        cursor = opening + 1
+        if text.startswith("{{", opening):
+            cursor += 1
+            continue
+        closing = text.find("}", cursor)
+        if closing < 0:
+            break
+        name = text[cursor:closing].partition(":")[0]
+        if name.isidentifier() and (name,) not in supplied:
+            captures.append((name, template))
+        cursor = closing + 1
+    return captures
+
+
 def consumes_call_result(node):
     parent = node.parent()
     while parent is not None and parent.kind() in {"parenthesized_expression", "block"}:
@@ -467,6 +501,12 @@ class RustRecorderUses:
         elif kind == "macro_invocation":
             call = syntax.call(node)
             if isinstance(call.arguments, Expansion):
+                for name, template in format_captures(call):
+                    if (local := scope.get(name)) is not None:
+                        recorder = self.recorders[local.declaration]
+                        chain = tuple(closure for closure, _ in closures[recorder.closure_depth:])
+                        kind = "check" if check == closures else "read"
+                        recorder.uses.append(RecorderUse(kind, chain, position, template, position))
                 operand_count = 2 if call.method.endswith(("_eq", "_ne")) else 1
                 for index, arg in enumerate(call.arguments):
                     argument_check = closures if call.method in RUST_ASSERTIONS and index < operand_count else check
@@ -2366,9 +2406,10 @@ class Flow:
         if rust:
             self.file.recorder_witnesses.update((producer, slot) for producer, slot, _ in controlled
                                                if producer in self.file.functions)
+        checked_counters = self.checked_rust_counter_writes(uses, positive) if rust else ()
         for name in recorders.keys() - positive.keys():
             if name in negative and recorders[name] == "empty":
-                if self.is_failure_collector(writes[name]) and not inputs[name]:
+                if self.is_failure_collector(writes[name], checked_counters) and not inputs[name]:
                     continue
                 if not rust and self._deleted_or_shrunk(name, negative[name], calls):
                     continue
@@ -2437,20 +2478,72 @@ class Flow:
                     reported.add(self.file.line_at(self.syntax.absolute(statement)))
         yield from sorted(reported)
 
-    def is_failure_collector(self, sites):
+    def checked_rust_counter_writes(self, uses, positive):
+        checked = []
+        for identity, checks in positive.items():
+            recorder = uses.recorders[identity]
+            if recorder.kind != "counter":
+                continue
+            writes = [use for use in recorder.uses if use.kind == "write"]
+            if not writes or any(use.closures or use.node.kind() != "compound_assignment_expr" or
+                                 child_text(use.node.field("operator")) != "+=" or
+                                 integer(self.syntax, use.node.field("right")) != 1 for use in writes):
+                continue
+            site = max((check.location for check in checks if not check.guarded), default=-1)
+            checked.append((site, min(use.operation_site for use in writes), max(use.operation_site for use in writes)))
+        return checked
+
+    def is_failure_collector(self, sites, checked_counters=()):
         if not sites:
             return False
-        for _, node in sites:
-            loops = [entry for entry in self.loops if entry[2] is not None and
-                     entry[2].range().start.index <= offset(node) < entry[2].range().end.index]
-            if not loops or any(not runs for _, _, _, runs in loops):
+
+        def mismatch(condition):
+            operator, left, right = split_operands(condition)
+            if self.syntax.language == "rust" and operator in {"||", "&&"}:
+                return mismatch(left) and mismatch(right)
+            return operator in {"!=", "not in", ">", "<", ">=", "<="} or opposite(condition) is not None
+
+        blocks = [(self.syntax.absolute(body), self.syntax.absolute(body) + body.range().end.index - offset(body), runs)
+                  for _, _, body, runs in self.loops if body is not None]
+        for site, node in sites:
+            loops = [(first, end, runs) for first, end, runs in blocks if first <= site < end]
+            if not loops or any(not runs and not any(first <= low <= high < end <= check
+                                                     for check, low, high in checked_counters)
+                                for first, end, runs in loops):
                 return False
             branch = next((parent for parent in node.ancestors() if parent.kind() in
                            {"if_statement", "if_expression"}), None)
-            if branch is None or split_operands(branch.field("condition"))[0] not in {
-                    "!=", "not in", ">", "<", ">=", "<="} and opposite(branch.field("condition")) is None:
+            if branch is None or not mismatch(branch.field("condition")):
                 return False
         return True
+
+    def rust_collection_source(self, call):
+        if call.receiver is not None or len(call.arguments) != 1:
+            return None
+        target = self.file.resolve_function(call.name, self.scope)
+        if target is None:
+            return None
+        function = self.file.functions[target]
+        parameters = children(function.field("parameters"))
+        statements = list(direct_statements(body_of(function)))
+        if len(parameters) != 1 or len(statements) != 1:
+            return None
+        result = unwrap(statements[0])
+        if result.kind() != "call_expression":
+            return None
+        collect = self.syntax.call(result)
+        parameter = parts(parameters[0].field("pattern"))
+        if collect.method != "collect" or not parameter:
+            return None
+        source = collect.receiver
+        while source is not None and source.kind() == "call_expression":
+            step = self.syntax.call(source)
+            if step.method == "iter" and parts(step.receiver) == parameter:
+                return call.arguments[0]
+            if step.method not in {"map", "filter", "filter_map", "enumerate", "copied", "cloned"}:
+                break
+            source = step.receiver
+        return None
 
     def positive_sources(self, node, site):
         while node is not None:
@@ -2474,6 +2567,9 @@ class Flow:
                 if call.method in {"iter", "into_iter", "filter", "filter_map", "map", "collect",
                                    "enumerate", "copied", "cloned", "as_ref", "as_slice"}:
                     node = call.receiver
+                    continue
+                if self.syntax.language == "rust" and (source := self.rust_collection_source(call)) is not None:
+                    node = source
                     continue
             return
 
