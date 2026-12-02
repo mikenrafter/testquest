@@ -65,7 +65,7 @@ Flags a test whose every check says that a name, path or markup the change remov
 
 **Why it can pass on broken code.** Any implementation that lacks the old thing passes, including one that does nothing. The check says nothing about the replacement.
 
-A literal counts as removed when it names a path in the base revision that no longer exists, or text that appeared in a non-test file at base and is absent from all non-test files in the working tree. On a clean working tree, a name still present at HEAD in a non-test file never flags. Files named `*_test.*` or `*_tests.*` count as test files for any extension, including product files such as `load_test.yaml` or `ab_test.py`. A name that never existed in the base revision, a check on an input ("an invalid packet writes nothing") and a test that also asserts a value the code computes are not flagged.
+A literal counts as removed when it names a path in the base revision that no longer exists, or text that appeared in a non-test file at base and is absent from all non-test files in the working tree. On a clean working tree, a name still present at HEAD in a non-test file never flags. Files named `*_test.*` or `*_tests.*` count as test files for any extension, including product files such as `load_test.yaml` or `ab_test.py`. Files named `*.test.*` or `*.spec.*` count as test files only for JavaScript and TypeScript extensions, so `openapi.spec.yaml` is still evidence. A name that never existed in the base revision, a check on an input ("an invalid packet writes nothing") and a test that also asserts a value the code computes are not flagged.
 
 Bad:
 

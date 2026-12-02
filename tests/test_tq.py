@@ -347,6 +347,41 @@ class LintTests(TqCase):
         self.commit("Remove the classic stylesheet")
         self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_assets.py", 3, "error")])
 
+    def test_lint_since_suppression_moves_removed_absence_row_aside(self):
+        # WHY: the suppression comment is the only way past an accepted false positive on a gating rule.
+        # catches: a suppression the rule ignores, or one that drops the row instead of reporting it as suppressed
+        self.git("init", "-q")
+        legacy = self.write("assets/classic.css", "body { color: navy; }")
+        self.commit("Keep the classic stylesheet")
+        legacy.unlink()
+        self.write("test_assets.py", """
+            from pathlib import Path
+
+            def test_classic_stylesheet_is_gone():  # tq: allow removed-absence input path, checked elsewhere
+                assert not Path("assets/classic.css").exists()
+        """)
+        self.commit("Remove the classic stylesheet")
+        output = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(0,)))
+        self.assertEqual([row["rule"] for row in output["findings"]], [])
+        self.assertEqual([(row["path"], row["rule"]) for row in output["suppressed"]],
+                         [("test_assets.py", "removed-absence")])
+
+    def test_lint_since_spec_named_data_file_is_still_evidence(self):
+        # WHY: only JS and TS files named *.spec.* or *.test.* are tests; an OpenAPI spec is product.
+        # catches: treating openapi.spec.yaml as a test file, which hides the removed route
+        self.git("init", "-q")
+        self.write("openapi.spec.yaml", "paths:\n  /legacy-export: {}\n  /export: {}\n")
+        self.commit("Keep the legacy export route")
+        self.write("openapi.spec.yaml", "paths:\n  /export: {}\n")
+        self.write("test_routes.py", """
+            from pathlib import Path
+
+            def test_legacy_export_route_is_gone():
+                assert "/legacy-export" not in Path("openapi.spec.yaml").read_text()
+        """)
+        self.commit("Remove the legacy export route")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_routes.py", 3, "error")])
+
     def test_lint_since_flags_only_the_removed_name(self):
         # WHY: the old name needs base evidence, and a replacement check gives the test an oracle.
         # catches: flagging every negative assertion or requiring deletion of the whole source file

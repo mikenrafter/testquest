@@ -39,7 +39,7 @@ JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
 RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
 RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
 MIN_LITERAL = 4
-TEST_FILENAME = re.compile(r"test_.*\.py|.*(?:_tests?|\.test|\.spec)\.[^.]+|conftest\.py")
+TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py")
 
 
 class RemovedNames:
