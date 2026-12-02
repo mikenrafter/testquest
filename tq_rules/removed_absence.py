@@ -1,7 +1,7 @@
 """Find tests whose every check says that something the change removed is gone.
 
-A name or path is "removed" when the base revision has it and the working tree no longer
-does. Python tests are read with `ast`; TypeScript, JavaScript and Rust tests are read from
+A path is "removed" when the base revision has it and the working tree no longer does.
+Removed text also needs a base holder outside test files. Python tests are read with `ast`; TypeScript, JavaScript and Rust tests are read from
 their source text with strings and comments masked. Other languages are not inspected.
 """
 
@@ -39,6 +39,7 @@ JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
 RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
 RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
 MIN_LITERAL = 4
+TEST_FILENAME = re.compile(r"test_.*\.py|.*(?:_tests?|\.test|\.spec)\.[^.]+|conftest\.py")
 
 
 class RemovedNames:
@@ -78,7 +79,12 @@ class RemovedNames:
             if known:
                 return not any((self.repository / name).exists() for name in known)
         holders = self.holders(text)
-        return bool(holders) and not any(self.still_has(name, text) for name in holders)
+        return any(not self.is_test_holder(name) for name in holders) and not any(
+            self.still_has(name, text) for name in holders)
+
+    def is_test_holder(self, name):
+        current_name = Path(self.changed.get(name, name))
+        return current_name in self.inspected or bool(TEST_FILENAME.fullmatch(Path(name).name))
 
     def holders(self, text):
         try:

@@ -506,6 +506,63 @@ class LintTests(TqCase):
             [("panel.test.ts", 5, "error")],
         )
 
+    def test_lint_since_allows_edited_behavioral_absence_tests(self):
+        self.git("init", "-q")
+        self.write("renderer.py", "def render(message):\n    return ''\n")
+        path = self.write("test_renderer.py", """
+            from renderer import render
+
+            def test_hides_debug_output():
+                assert "debug-details" not in render("verbose")
+
+            def test_hides_internal_output():
+                assert "internal-state" not in render("verbose")
+        """)
+        self.commit("Test that rendering hides internal output")
+        path.write_text(path.read_text().replace('"verbose"', '"quiet"'))
+        self.commit("Check quiet rendering")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [])
+
+    def test_lint_since_allows_absence_test_after_deleting_duplicate(self):
+        self.git("init", "-q")
+        self.write("renderer.py", "def render(message):\n    return ''\n")
+        source = """
+            from renderer import render
+
+            def test_hides_debug_output():
+                assert "debug-details" not in render("verbose")
+        """
+        path = self.write("test_a.py", source)
+        duplicate = self.write("test_b.py", source)
+        self.commit("Check rendering in both test files")
+        duplicate.unlink()
+        path.write_text(path.read_text().replace('"verbose"', '"quiet"'))
+        self.commit("Edit the rendering test and drop its duplicate")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [])
+
+    def test_lint_since_allows_absence_test_moved_to_new_file(self):
+        self.git("init", "-q")
+        self.write("renderer.py", "def render(message):\n    return ''\n")
+        old_test = self.write("test_old.py", """
+            from renderer import render
+
+            def test_hides_debug_output():
+                assert "debug-details" not in render("verbose")
+        """)
+        self.commit("Test that rendering hides debug output")
+        old_test.unlink()
+        self.write("test_output.py", """
+            import unittest
+
+            from renderer import render
+
+            class RenderTests(unittest.TestCase):
+                def test_hides_debug_output(self):
+                    self.assertNotIn("debug-details", render("verbose"))
+        """)
+        self.commit("Move the rendering check into a unittest class")
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [])
+
     def test_lint_since_checks_each_test_for_absence_of_removed_names(self):
         # WHY: a replacement test and current behavior must stay allowed alongside a removal.
         # catches: using base presence alone, grouping assertions by file, or requiring one assertion
