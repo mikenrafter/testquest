@@ -282,6 +282,47 @@ class GatingRules(TqCase):
             }
             """, "absence-no-control")
 
+    def test_rust_nested_callbacks_respect_the_recorders_declaring_block(self):
+        self.check_rows("nested.rs", """
+            #[test]
+            fn unchecked_scope_callback() {
+                std::thread::scope(|scope| {
+                    let mut calls = 0;
+                    run(|| calls += 1); // flag here
+                    assert!(scope.ok());
+                });
+            }
+
+            #[test]
+            fn observed_callback_result() {
+                let counts: Vec<_> = rows.iter().map(|row| {
+                    let mut calls = 0;
+                    row.run(|| calls += 1);
+                    calls
+                }).collect();
+                assert_eq!(counts, vec![1]);
+            }
+
+            #[test]
+            fn observed_callback_local() {
+                with_server(|server| {
+                    let mut calls = 0;
+                    server.run(|| calls += 1);
+                    let observed = calls;
+                    assert_eq!(observed, 1);
+                });
+            }
+
+            #[test]
+            fn async_is_not_a_callback() {
+                with_server(|server| {
+                    let mut calls = 0;
+                    let work = async move { calls += 1; };
+                    assert!(server.start(work));
+                });
+            }
+            """, "absence-no-control")
+
     def test_python_self_compare(self):
         # WHY: aliases add no independent expected value, while deliberate repeat calls can.
         # catches: resolving distinct calls as aliases or ignoring rebinding and field writes
