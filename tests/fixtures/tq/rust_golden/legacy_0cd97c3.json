@@ -2611,6 +2611,30 @@
    "also": [],
    "source": "#[test]\nfn matches_with_guard_in_assert() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert!(matches!(calls, n if n > 0));\n}\n\n#[test]\nfn matches_struct_rest_in_assert() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert!(matches!(log.first(), Some(Item { id: 1, .. })));\n}\n\n#[test]\nfn assert_matches_struct_rest() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert_matches!(log.first(), Some(Item { id: 1, .. }));\n}\n\n#[test]\nfn imported_json_macro_reads_recorder() {\n    use serde_json::json;\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    let payload = json!({ \"events\": log });\n    assert!(verify(payload));\n}\n\n#[test]\nfn matches_struct_rest_inside_callback_check() {\n    let mut log = Vec::new();\n    run(|x| {\n        log.push(x);\n        assert!(matches!(log.last(), Some(Item { ok: true, .. })));\n    });\n}\n",
    "rows": []
+  },
+  "p1/corpus/asset-audio": {
+   "origin": "polara-port game/src/assets.rs:1387 and game/src/audio.rs:444",
+   "also": [],
+   "source": "#[test]\nfn checks_every_image() {\n    let (mut checked, mut wrong) = (0, Vec::new());\n    for file in images() {\n        let want = decode_original(&file);\n        let got = decode_export(&file);\n        if got.size() != want.size() || got.pixels() != want.pixels() {\n            wrong.push(file);\n        }\n        checked += 1;\n    }\n    assert!(checked >= 51);\n    assert!(wrong.is_empty());\n}\n\n#[test]\nfn checks_audio_pieces() {\n    let (mut checked, mut wrong) = (0, Vec::new());\n    for directory in directories() {\n        for file in audio_files(directory) {\n            let want = original_samples(&file);\n            let got = exported_samples(&file);\n            let exact = got == want;\n            let tail = got > want && got - want < 1024;\n            if !(exact || tail) {\n                wrong.push(file);\n            }\n            checked += 1;\n        }\n    }\n    assert!(wrong.is_empty());\n    assert!(checked >= 90);\n}\n",
+   "rows": []
+  },
+  "p1/corpus/hud": {
+   "origin": "polara-port game/src/boss/hud.rs:243",
+   "also": [],
+   "source": "pub fn draws(health: u16) -> Vec<Draw> {\n    if health == 0 { return Vec::new(); }\n    vec![Draw::Target]\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn parts(draws: &[Draw]) -> Vec<Part> {\n        draws.iter().map(|draw| draw.part()).collect()\n    }\n\n    #[test]\n    fn living_target_has_a_part() {\n        for health in [31, 63] {\n            assert_eq!(parts(&draws(health)), vec![Part::Label]);\n        }\n    }\n\n    #[test]\n    fn defeat_removes_the_target() {\n        assert!(draws(0).is_empty());\n    }\n}\n",
+   "rows": []
+  },
+  "p1/corpus/format-capture": {
+   "origin": "polara-port game/src/play/bot_table.rs:105",
+   "also": [],
+   "source": "#[test]\n#[ignore = \"diagnostic tool\"]\nfn print_run_counts() {\n    let (mut hits, mut misses) = (0u32, 0u32);\n    let outcome = run(|event| {\n        if event.is_hit() { hits += 1; } else { misses += 1; }\n    });\n    println!(\"{outcome},{hits},{misses}\");\n}\n",
+   "rows": []
+  },
+  "p1/corpus/diff-core-empty": {
+   "origin": "diff-core crates/diffcore-core/src/entrypoint.rs:3478",
+   "also": [],
+   "source": "pub fn detect_entrypoints(files: &[ParsedFile]) -> Vec<Entrypoint> {\n    let mut entrypoints = Vec::new();\n    for file in files {\n        detect_file_entrypoints(file, &mut entrypoints);\n    }\n    // Deduplicate by (file, symbol) pair\n    entrypoints.sort_by(|a, b| (&a.file, &a.symbol).cmp(&(&b.file, &b.symbol)));\n    entrypoints.dedup_by(|a, b| a.file == b.file && a.symbol == b.symbol);\n    entrypoints\n}\n\n/// Detect all entrypoints from IR files (declarative query engine / IR path).\n///\n/// Converts IR files to ParsedFile and delegates to the existing detection logic.\n/// The entrypoint detection heuristics operate on the same fields available in both\n/// representations, so results are identical.\npub fn detect_entrypoints_ir(files: &[IrFile]) -> Vec<Entrypoint> {\n    let parsed: Vec<ParsedFile> = files.iter().map(|f| f.to_parsed_file()).collect();\n    detect_entrypoints(&parsed)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    mod ir_parity {\n        use super::*;\n        #[test]\n        fn test_ir_parity_empty() {\n            let from_parsed = detect_entrypoints(&[]);\n            let from_ir = detect_entrypoints_ir(&[]);\n            assert_eq!(from_parsed.len(), from_ir.len());\n            assert!(from_ir.is_empty());\n        }\n    }\n}\n",
+   "rows": []
   }
  },
  "labels": [
