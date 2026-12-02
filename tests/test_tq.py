@@ -610,6 +610,68 @@ class LintTests(TqCase):
 
         self.assertEqual(self.removed_absence_rows("HEAD"), [("test_panels.py", 4, "error")])
 
+    def test_lint_since_excludes_fixture_directories_from_base_and_worktree_evidence(self):
+        # WHY: inlined fixtures and retained fixture copies describe test inputs.
+        # catches: M-119 missing fixtures/, M-120 missing testdata/, M-121 missing __fixtures__/, M-122 excluding fixture directories only at base
+        # reaches: when fixture inputs are inlined and a real product name is removed, then only the product removal flags
+        self.git("init", "-q")
+        payload = self.write("tests/fixtures/payload.txt", "inline-payload")
+        snapshot = self.write("parser/testdata/snapshot.txt", "inline-snapshot")
+        example = self.write("client/__fixtures__/example.txt", "inline-example")
+        product = self.write("sanitizer.py", 'FILTERS = ("retired-filter",)\n')
+        test = self.write("test_sanitizer.py", """
+            def test_payload_cleanup():
+                assert "inline-payload" not in sanitize(load_payload())
+        """)
+        self.commit("Check sanitizer against fixture input")
+
+        payload.unlink()
+        snapshot.unlink()
+        example.unlink()
+        product.unlink()
+        self.write("tests/fixtures/remaining.txt", "retired-filter")
+        test.write_text(test.read_text().replace('load_payload()', '"<tag>inline-payload</tag>"'))
+        self.write("test_inputs.py", """
+            def test_snapshot_cleanup():
+                assert "inline-snapshot" not in sanitize("<tag>inline-snapshot</tag>")
+
+            def test_example_cleanup():
+                assert "inline-example" not in sanitize("<tag>inline-example</tag>")
+
+            def test_retired_filter_is_gone():
+                assert "retired-filter" not in sanitize(current_filters())
+        """)
+        self.commit("Inline the inputs and retire the filter")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_inputs.py", 7, "error")])
+
+    def test_lint_since_excludes_django_tests_and_jest_test_directory_evidence(self):
+        # WHY: a Django test module and a Jest test directory can both use ordinary filenames.
+        # catches: M-123 requiring test_ for Python files, M-124 requiring .test or .spec in __tests__
+        # reaches: when framework-specific test files and product text are removed, then only the product text counts as base evidence
+        self.git("init", "-q")
+        django = self.write("accounts/tests.py", 'SAMPLE = "django-sample"\n')
+        jest = self.write("web/__tests__/checkout.js", 'const sample = "jest-sample";\n')
+        source = self.write("web/checkout.js", 'const filter = "retired-checkout";\n')
+        self.commit("Ship checkout and its framework test inputs")
+
+        django.unlink()
+        jest.unlink()
+        source.unlink()
+        self.write("test_checkout.py", """
+            def test_django_sample_is_gone():
+                assert "django-sample" not in render()
+
+            def test_jest_sample_is_gone():
+                assert "jest-sample" not in render()
+
+            def test_retired_checkout_is_gone():
+                assert "retired-checkout" not in render()
+        """)
+        self.commit("Drop the sample files and retire checkout")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_checkout.py", 7, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree
