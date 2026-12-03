@@ -116,6 +116,73 @@ def syntax_errors(root, *, missing=False):
     return sorted(errors)
 
 
+def rust_closure_comma_candidates(root):
+    """Yield comma and pipe pairs that could end closure parameters."""
+    pending = [root]
+    previous = None
+    comma = None
+    previous_pipe = -1
+    while pending:
+        node = pending.pop()
+        kind = node.kind()
+        if kind in COMMENTS:
+            continue
+        if not node.is_leaf() and kind not in {
+            "token_tree", "string_literal", "raw_string_literal", "char_literal",
+        }:
+            pending.extend(reversed(node.children()))
+            continue
+        if not node.text():
+            continue
+        if kind in {"|", "||"}:
+            pipe = offset(node)
+            if comma is not None:
+                parent = node.parent()
+                opens_closure = parent.kind() == "closure_parameters" and offset(parent) == pipe
+                # Recovery may put a call's argument comma and its closure's opening pipe
+                # in one ERROR node. Only consider a pipe following another one there.
+                opens_recovery = (parent.kind() == "ERROR" and parent == comma.parent()
+                                  and previous_pipe < offset(parent))
+                if not (opens_closure or opens_recovery):
+                    yield offset(comma), pipe
+            previous_pipe = pipe
+        comma = None
+        if (kind == "," and previous not in {",", "|", "||"}
+                and node.parent().kind() in {"ERROR", "closure_parameters"}):
+            comma = node
+        previous = kind
+
+
+def rust_root(source, root):
+    """Work around the bundled grammar's missing trailing separator in closure parameters."""
+    if not any(child.kind() == ","
+               for node in query(root, "ERROR", "closure_parameters")
+               for child in node.children()):
+        return root
+    candidates = dict(rust_closure_comma_candidates(root))
+    # Pad the parser input to keep source coordinates. Confirm each comma against
+    # the new tree because a comma can also precede the opening pipe of a closure.
+    while candidates:
+        padded = list(source)
+        for comma in candidates:
+            padded[comma] = " "
+        parsed = SgRoot("".join(padded), "rust").root()
+        confirmed = {}
+        commas_by_pipe = {pipe: comma for comma, pipe in candidates.items()}
+        for params in query(parsed, "closure_parameters"):
+            tokens = [token for token in params.children() if token.kind() not in COMMENTS]
+            if len(tokens) < 3:
+                continue
+            last_param, pipe = tokens[-2:]
+            if (pipe.text() == "|" and (comma := commas_by_pipe.get(offset(pipe))) is not None
+                    and last_param.is_named() and last_param.range().end.index <= comma
+                    and not syntax_errors(params, missing=True)):
+                confirmed[comma] = offset(pipe)
+        if confirmed == candidates:
+            return parsed
+        candidates = confirmed
+    return root
+
 
 class Expansion(list):
     """Macro arguments together with the syntax tree that owns their nodes."""
@@ -149,7 +216,10 @@ class Syntax:
 
     @classmethod
     def parse(cls, source, language, *, origin=0, prefix=0):
-        return cls(SgRoot(source, language).root(), source, language, origin, prefix)
+        root = SgRoot(source, language).root()
+        if language == "rust":
+            root = rust_root(source, root)
+        return cls(root, source, language, origin, prefix)
 
     def absolute(self, node):
         return self.origin + offset(node) - self.prefix
