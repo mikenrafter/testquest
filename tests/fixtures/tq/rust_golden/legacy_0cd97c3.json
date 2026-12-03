@@ -1,0 +1,2906 @@
+{
+ "about": "Rust lint rows from base 0cd97c3 `tq lint --engine legacy` (the regex Rust reader, deleted in b246d97), one case per file at tests/case.rs. Inputs: reviewer probe fixtures and S1-S8 repro sources (testquest.research/source-reading-ast-grep r1-r3), and the suite's Rust snippets as of 2d4277b. test_tq_rust_golden compares HEAD under both engines; every difference needs a label below: lost, gained, or 'intentional: <reason>'. Regenerate rows with tests/fixtures/tq/rust_golden/regenerate.py.",
+ "base": "0cd97c3",
+ "engine": "legacy",
+ "placement": "tests/case.rs",
+ "cases": {
+  "r2/probe_fixture": {
+   "origin": "r2-repros/probe_fixture.rs",
+   "also": [],
+   "source": "#[test]\nfn p1_recorder_in_closure_unread() {\n    std::thread::scope(|s| {\n        let mut calls = 0;\n        run(|| calls += 1);\n        assert!(s.ok());\n    });\n}\n\n#[test]\nfn p2_two_closures_same_vec() {\n    let mut log = Vec::new();\n    a(|x| log.push(x));\n    b(|x| log.push(x));\n    assert!(done());\n}\n\n#[test]\nfn p3_plain_counter_unread() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert!(done());\n}\n\n#[test]\nfn p4_earlier_closure_shadows_first() {\n    let first: Vec<i32> = rows.iter().map(|r| { let mut calls = 0; calls += r; calls }).collect();\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert_eq!(first, vec![1]);\n}\n\n#[test]\nfn p5_u8_counter() {\n    let mut calls = 0u8;\n    run(|| calls += 1);\n    assert!(done());\n}\n\n#[test]\nfn p6_default_counter() {\n    let mut calls = i32::default();\n    run(|| calls += 1);\n    assert!(done());\n}\n\n#[test]\nfn p7_nonzero_counter() {\n    let mut calls = 1;\n    run(|| calls += 1);\n    assert!(done());\n}\n\n#[test]\nfn p8_tuple_param_shadow() {\n    let mut calls = 0;\n    run(|(a, mut calls)| { calls += a; calls });\n    assert!(done());\n}\n\n#[test]\nfn p9_outer_write_after_inner_block_shadow() {\n    let mut calls = 0;\n    run(|| {\n        { let calls = 5; let _ = calls; }\n        calls += 1;\n    });\n    assert!(done());\n}\n\n#[test]\nfn p10_multiline_vec_unread() {\n    let mut log = Vec::new();\n    run(\n        |x| {\n            log.push(x);\n        },\n    );\n    assert!(done());\n}\n\n#[test]\nfn p11_nested_closure_outer_counter() {\n    let mut calls = 0;\n    outer(|| {\n        inner(|| calls += 1);\n    });\n    assert!(done());\n}\n\n#[test]\nfn p12_read_counter_ok() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert_eq!(calls, 1);\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ],
+    [
+     "absence-no-control",
+     13
+    ],
+    [
+     "absence-no-control",
+     21
+    ],
+    [
+     "absence-no-control",
+     36
+    ],
+    [
+     "absence-no-control",
+     76
+    ],
+    [
+     "absence-no-control",
+     86
+    ]
+   ]
+  },
+  "r3/probe2_fixture": {
+   "origin": "r3-repros/probe2_fixture.rs",
+   "also": [],
+   "source": "#[test]\nfn v1_two_callbacks_plain_assignment() {\n    with_server(|server| {\n        let mut state = 0;\n        server.on_get(|_| state = 1);\n        server.on_post(|_| state = 2);\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn v2_same_name_top_read_nested_unread() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert_eq!(calls, 1);\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| calls += 1);\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn v3_same_name_both_unread() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| calls += 1);\n        assert!(server.ok());\n    });\n    assert!(done());\n}\n\n#[test]\nfn v4_one_callback_two_increments() {\n    with_server(|server| {\n        let mut hits = 0;\n        server.on(|req| { if req.get { hits += 1 } else { hits += 2 } });\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn v5_counter_bumped_outside_too() {\n    with_server(|server| {\n        let mut hits = 0;\n        server.on(|_| hits += 1);\n        hits += 1;\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn v6_thread_spawn_two_workers() {\n    std::thread::scope(|s| {\n        let mut done = 0;\n        s.spawn(|| done += 1);\n        s.spawn(|| done += 1);\n    });\n}\n\n#[test]\nfn v7_vec_len_checked_in_callback() {\n    with_db(|db| {\n        let mut rows = Vec::new();\n        db.each(|row| { rows.push(row); assert!(rows.len() <= 10); });\n    });\n}\n\n#[test]\nfn v7b_top_vec_len_checked_in_callback() {\n    let mut rows = Vec::new();\n    db.each(|row| { rows.push(row); assert!(rows.len() <= 10); });\n}\n\n#[test]\nfn v8_macro_wrapped_iterator_callback() {\n    with_db(|db| {\n        let mut n = 0;\n        assert_eq!(db.rows().map(|r| { n += 1; r }).count(), 3);\n    });\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ],
+    [
+     "absence-no-control",
+     26
+    ],
+    [
+     "absence-no-control",
+     39
+    ],
+    [
+     "absence-no-control",
+     48
+    ],
+    [
+     "absence-no-control",
+     58
+    ],
+    [
+     "absence-no-control",
+     81
+    ],
+    [
+     "no-assert",
+     55
+    ]
+   ]
+  },
+  "r3/probe3_fixture": {
+   "origin": "r3-repros/probe3_fixture.rs",
+   "also": [],
+   "source": "#[test]\nfn t1_top_local_alias_read() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    let observed = calls;\n    assert_eq!(observed, 1);\n}\n\n#[test]\nfn t2_top_passed_by_ref() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    verify(&log);\n}\n\n#[test]\nfn t3_top_returned_from_block() {\n    let total = {\n        let mut calls = 0;\n        run(|| calls += 1);\n        calls\n    };\n    assert_eq!(total, 1);\n}\n\n#[test]\nfn t4_top_bumped_outside_too() {\n    let mut hits = 0;\n    run(|_| hits += 1);\n    hits += 1;\n    assert!(done());\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     10
+    ]
+   ]
+  },
+  "r3/probe_fixture": {
+   "origin": "r3-repros/probe_fixture.rs",
+   "also": [],
+   "source": "#[test]\nfn q1_scope_unread() {\n    std::thread::scope(|s| {\n        let mut calls = 0;\n        run(|| calls += 1);\n        assert!(s.ok());\n    });\n}\n\n#[test]\nfn q2_two_callbacks_same_counter_unread() {\n    with_server(|server| {\n        let mut hits = 0;\n        server.on_get(|_| hits += 1);\n        server.on_post(|_| hits += 1);\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q3_read_inside_writing_closure() {\n    with_db(|db| {\n        let mut seen = Vec::new();\n        db.each(|row| {\n            assert!(!seen.contains(&row.id));\n            seen.push(row.id);\n        });\n    });\n}\n\n#[test]\nfn q3b_top_level_read_inside_writing_closure() {\n    let mut seen = Vec::new();\n    db.each(|row| {\n        assert!(!seen.contains(&row.id));\n        seen.push(row.id);\n    });\n}\n\n#[test]\nfn q4_asserted_in_block() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| calls += 1);\n        assert_eq!(calls, 1);\n    });\n}\n\n#[test]\nfn q5_typed_zero_u8() {\n    with_server(|server| {\n        let mut calls = 0u8;\n        server.run(|| calls += 1);\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q6_default_counter() {\n    with_server(|server| {\n        let mut calls = i32::default();\n        server.run(|| calls += 1);\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q7_nonzero_counter() {\n    with_server(|server| {\n        let mut calls = 1;\n        server.run(|| calls += 1);\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q8_vec_two_callbacks_unread() {\n    with_server(|server| {\n        let mut log = Vec::new();\n        server.a(|x| log.push(x));\n        server.b(|x| log.push(x));\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q9_vec_len_checked() {\n    with_server(|server| {\n        let mut log = Vec::new();\n        server.a(|x| log.push(x));\n        assert_eq!(log.len(), 1);\n    });\n}\n\n#[test]\nfn q10_cell_unread() {\n    with_server(|server| {\n        let calls = Cell::new(0);\n        server.run(|| calls.set(calls.get() + 1));\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q11_cell_read() {\n    with_server(|server| {\n        let calls = Cell::new(0);\n        server.run(|| calls.set(calls.get() + 1));\n        assert_eq!(calls.get(), 1);\n    });\n}\n\n#[test]\nfn q12_sum_accumulator_tail() {\n    let totals: Vec<i32> = groups.iter().map(|g| {\n        let mut total = 0;\n        g.iter().for_each(|x| total += x);\n        total\n    }).collect();\n    assert_eq!(totals, vec![3]);\n}\n\n#[test]\nfn q13_later_shadow_then_read() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| calls += 1);\n        let calls = calls + 0;\n        assert_eq!(calls, 1);\n    });\n}\n\n#[test]\nfn q14_passed_by_ref() {\n    with_server(|server| {\n        let mut log = Vec::new();\n        server.a(|x| log.push(x));\n        verify(&log);\n    });\n}\n\n#[test]\nfn q15_counter_checked_in_callback() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| { calls += 1; assert!(calls <= 3); });\n    });\n}\n\n#[test]\nfn q15b_top_level_counter_checked_in_callback() {\n    let mut calls = 0;\n    server.run(|| { calls += 1; assert!(calls <= 3); });\n}\n\n#[test]\nfn q16_flag_set_and_asserted() {\n    with_server(|server| {\n        let mut seen = false;\n        server.each(|i| if i.ok { seen = true });\n        assert!(seen);\n    });\n}\n\n#[test]\nfn q17_top_two_callbacks_same_counter() {\n    let mut hits = 0;\n    a(|_| hits += 1);\n    b(|_| hits += 1);\n    assert!(done());\n}\n\n#[test]\nfn q18_struct_shorthand_tail() {\n    let stats: Vec<Stats> = groups.iter().map(|g| {\n        let mut calls = 0;\n        g.each(|| calls += 1);\n        Stats { calls }\n    }).collect();\n    assert_eq!(stats.len(), 1);\n}\n\n#[test]\nfn q19_inner_param_shadows() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|calls: &mut i32| *calls += 1);\n        server.fold(|mut calls, x| { calls += x; calls });\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q20_doubly_nested_unread() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.outer(|| { inner(|| calls += 1); });\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn q21_format_capture_read() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| calls += 1);\n        assert_eq!(format!(\"{calls}\"), \"1\");\n    });\n}\n\n#[test]\nfn q22_for_loop_in_closure() {\n    with_server(|server| {\n        for row in server.rows() {\n            let mut n = 0;\n            row.each(|| n += 1);\n            assert_eq!(n, 1);\n        }\n    });\n}\n\n#[test]\nfn q23_macro_wrapped_callback() {\n    with_server(|server| {\n        let mut calls = 0;\n        assert!(server.run(|| calls += 1));\n    });\n}\n\n#[test]\nfn q23b_top_macro_wrapped_callback() {\n    let mut calls = 0;\n    assert!(server.run(|| calls += 1));\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ],
+    [
+     "absence-no-control",
+     14
+    ],
+    [
+     "absence-no-control",
+     53
+    ],
+    [
+     "absence-no-control",
+     80
+    ],
+    [
+     "absence-no-control",
+     99
+    ],
+    [
+     "absence-no-control",
+     197
+    ],
+    [
+     "absence-no-control",
+     206
+    ],
+    [
+     "absence-no-control",
+     226
+    ],
+    [
+     "absence-no-control",
+     233
+    ],
+    [
+     "guarded-assert",
+     212
+    ],
+    [
+     "no-assert",
+     134
+    ]
+   ]
+  },
+  "r1/s1": {
+   "origin": "r1-repros/s1_closure_local_absence.sh",
+   "also": [],
+   "source": "#[test]\nfn sums_rows() {\n    let rows = vec![vec![1, 2], vec![3, 4]];\n    let sums: Vec<i32> = rows.iter().map(|row| {\n        let mut total = 0;\n        for &x in row {\n            total += x;\n        }\n        total\n    }).collect();\n    assert_eq!(sums, vec![3, 7]);\n}\n\n#[test]\nfn filters_with_local_flag() {\n    let items = vec![1, 2, 3];\n    let out: Vec<_> = items.into_iter().filter(|&x| {\n        let mut keep = false;\n        if x > 1 {\n            keep = true;\n        }\n        keep\n    }).collect();\n    assert_eq!(out, vec![2, 3]);\n}\n\n#[test]\nfn local_vec_in_closure() {\n    let groups = vec![vec![1, 2]];\n    let out: Vec<Vec<i32>> = groups.into_iter().map(|g| {\n        let mut acc = Vec::new();\n        for x in g {\n            acc.push(x * 2);\n        }\n        acc\n    }).collect();\n    assert_eq!(out, vec![vec![2, 4]]);\n}\n\n#[test]\nfn shadowed_param_zero() {\n    let calls = 0usize;\n    let response = dispatch(|mut calls| {\n        calls += 1;\n        calls\n    });\n    assert!(response.accepted());\n}\n\n#[test]\nfn unread_vec_multiline() {\n    let mut calls = Vec::new();\n    let ok = reject(|| {\n        calls.push(true);\n    });\n    assert!(ok);\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     54
+    ]
+   ]
+  },
+  "r2/s5": {
+   "origin": "r2-repros/s5_closure_declared_recorder_dropped.sh",
+   "also": [],
+   "source": "#[test]\nfn recorder_in_scope_closure_unread() {\n    std::thread::scope(|s| {\n        let mut calls = 0;\n        run(|| calls += 1);\n        assert!(s.ok());\n    });\n}\n\n#[test]\nfn two_closures_same_vec() {\n    let mut log = Vec::new();\n    a(|x| log.push(x));\n    b(|x| log.push(x));\n    assert!(done());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ],
+    [
+     "absence-no-control",
+     13
+    ]
+   ]
+  },
+  "r3/s6": {
+   "origin": "r3-repros/s6_sibling_increment_counts_as_read.sh",
+   "also": [],
+   "source": "#[test]\nfn two_callbacks_bump_one_counter() {\n    with_fixture(|fixture| {\n        let mut seen = 0;\n        fixture.users().for_each(|_| seen += 1);\n        fixture.admins().for_each(|_| seen += 1);\n        assert!(fixture.ok());\n    });\n}\n\n#[test]\nfn callback_and_block_bump_one_counter() {\n    with_server(|server| {\n        let mut hits = 0;\n        server.on(|_| hits += 1);\n        hits += 1;\n        assert!(server.ok());\n    });\n}\n\n#[test]\nfn two_callbacks_assign_one_flag() {\n    with_fixture(|fixture| {\n        let mut state = 0;\n        fixture.users().for_each(|_| state = 1);\n        fixture.admins().for_each(|_| state = 2);\n        assert!(fixture.ok());\n    });\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ],
+    [
+     "absence-no-control",
+     15
+    ],
+    [
+     "absence-no-control",
+     25
+    ]
+   ]
+  },
+  "r3/s7": {
+   "origin": "r3-repros/s7_check_inside_writing_callback_flagged.sh",
+   "also": [],
+   "source": "#[test]\nfn nested_dedupe_check_in_callback() {\n    with_db(|db| {\n        let mut seen = Vec::new();\n        db.each(|row| {\n            assert!(!seen.contains(&row.id));\n            seen.push(row.id);\n        });\n    });\n}\n\n#[test]\nfn top_level_dedupe_check_in_callback() {\n    let mut seen = Vec::new();\n    db.each(|row| {\n        assert!(!seen.contains(&row.id));\n        seen.push(row.id);\n    });\n}\n\n#[test]\nfn top_level_bound_check_in_callback() {\n    let mut calls = 0;\n    server.run(|| {\n        calls += 1;\n        assert!(calls <= 3);\n    });\n}\n\n#[test]\nfn nested_bound_check_in_callback() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| {\n            calls += 1;\n            assert!(calls <= 3);\n        });\n    });\n}\n",
+   "rows": []
+  },
+  "r3/s8": {
+   "origin": "r3-repros/s8_top_level_read_outside_check_flagged.sh",
+   "also": [],
+   "source": "#[test]\nfn local_copy_is_asserted() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    let observed = calls;\n    assert_eq!(observed, 1);\n}\n\n#[test]\nfn helper_asserts_on_the_log() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    verify(&log);\n}\n\n#[test]\nfn block_returns_the_counter() {\n    let total = {\n        let mut calls = 0;\n        run(|| calls += 1);\n        calls\n    };\n    assert_eq!(total, 1);\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     10
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_constant_truths#1": {
+   "origin": "tests/test_tq.py:137",
+   "also": [],
+   "source": "#[test]\nfn numeric_checks() {\n    assert!(true);\n    assert_eq!(73, 73);\n    assert!(score > 12);\n    assert_eq!(score, 73);\n    assert_ne!(score, 61);\n}\n",
+   "rows": [
+    [
+     "const-truth",
+     3
+    ],
+    [
+     "const-truth",
+     4
+    ],
+    [
+     "self-compare",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_self_compare_in_nested_macro#1": {
+   "origin": "tests/test_tq.py:161",
+   "also": [],
+   "source": "#[test]\nfn compare_outputs() {\n    assert_eq!(a.len(), a.len());\n    assert_eq!(a.len(), b.len());\n    assert_eq!(join!(a, [3, 5]), join!(a, [3, 5]), \"expected a, b\");\n    assert_eq!(join!(a, [3, 5]), join!(a, [5, 3]));\n}\n",
+   "rows": [
+    [
+     "self-compare",
+     3
+    ],
+    [
+     "self-compare",
+     5
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_explicit_panic_expectation#1": {
+   "origin": "tests/test_tq.py:199",
+   "also": [],
+   "source": "#[test]\nfn test_bare() {\n    parse(\"2\");\n}\n\n#[test]\n#[should_panic(expected = \"invalid input\")]\nfn test_invalid() {\n    parse(\"bad\");\n}\n\n#[tokio::test]\nasync fn test_helpers() {\n    check_output(parse(\"2\"), 2);\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     2
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_if_let_and_match_arms#1": {
+   "origin": "tests/test_tq.py:252",
+   "also": [],
+   "source": "#[test]\nfn test_optional() {\n    if let Some(value) = output {\n        assert_eq!(value, 7);\n    }\n}\n\n#[test]\nfn test_branch() {\n    match output {\n        Ok(value) => prop_assert_eq!(value, 7),\n        Err(_) => (),\n    }\n}\n\n#[test]\nfn test_output_required() {\n    assert!(output.is_some());\n    if let Some(value) = output {\n        assert_eq!(value, 7);\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     2
+    ],
+    [
+     "guarded-assert",
+     9
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_recorder_length#1": {
+   "origin": "tests/test_tq.py:310",
+   "also": [],
+   "source": "#[test]\nfn test_unguarded_recorder() {\n    let mut calls = Vec::new();\n    send(&mut calls, \"invalid\");\n    assert_eq!(calls.len(), 0); // missing control\n}\n\n#[test]\nfn test_controlled_recorder() {\n    let mut calls = Vec::new();\n    send(&mut calls, \"invalid\");\n    assert_eq!(calls.len(), 0);\n    send(&mut calls, \"valid\");\n    assert_eq!(calls, vec![\"accepted\"]);\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ]
+   ]
+  },
+  "suite/test_tq.test_lint_since_flags_removed_rust_name_in_same_file_as_test_module#1": {
+   "origin": "tests/test_tq.py:1095",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"retired-banner\" }\n\n#[cfg(test)]\nmod tests {\n    use super::render;\n\n    #[test]\n    fn removes_banner() {\n        assert!(render().contains(\"retired-banner\"));\n    }\n\n    #[test]\n    fn expects_hidden_sample() {\n        assert!(!render().contains(\"never-shipped\"));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq.test_lint_since_keeps_rust_tests_with_double_negation_and_nonempty_checks#1": {
+   "origin": "tests/test_tq.py:1128",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"active-banner\" }\n\n#[cfg(test)]\nmod tests {\n    use super::render;\n\n    #[test]\n    fn only_checks_absence() {\n        assert!(!render().contains(\"retired-banner\"));\n    }\n\n    #[test]\n    fn also_checks_truth() {\n        assert!(!render().contains(\"retired-banner\"));\n        let active = render().contains(\"active-banner\");\n        assert!(!!active);\n    }\n\n    #[test]\n    fn also_checks_nonempty() {\n        assert!(!render().contains(\"retired-banner\"));\n        assert!(!render().is_empty());\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq.test_lint_gates_rust_included_and_read_product_source#1": {
+   "origin": "tests/test_tq.py:1291",
+   "also": [],
+   "source": "mod renderer;\n#[cfg(test)]\nmod tests {\n    use super::renderer::render;\n    use std::fs;\n\n    #[test]\n    fn checks_included_source() {\n        assert!(include_str!(\"renderer.rs\").contains(\"dashboard\"));\n    }\n\n    #[test]\n    fn checks_read_source() {\n        let source = fs::read_to_string(\"renderer.rs\").unwrap();\n        assert!(source.contains(\"dashboard\"));\n    }\n\n    #[test]\n    fn checks_output_and_fixtures() {\n        assert_eq!(render(), \"dashboard\");\n        assert!(include_str!(\"fixtures/example.rs\").contains(\"sample\"));\n        assert!(fs::read_to_string(\"golden.txt\").unwrap().contains(\"dashboard\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     8
+    ],
+    [
+     "source-reading",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq.test_lint_since_bounds_rust_test_evidence_in_base_and_current_files#1": {
+   "origin": "tests/test_tq.py:1326",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"retired-banner\" }\n\n#[cfg(all(test, unix))]\nmod history {\n    const OLD: &str = \"test-only-token\";\n}\n\npub fn footer() -> &'static str { \"surviving-footer\" }\n",
+   "rows": []
+  },
+  "suite/test_tq.test_lint_since_bounds_rust_test_evidence_in_base_and_current_files#2": {
+   "origin": "tests/test_tq.py:1348",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"active-banner\" }\n\n#[cfg(test)]\nmod checks {\n    use super::{footer, render};\n\n    #[test]\n    fn retired_banner() {\n        assert!(!render().contains(\"retired-banner\"));\n    }\n\n    #[test]\n    fn test_only_token() {\n        assert!(!render().contains(\"test-only-token\"));\n    }\n\n    #[test]\n    fn inner_only_token() {\n        assert!(!render().contains(\"inner-only-token\"));\n    }\n\n    #[test]\n    fn footer_survives() {\n        assert!(!footer().contains(\"surviving-footer\"));\n    }\n}\n\npub fn footer() -> &'static str { \"surviving-footer\" }\n",
+   "rows": []
+  },
+  "suite/test_tq.test_lint_tracks_rust_syn_input_and_ignores_reads_unused_by_assertions#1": {
+   "origin": "tests/test_tq.py:1539",
+   "also": [],
+   "source": "mod renderer;\n\n#[cfg(test)]\nmod tests {\n    use super::renderer::render;\n    use std::fs;\n\n    #[test]\n    fn asserts_on_syn_output() {\n        let syntax = syn::parse_file(include_str!(\"renderer.rs\")).unwrap();\n        assert_eq!(syntax.items.len(), 1);\n    }\n\n    #[test]\n    fn reads_without_using_source_in_assertions() {\n        let source = fs::read_to_string(\"renderer.rs\").unwrap();\n        assert_eq!(render(), \"dashboard\");\n    }\n\n    #[test]\n    fn parses_fixture() {\n        let syntax = syn::parse_file(include_str!(\"testdata/sample.rs\")).unwrap();\n        assert_eq!(syntax.items.len(), 1);\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     9
+    ]
+   ]
+  },
+  "suite/test_tq.test_lint_since_keeps_rust_product_modules_guarded_by_not_test#1": {
+   "origin": "tests/test_tq.py:1630",
+   "also": [],
+   "source": "#[cfg(test)]\nmod checks {\n    #[test]\n    fn checks_release_banner() {\n        assert!(!render().contains(\"release-banner\"));\n    }\n\n    #[test]\n    fn checks_test_banner() {\n        assert!(!render().contains(\"test-banner\"));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq.test_lint_follows_rust_source_read_through_same_module_helper#1": {
+   "origin": "tests/test_tq.py:1725",
+   "also": [],
+   "source": "mod renderer;\n\n#[cfg(test)]\nmod tests {\n    use super::renderer::render;\n\n    fn implementation() -> String {\n        std::fs::read_to_string(\"renderer.rs\").unwrap()\n    }\n\n    #[test]\n    fn checks_helper_source() {\n        assert!(implementation().contains(\"dashboard\"));\n    }\n\n    #[test]\n    fn calls_helper_but_checks_output() {\n        let _source = implementation();\n        assert_eq!(render(), \"dashboard\");\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     12
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_expected_value_provenance#1": {
+   "origin": "tests/test_tq.py:2252",
+   "also": [],
+   "source": "#[test]\nfn test_shared() {\n    let actual = codec::encode(input);\n    let expected = codec::reference_bytes(input);\n    prop_assert_eq!(actual, expected); // coupled oracle\n}\n\n#[test]\nfn test_independent() {\n    let actual = codec::encode(input);\n    let expected = reference::encode(input);\n    prop_assert_eq!(actual, expected);\n}\n",
+   "rows": [
+    [
+     "self-derived-expected",
+     5
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_nondistinguishing_literals#1": {
+   "origin": "tests/test_tq.py:2292",
+   "also": [],
+   "source": "#[test]\nfn test_swaps() {\n    assert_eq!(encode(b\"aba\"), expected);\n    assert_eq!(swap([1, 2, 1]), expected);\n    assert_eq!(difference(6, 6), 0);\n    assert_eq!(encode(b\"abc\"), expected);\n    assert_eq!(swap([1, 2, 3]), expected);\n    assert_eq!(difference(6, 2), 4);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq.test_rust_same_line_suppression#1": {
+   "origin": "tests/test_tq.py:2328",
+   "also": [],
+   "source": "#[test]\nfn fixture() {\n    assert_eq!(encode(b\"aba\"), expected); // tq: allow nondistinguishing-literal palindrome is the claim\n    assert_eq!(encode(b\"aba\"), expected, \"// tq: allow nondistinguishing-literal misleading text\");\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq.test_lists_python_and_rust_notes_without_patches#1": {
+   "origin": "tests/test_tq.py:2518",
+   "also": [],
+   "source": "#[test]\nfn test_missing_ack() {\n    // catches: issue an ack before saving the row\n    assert_eq!(commit(row), Ack::Persisted);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq.test_proptest_assume_requires_a_rust_witness_or_counter#1": {
+   "origin": "tests/test_tq.py:2636",
+   "also": [],
+   "source": "proptest! {\n    #[test]\n    fn test_property(value in any::<i32>()) {\n        prop_assume!(value > 0);\n        prop_assert_eq!(normalized(value), value);\n    }\n\n    #[test]\n    fn test_counted(values in prop::collection::vec(any::<i32>(), 8)) {\n        prop_assume!(values.iter().any(|value| *value > 0));\n        let mut reached = 0;\n        for value in values {\n            if value > 0 {\n                reached += 1;\n                prop_assert_eq!(normalized(value), value);\n            }\n        }\n        prop_assert!(reached > 0);\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq.test_rust_risk_counts_use_and_mod_dependencies#1": {
+   "origin": "tests/test_tq.py:2719",
+   "also": [],
+   "source": "use example::ledger::total;\n#[test]\nfn sample() { assert_eq!(total(), 8); }\n",
+   "rows": []
+  },
+  "suite/test_tq_absence_selfcompare_r1.test_rust_recorder_controls#1": {
+   "origin": "tests/test_tq_absence_selfcompare_r1.py:59",
+   "also": [],
+   "source": "#[test]\nfn controlled() {\n    let mut accepted = Vec::new();\n    let mut rejected = Vec::new();\n    server.send(&mut accepted, true);\n    assert!(accepted.iter().any(|msg| msg.valid()));\n    server.send(&mut rejected, false);\n    assert!(rejected.is_empty());\n}\n\n#[test]\nfn unrelated() {\n    let mut accepted = Vec::new();\n    let mut rejected = Vec::new();\n    server.send(&mut accepted, true);\n    assert_eq!(accepted.len(), 2);\n    another.send(&mut rejected, false);\n    assert!(rejected.is_empty()); // flag here\n}\n\n#[test]\nfn literal_cases() {\n    let mut failures = Vec::new();\n    for (raw, want) in [(\"one\", 1), (\"two\", 2)] {\n        if parse(raw) != want {\n            failures.push(raw);\n        }\n    }\n    assert!(failures.is_empty());\n}\n\n#[test]\nfn detector() {\n    let mut failures = Vec::new();\n    for bug in detect_all() {\n        failures.push(bug);\n    }\n    assert!(failures.is_empty()); // flag here\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     18
+    ],
+    [
+     "absence-no-control",
+     38
+    ]
+   ]
+  },
+  "suite/test_tq_absence_selfcompare_r1.test_rust_unobserved_callbacks#1": {
+   "origin": "tests/test_tq_absence_selfcompare_r1.py:142",
+   "also": [],
+   "source": "#[test]\nfn unread_flag() {\n    let mut called = false;\n    let result = reject(|| { called = true; }); // flag here\n    assert!(result);\n}\n\n#[test]\nfn unread_cell() {\n    let called = Cell::new(0);\n    let result = reject(|| called.set(1)); // flag here\n    assert!(result);\n}\n\n#[test]\nfn unread_cell_increment() {\n    let count = std::cell::Cell::new(0);\n    let result = reject(|| count.set(count.get() + 1)); // flag here\n    assert!(result);\n}\n\n#[test]\nfn read_cell() {\n    let called = Cell::new(false);\n    accept(|| called.set(true));\n    assert!(called.get());\n}\n\n#[test]\nfn unread_count() {\n    let mut count = 0;\n    let result = reject(|| { count += 1; }); // flag here\n    assert!(result);\n}\n\n#[test]\nfn unread_vec() {\n    let mut calls = vec![];\n    assert!(reject(|| calls.push(true))); // flag here\n}\n\n#[test]\nfn ordinary_counter() {\n    let mut count = 0;\n    count += 1;\n    assert!(reject());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     4
+    ],
+    [
+     "absence-no-control",
+     11
+    ],
+    [
+     "absence-no-control",
+     18
+    ],
+    [
+     "absence-no-control",
+     32
+    ],
+    [
+     "absence-no-control",
+     39
+    ]
+   ]
+  },
+  "suite/test_tq_absence_selfcompare_r1.test_rust_callback_writes_need_an_outside_observation#1": {
+   "origin": "tests/test_tq_absence_selfcompare_r1.py:193",
+   "also": [],
+   "source": "#[test]\nfn unchecked_count() {\n    let mut calls = 0usize;\n    let response = dispatch(|bytes| { // flag here\n        calls += bytes;\n    });\n    assert!(response.accepted());\n}\n\n#[test]\nfn checked_log() {\n    let log = RefCell::new(Vec::new());\n    let response = dispatch(|bytes| {\n        log.borrow_mut().push(bytes);\n    });\n    assert!(response.accepted());\n    assert_eq!(log.borrow().as_slice(), &[4]);\n}\n\n#[test]\nfn local_count() {\n    let calls = 4usize;\n    let response = dispatch(|mut calls| {\n        calls += 1;\n        calls\n    });\n    assert!(response.accepted());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ]
+   ]
+  },
+  "suite/test_tq_absence_selfcompare_r1.test_rust_callback_recorders_respect_closure_scope#1": {
+   "origin": "tests/test_tq_absence_selfcompare_r1.py:225",
+   "also": [],
+   "source": "#[test]\nfn sums_rows() {\n    let rows = vec![vec![1, 2], vec![3, 4]];\n    let sums: Vec<i32> = rows.iter().map(|row| {\n        let mut total = 0;\n        for &x in row {\n            total += x;\n        }\n        total\n    }).collect();\n    assert_eq!(sums, vec![3, 7]);\n}\n\n#[test]\nfn filters_with_local_flag() {\n    let items = vec![1, 2, 3];\n    let out: Vec<_> = items.into_iter().filter(|&x| {\n        let mut keep = false;\n        if x > 1 {\n            keep = true;\n        }\n        keep\n    }).collect();\n    assert_eq!(out, vec![2, 3]);\n}\n\n#[test]\nfn local_vec_in_closure() {\n    let groups = vec![vec![1, 2]];\n    let out: Vec<Vec<i32>> = groups.into_iter().map(|g| {\n        let mut acc = Vec::new();\n        for x in g {\n            acc.push(x * 2);\n        }\n        acc\n    }).collect();\n    assert_eq!(out, vec![vec![2, 4]]);\n}\n\n#[test]\nfn shadowed_param_zero() {\n    let calls = 0usize;\n    let response = dispatch(|mut calls| {\n        calls += 1;\n        calls\n    });\n    assert!(response.accepted());\n}\n\n#[test]\nfn unread_vec_multiline() {\n    let mut calls = Vec::new();\n    let ok = reject(|| { // flag here\n        calls.push(true);\n    });\n    assert!(ok);\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     54
+    ]
+   ]
+  },
+  "suite/test_tq_absence_selfcompare_r1.test_rust_nested_callbacks_respect_the_recorders_declaring_block#1": {
+   "origin": "tests/test_tq_absence_selfcompare_r1.py:286",
+   "also": [],
+   "source": "#[test]\nfn unchecked_scope_callback() {\n    std::thread::scope(|scope| {\n        let mut calls = 0;\n        run(|| calls += 1); // flag here\n        assert!(scope.ok());\n    });\n}\n\n#[test]\nfn observed_callback_result() {\n    let counts: Vec<_> = rows.iter().map(|row| {\n        let mut calls = 0;\n        row.run(|| calls += 1);\n        calls\n    }).collect();\n    assert_eq!(counts, vec![1]);\n}\n\n#[test]\nfn observed_callback_local() {\n    with_server(|server| {\n        let mut calls = 0;\n        server.run(|| calls += 1);\n        let observed = calls;\n        assert_eq!(observed, 1);\n    });\n}\n\n#[test]\nfn async_is_not_a_callback() {\n    with_server(|server| {\n        let mut calls = 0;\n        let work = async move { calls += 1; };\n        assert!(server.start(work));\n    });\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ],
+    [
+     "absence-no-control",
+     34
+    ]
+   ]
+  },
+  "suite/test_tq_absence_selfcompare_r1.test_rust_self_compare#1": {
+   "origin": "tests/test_tq_absence_selfcompare_r1.py:370",
+   "also": [],
+   "source": "#[test]\nfn aliases_and_fields() {\n    let actual = read();\n    let expected = actual.clone();\n    let alias = expected;\n    assert_eq!(alias, actual); // flag here\n    assert!(actual.name == actual.name); // flag here\n    assert_ne!(actual.name, actual.label);\n}\n\n#[test]\nfn changes() {\n    let mut actual = read();\n    let expected = actual.clone();\n    actual.name = \"other\";\n    assert_ne!(actual, expected);\n    let mut names = load();\n    let previous = names.clone();\n    names.push(\"more\");\n    assert_ne!(previous, names);\n    let mut frames = load();\n    let snapshot = frames.clone();\n    frames[0] = 10;\n    assert_ne!(snapshot, frames);\n}\n\n#[test]\nfn stable_output() {\n    assert_eq!(render(), render());\n}\n\n#[test]\nfn companion() {\n    assert_eq!(render(\"a\").name, render(\"a\").name);\n    assert_ne!(render(\"b\").name, render(\"a\").name);\n    assert_eq!(decode(), decode());\n    assert_eq!(decode(), [\"x\", \"y\"]);\n    assert_eq!(parse(\"a\"), parse(\"a\")); // flag here\n    assert_ne!(parse(\"b\"), parse(\"c\"));\n}\n\n#[test]\nfn comment() {\n    assert_eq!(render(), render()); // Reproducible output.\n    assert_eq!(value, value); // Identical value, flag here\n}\n",
+   "rows": [
+    [
+     "self-compare",
+     6
+    ],
+    [
+     "self-compare",
+     7
+    ],
+    [
+     "self-compare",
+     38
+    ],
+    [
+     "self-compare",
+     45
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_rust_operand_reparse_and_template_locations#1": {
+   "origin": "tests/test_tq_ast_grep.py:18",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    use proptest::prelude::*;\n    proptest! {\n        #[test]\n        fn two_strategies(a in 0..4, b in 1..5) {\n            let _emoji = \"\ud83e\uddea\";\n            prop_assert_eq!(project::<A, B>(a, |x, y| x + y), project::<A, B>(a, |x, y| x + y));\n            prop_assert_eq!(project::<A, B>(a, |x, y| x + y), project::<A, B>(b, |x, y| x + y));\n        }\n    }\n}\n",
+   "rows": [
+    [
+     "self-compare",
+     8
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_common_rules_and_suppression#1": {
+   "origin": "tests/test_tq_ast_grep.py:70",
+   "also": [],
+   "source": "#[rstest]\n#[case(1)]\nfn no_assertion(#[case] seed: i32) {\n    consume(seed);\n}\n\n#[test]\nfn may_skip() {\n    for x in fetch() {\n        assert!(valid(x));\n    }\n}\n\n#[test]\nfn known_nonempty() {\n    for x in [1, 2].into_iter().map(transform) {\n        assert!(valid(x));\n    }\n}\n\n#[test]\nfn constant() {\n    assert!(ready() || true);\n    assert!(ready() || true); // tq: allow const-truth tests the exception parser\n}\n",
+   "rows": [
+    [
+     "const-truth",
+     23
+    ],
+    [
+     "const-truth",
+     24
+    ],
+    [
+     "guarded-assert",
+     8
+    ],
+    [
+     "no-assert",
+     3
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_inherited_checks_and_loop_exits#1": {
+   "origin": "tests/test_tq_ast_grep.py:116",
+   "also": [],
+   "source": "#[test]\nfn skip_after_break() {\n    for item in [1] {\n        if skip(item) { break; }\n        assert!(valid(item));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_ast_grep.test_fixture_loading_is_not_an_outcome_check#1": {
+   "origin": "tests/test_tq_ast_grep.py:131",
+   "also": [],
+   "source": "fn fixture() -> String {\n    std::fs::read_to_string(\"input\").unwrap_or_else(|_| panic!(\"missing input\"))\n}\n\n#[test]\nfn output_is_only_printed() {\n    println!(\"{}\", layout_of(fixture()));\n}\n\n#[test]\nfn all_reported_rows_are_valid() {\n    for row in parse(fixture()) {\n        assert!(valid(row));\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     11
+    ],
+    [
+     "no-assert",
+     6
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_since_inventories_the_deletion_side#1": {
+   "origin": "tests/test_tq_ast_grep.py:155",
+   "also": [],
+   "source": "mod scoped {\n    #[test]\n    fn former_check() {\n        let state = prepare();\n        assert!(state.is_valid());\n    }\n    #[test]\n    fn other() { prepare(); }\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     8
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_since_inventories_the_deletion_side#2": {
+   "origin": "tests/test_tq_ast_grep.py:167",
+   "also": [],
+   "source": "mod scoped {\n    #[test]\n    fn former_check() {\n        let state = prepare();\n    }\n    #[test]\n    fn other() { prepare(); }\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     3
+    ],
+    [
+     "no-assert",
+     7
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_rust_fixture_cardinality#1": {
+   "origin": "tests/test_tq_ast_grep.py:216",
+   "also": [],
+   "source": "use fixture::tables::{Menu, samples};\n#[test]\nfn layout() {\n    for cursor in 0..Menu::ITEMS.len() {\n        for (name, ranks) in samples() {\n            for rank in ranks {\n                assert_eq!(read(name, rank), cursor);\n            }\n        }\n    }\n}\n\n#[test]\nfn no_pair() {\n    let values = vec![9];\n    for i in 0..values.len() {\n        for j in i + 1..values.len() { assert_ne!(values[i], values[j]); }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     3
+    ],
+    [
+     "guarded-assert",
+     14
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_projected_proptest_fixture#1": {
+   "origin": "tests/test_tq_ast_grep.py:242",
+   "also": [],
+   "source": "proptest! {\n    #[test]\n    fn positive(files in prop::collection::vec(parse_strategy(), 1..5)) {\n        let ir: Vec<_> = files.iter().map(IrFile::from).collect();\n        for file in &ir { prop_assert!(graph.has(file)); }\n    }\n\n    #[test]\n    fn maybe_empty(files in prop::collection::vec(parse_strategy(), 0..5)) {\n        let ir: Vec<_> = files.iter().map(IrFile::from).collect();\n        for file in &ir { prop_assert!(graph.has(file)); }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     9
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_artifact_absence_and_filtered_inventory#1": {
+   "origin": "tests/test_tq_ast_grep.py:271",
+   "also": [],
+   "source": "#[test]\nfn artifact() {\n    assert!(build().is_err());\n    let remaining: Vec<_> = std::fs::read_dir(out()).unwrap().collect();\n    assert!(remaining.is_empty());\n}\n\n#[test]\nfn sweep() {\n    let errors: Vec<_> = std::fs::read_dir(out()).unwrap().filter_map(bad).collect();\n    assert!(errors.is_empty());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     11
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_checked_projection_and_detector_identity#1": {
+   "origin": "tests/test_tq_ast_grep.py:291",
+   "also": [],
+   "source": "fn sessions(input: Input) -> Vec<Session> { find(input) }\nfn unrelated(input: Input) -> Vec<Session> { find(input) }\n#[test]\nfn sessions_with_rows() {\n    let cases = fixtures();\n    let names: Vec<_> = cases.iter().map(|case| case.name).collect();\n    for required in [\"first\", \"second\"] { assert!(names.contains(&required)); }\n    let mut failures = Vec::new();\n    for case in cases {\n        if actual(case) != expected(case) { failures.push(case); }\n    }\n    assert!(failures.is_empty());\n    let rows = sessions(populated());\n    let names: Vec<_> = rows.iter().map(|row| row.name).collect();\n    assert_eq!(names, [\"claude\"]);\n    assert!(sessions(bare()).is_empty());\n    assert!(unrelated(bare()).is_empty());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     16
+    ],
+    [
+     "absence-no-control",
+     17
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_inline_mutations_preserve_snapshots#1": {
+   "origin": "tests/test_tq_ast_grep.py:316",
+   "also": [],
+   "source": "#[test]\nfn compare_after_action() {\n    let mut cursor = Choice::Next;\n    let before = cursor;\n    assert_eq!(update(&mut cursor), None);\n    assert_eq!(cursor, before);\n}\n\n#[test]\nfn compare_alias() {\n    let cursor = read();\n    let before = cursor;\n    assert_eq!(cursor, before);\n}\n",
+   "rows": [
+    [
+     "self-compare",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_fixed_range_reaches_checked_branches#1": {
+   "origin": "tests/test_tq_ast_grep.py:337",
+   "also": [],
+   "source": "#[test]\nfn boundary() {\n    for tick in 1..=81 {\n        match tick {\n            80 => assert_eq!(clock(tick), 11),\n            81 => assert_eq!(clock(tick), 12),\n            _ => {},\n        }\n    }\n}\n\n#[test]\nfn unreachable_boundary() {\n    for tick in 1..81 {\n        if tick >= 81 { assert_eq!(clock(tick), 12); }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_retry_loop_and_opt_in_exit#1": {
+   "origin": "tests/test_tq_ast_grep.py:361",
+   "also": [],
+   "source": "#[test]\nfn retry() {\n    for _ in 0..100 {\n        if clock_changed() { continue; }\n        assert_eq!(state(), 7);\n        return;\n    }\n    panic!(\"the boundary never ran\");\n}\n\n#[test]\nfn opt_in() {\n    if std::env::var(\"RUN_LIVE\").is_err() {\n        eprintln!(\"skipping live test\");\n        return;\n    }\n    assert_eq!(connect(), 7);\n}\n\n#[test]\nfn guard_in_production_result() {\n    if state() == 0 { return; }\n    assert_eq!(state(), 7);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_ast_grep.test_join_set_drains_spawned_work#1": {
+   "origin": "tests/test_tq_ast_grep.py:392",
+   "also": [],
+   "source": "#[tokio::test]\nasync fn join_work() {\n    let mut set = tokio::task::JoinSet::new();\n    for _ in 0..10 { set.spawn(async { answer().await }); }\n    while let Some(result) = set.join_next().await {\n        assert_eq!(result.unwrap(), 42);\n    }\n}\n\n#[tokio::test]\nasync fn empty_after_shutdown() {\n    let mut set = tokio::task::JoinSet::new();\n    for _ in 0..10 { set.spawn(async { answer().await }); }\n    set.shutdown().await;\n    while let Some(result) = set.join_next().await {\n        assert_eq!(result.unwrap(), 42);\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     11
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_detector_controls_in_helpers_and_literal_vectors#1": {
+   "origin": "tests/test_tq_ast_grep.py:447",
+   "also": [],
+   "source": "fn underlines(sim: &Sim) -> Vec<Line> { collect(sim) }\nfn waiters(lock: &Lock) -> Vec<Pid> { inspect(lock) }\nfn assert_focus(sim: &Sim) {\n    let lines = underlines(sim);\n    assert_eq!(lines.len(), 1);\n}\n\n#[test]\nfn layouts() {\n    assert_focus(&menu());\n    assert!(underlines(&dialog()).is_empty());\n}\n\n#[test]\nfn waiting() {\n    assert!(waiters(&idle()).is_empty());\n    assert_eq!(waiters(&busy()), vec![process::id()]);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_ast_grep.test_closure_rows_are_read_by_serialization#1": {
+   "origin": "tests/test_tq_ast_grep.py:472",
+   "also": [],
+   "source": "#[test]\n#[ignore = \"writes diagnostic display lists\"]\nfn diagnostic() {\n    let mut rows = Vec::new();\n    let mut save = |frame| { rows.push(render(frame)); };\n    save(42);\n    write(serde_json::to_vec(&serde_json::json!({\"rows\":rows})).unwrap());\n}\n\n#[test]\nfn never_read() {\n    let mut rows = Vec::new();\n    let mut save = |frame| { rows.push(render(frame)); };\n    save(42);\n    assert!(ready());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_rust_sliced_and_concatenated_fixture_rows#1": {
+   "origin": "tests/test_tq_ast_grep.py:513",
+   "also": [],
+   "source": "fn palette(face: Color) -> [Color; 1] { [face] }\nfn unknown(entries: Vec<Color>) -> Vec<Color> { entries }\n#[test]\nfn faces() {\n    let panels = [palette(read_panel()), palette(read_plate())].concat();\n    let cases = [(1, &panels[..]), (2, &[Color::Light][..])];\n    for (role, faces) in cases {\n        for face in faces { assert!(readable(role, face)); }\n    }\n}\n\n#[test]\nfn unknown_faces() {\n    for face in unknown(read_faces()) { assert!(readable(1, face)); }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_rust_command_probe_and_diagnostic#1": {
+   "origin": "tests/test_tq_ast_grep.py:535",
+   "also": [],
+   "source": "#[test]\nfn needs_tool() {\n    if Command::new(\"helper\").arg(\"--version\").output().is_err() {\n        return;\n    }\n    assert!(observable());\n}\n\n#[test]\n#[ignore = \"research diagnostic\"]\nfn diagnostic() {\n    match std::env::var(\"LEVEL\").as_deref() {\n        Ok(\"high\") => render_high(),\n        Ok(\"low\") => render_low(),\n        _ => panic!(\"Choose a level\"),\n    }\n}\n\n#[test]\nfn production_probe() {\n    if Command::new(\"helper\").arg(\"--process\").output().is_err() {\n        return;\n    }\n    assert!(observable());\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     11
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep.test_same_test_pins_the_derived_expected_projection#1": {
+   "origin": "tests/test_tq_ast_grep.py:567",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn empty_inputs() {\n        let ep = detect_entrypoints(&[]);\n        let ei = detect_entrypoints_ir(&[]);\n        assert_eq!(ep.len(), ei.len());\n        assert!(ep.is_empty());\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_identity_pairs#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:47",
+   "also": [
+    "tests/test_tq_ndl_round1.py:27"
+   ],
+   "source": "#[test]\nfn test_inputs() {\n    assert_eq!(SecondBoss::new(0, 0), origin);\n    assert_eq!(meta(0, 0, 2, 1), rectangle);\n    assert_eq!(floating(0.0, -0.0), origin);\n    assert_eq!(text(\"\", \"\"), empty);\n    assert_eq!(octets(b\"\", b\"\"), empty);\n    assert_eq!(tuples((), ()), empty);\n    assert_eq!(arrays([], []), empty);\n}\n\n#[test]\nfn test_retained_pairs() {\n    assert_eq!(meta(0, 0, 2, 2), square);\n    assert_eq!(art_period(&image(), 6, 2, 2), period);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     14
+    ],
+    [
+     "nondistinguishing-literal",
+     15
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_symmetry_distinguished_in_same_test#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:82",
+   "also": [
+    "tests/test_tq_ndl_round2.py:202"
+   ],
+   "source": "#[test]\nfn test_inputs() {\n    assert_eq!(difference(6, 6), 0);\n    difference(6, 2);\n    assert_eq!(other.difference(6, 6), 0);\n    assert_eq!(other.difference(6, unknown), 0);\n    assert_eq!(mix(3, 3, 7, 7), first);\n    assert_eq!(mix(1, 2, 7, 7), second);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     5
+    ],
+    [
+     "nondistinguishing-literal",
+     7
+    ],
+    [
+     "nondistinguishing-literal",
+     8
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_unvaried_checked_arguments#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:116",
+   "also": [
+    "tests/test_tq_ndl_round1.py:67"
+   ],
+   "source": "#[test]\nfn test_instants() {\n    StreamInstant::new(9, 0);\n    let first = StreamInstant::new(2, 0);\n    let min = StreamInstant::new(i64::MIN, 0);\n    assert_eq!(first.sub(duration), Some(StreamInstant::new(-2, 0)));\n    assert_ne!(min.sub(duration), Some(StreamInstant::new(-1, 0)));\n    prop_assert!(StreamInstant::new(3, 0).valid());\n    assert!(OtherInstant::new(7, 5).valid());\n}\n\n#[test]\nfn test_bound_results() {\n    let first = Clock::new(3, 0);\n    assert!(first.ready());\n    assert!(Clock::new(5, 0).ready());\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     14
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_fixed_values_and_text_arguments#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:160",
+   "also": [],
+   "source": "#[test]\nfn test_inputs() {\n    assert_eq!(origin(3, 0), first);\n    assert_eq!(origin(5, 0), second);\n    assert_eq!(scale(3, 1.0f32), first);\n    assert_eq!(scale(5, 1.0f32), second);\n    assert_eq!(index(3, -1), first);\n    assert_eq!(index(5, -1), second);\n    assert_eq!(clip(3, [2, 2, 10, 10]), first);\n    assert_eq!(clip(5, [2, 2, 10, 10]), second);\n    assert_eq!(plain(3, 0.9), first);\n    assert_eq!(plain(5, 0.9), second);\n    assert_eq!(heterogeneous(3, (2u32, 2i32)), first);\n    assert_eq!(heterogeneous(5, (2u32, 2i32)), second);\n    assert_eq!(homogeneous(3, (2u32, 2u32)), first);\n    assert_eq!(homogeneous(5, (2u32, 2u32)), second);\n    assert_eq!(route(\"up\", 0), first);\n    assert_eq!(route(\"down\", 0), second);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     5
+    ],
+    [
+     "nondistinguishing-literal",
+     7
+    ],
+    [
+     "nondistinguishing-literal",
+     9
+    ],
+    [
+     "nondistinguishing-literal",
+     15
+    ],
+    [
+     "nondistinguishing-literal",
+     17
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_unused_parameters_and_expected_constructors#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:208",
+   "also": [],
+   "source": "mod fixtures {\n    pub fn build(size: i32, _padding: i32) -> i32 { size }\n}\n\nfn build(size: i32, padding: i32) -> i32 { size + padding }\n\n#[test]\nfn test_inputs() {\n    assert_eq!(fixtures::build(3, 0), first);\n    assert_eq!(fixtures::build(5, 0), second);\n    assert_eq!(build(3, 0), first);\n    assert_eq!(build(5, 0), second);\n    assert_eq!(first, Some(Expected::new(3, 0)));\n    assert!(second == Some(Expected::new(5, 0)));\n    assert_eq!(Point::new(3, 0), Point::new(30, 9));\n    assert!(Point::new(5, 0) == Point::new(50, 9));\n    assert_eq!(first, calculate(3, 0));\n    assert!(second == calculate(5, 0));\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     11
+    ],
+    [
+     "nondistinguishing-literal",
+     15
+    ],
+    [
+     "nondistinguishing-literal",
+     17
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_checked_symmetry_witness#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:245",
+   "also": [
+    "tests/test_tq_ndl_round3.py:22"
+   ],
+   "source": "#[test]\nfn test_period() {\n    assert_eq!(period(&image(textured), 6, 2, 2), Some(4));\n    assert_eq!(period(&image(flat), 6, 2, 1), None);\n    period(&image(textured), 6, 3, 4);\n    assert_eq!(difference(6, 6), 0);\n    assert_eq!(difference(6, 2), 4);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_named_coverage_and_negative_case_names#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:285",
+   "also": [],
+   "source": "#[test]\nfn every_argument_changes_the_key() {\n    let base = spec(100, 50);\n    let first = key(base, false);\n    assert_ne!(first, key(spec(101, 50), false));\n}\n\n#[test]\nfn all_inputs_vary() {\n    assert_ne!(digest(3, false), digest(5, true));\n}\n\n#[test]\nfn no_chronology() {\n    assert_eq!(no_chronology(5), \"no timestamps\");\n}\n\nfn message(command: &str, body: &str) -> String { todo!() }\n#[test]\nfn supports_commandless_and_empty_bodies() {\n    assert_eq!(message(\"/compact\", \"notes\"), \"/compact notes\");\n    assert_eq!(message(\"/compact\", \"\"), \"/compact\");\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     4
+    ],
+    [
+     "nondistinguishing-literal",
+     21
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_boundary_and_checked_value#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:337",
+   "also": [
+    "tests/test_tq_ndl_round3.py:93"
+   ],
+   "source": "#[test]\nfn test_inputs() {\n    let unused = disk(\"unused\", \"0\", \"0\");\n    assert_eq!(read(meta(0, 0, 1, 1)), expected);\n    assert_eq!(charge(shade(7, 0)), low);\n    assert_eq!(charge(shade(8, 0)), high);\n    assert_eq!(offset(7, 0), low);\n    assert_eq!(offset(8, 0), high);\n}\n\n#[test]\nfn clips_lines() {\n    assert_eq!(hidden_share(item(0.0, 100.0, 150.0, 150.0), LOOK, VIEW), 1.0);\n    assert_eq!(hidden_share(item(-100.0, 100.0, 50.0, 50.0), LOOK, VIEW), 0.0);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     7
+    ],
+    [
+     "nondistinguishing-literal",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_loose_bound_and_bound_sources#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:384",
+   "also": [],
+   "source": "fn confidence(name: &str) -> f64 {\n    if name.starts_with(\"db\") { return 0.90_f64; }\n    0.70\n}\nfn score(size: f64) -> f64 {\n    fn calibration() -> f64 { return 0.80; }\n    let factor = calibration() + 0.1;\n    factor * size\n}\n#[test]\nfn test_scores() {\n    let value = compute(5000, 6000, 10000);\n    prop_assert!(value >= 0.9);\n    let exact = area(1000, 2000);\n    assert!(exact < 0.9);\n    assert_eq!(exact, 0.5);\n    assert!(dynamic(user_input) > 0.9);\n}\n#[test]\nfn test_bounds() {\n    let tier = confidence(\"generic\");\n    assert!(tier >= 0.5 && tier < 0.90);\n    assert!(score(10.0) > 0.80);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     12
+    ],
+    [
+     "nondistinguishing-literal",
+     23
+    ]
+   ]
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_fixed_output#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:447",
+   "also": [
+    "tests/test_tq_ndl_round4.py:177"
+   ],
+   "source": "#[test]\nfn test_guru_estimates_in_rows() {\n    let out = crate::table::table(rows);\n    assert!(out.contains(\"+guru\") || out.contains(\"GURU\"));\n}\n#[test]\nfn test_guru_row() {\n    let out = crate::table::table(rows);\n    assert!(out.contains(\"+guru\") || out.contains(\"+GURU\"));\n}\n#[test]\nfn test_guru_header() {\n    assert!(crate::table::table(rows).contains(\"GURU\"));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_ast_grep_literals.test_rust_order_without_cardinality#1": {
+   "origin": "tests/test_tq_ast_grep_literals.py:501",
+   "also": [
+    "tests/test_tq_ndl_round4.py:230"
+   ],
+   "source": "#[test]\nfn output_is_ordered() {\n    let rows = rank(dataset);\n    let ordered = rows.windows(2).all(|w| w[0] <= w[1]);\n    assert!(ordered);\n}\n#[test]\nfn output_has_the_expected_rows() {\n    let rows = rank(dataset);\n    assert!(rows.windows(2).all(|w| w[0] <= w[1]));\n    assert_eq!(rows.len(), 3);\n}\n#[test]\nfn output_orders_report_languages() {\n    let report = make_report(dataset);\n    let langs = &report.languages;\n    let mut sorted = langs.clone();\n    sorted.sort();\n    assert_eq!(*langs, sorted); // empty languages would pass\n}\n#[test]\nfn output_len_agrees_with_set_len() {\n    let rows = rank(dataset);\n    assert!(rows.windows(2).all(|w| w[0] <= w[1])); // empty rows would pass\n    let unique: HashSet<_> = rows.iter().collect();\n    assert_eq!(unique.len(), rows.len());\n}\n#[test]\nfn output_has_the_expected_rows_after_projection() {\n    let rows = rank(dataset);\n    let ids: Vec<_> = rows.iter().map(|r| r.id).collect();\n    assert!(ids.windows(2).all(|w| w[0] <= w[1]));\n    assert_eq!(rows.len(), 3);\n}\n#[test]\nfn test_spacing_over_fixed_fixture() {\n    let rows: Vec<_> = (0..3).map(position).collect();\n    assert!(rows.windows(2).all(|w| w[1] - w[0] == 16));\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     5
+    ],
+    [
+     "nondistinguishing-literal",
+     19
+    ],
+    [
+     "nondistinguishing-literal",
+     24
+    ]
+   ]
+  },
+  "suite/test_tq_final_rounds.test_rust_fixed_input_effect#1": {
+   "origin": "tests/test_tq_final_rounds.py:44",
+   "also": [],
+   "source": "use crate::geometry::{offset, record};\n\nstruct Instant { seconds: i64, subunits: u32 }\nimpl Instant {\n    fn new(seconds: i64, subunits: u32) -> Self { Self { seconds, subunits } }\n    fn ticks(&self) -> i64 { self.seconds * 100 + self.subunits as i64 }\n}\nfn fixture_prefix(prefix: [u8; 4], tag: u8) -> [u8; 5] {\n    [prefix[0], prefix[1], prefix[2], prefix[3], tag]\n}\n\n#[test]\nfn fixed() {\n    let label = fixture_prefix([77, 77, 77, 77], 3);\n    assert_eq!(label.len(), 5);\n    assert_eq!(record(3, 0).0, 3);\n    assert_eq!(record(5, 0).0, 5);\n    assert_eq!(offset(3, 1), 3);\n    assert_eq!(offset(5, 1), 5);\n    assert_eq!(Instant::new(3, 0).ticks(), 300);\n    assert_eq!(Instant::new(5, 0).ticks(), 500);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     16
+    ],
+    [
+     "nondistinguishing-literal",
+     18
+    ],
+    [
+     "nondistinguishing-literal",
+     20
+    ]
+   ]
+  },
+  "suite/test_tq_final_rounds.test_rust_ordering#1": {
+   "origin": "tests/test_tq_final_rounds.py:95",
+   "also": [],
+   "source": "fn names() -> Vec<&'static str> {\n    let unique = HashSet::from([\"z\", \"a\"]);\n    let mut names: Vec<_> = unique.into_iter().collect();\n    names.sort_unstable();\n    names\n}\n#[test]\nfn order_by_copy() {\n    let rows = names();\n    let mut ordered = rows.clone();\n    ordered.sort_unstable();\n    assert_eq!(rows, ordered); // missing rows pass\n}\n#[test]\nfn order_by_iterator() {\n    let rows = names();\n    assert!(rows.iter().is_sorted()); // iterator order only\n    assert_eq!(rows.len(), 2);\n}\n#[test]\nfn order_by_windows() {\n    let rows = names();\n    for pair in rows.windows(2) {\n        assert!(pair[0] <= pair[1]); // windows order only\n    }\n}\n#[test]\nfn order_and_items() {\n    let rows = names();\n    for pair in rows.windows(2) {\n        assert!(pair[0] <= pair[1]);\n    }\n    assert_eq!(rows, vec![\"a\", \"z\"]);\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     21
+    ],
+    [
+     "nondistinguishing-literal",
+     12
+    ],
+    [
+     "nondistinguishing-literal",
+     17
+    ],
+    [
+     "nondistinguishing-literal",
+     24
+    ]
+   ]
+  },
+  "suite/test_tq_final_rounds.test_self_compare#1": {
+   "origin": "tests/test_tq_final_rounds.py:149",
+   "also": [],
+   "source": "#[test]\nfn test_two_inputs_agree() {\n    assert_eq!(parse(\"a\"), parse(\"a\")); // distinct inputs\n}\n#[test]\nfn test_length() {\n    let rows = load();\n    assert_eq!(rows.as_slice().len(), rows.as_slice().len());\n}\n#[test]\nfn repeatable() {\n    assert_eq!(parse(\"a\"), parse(\"a\"));\n}\n",
+   "rows": [
+    [
+     "self-compare",
+     3
+    ],
+    [
+     "self-compare",
+     8
+    ]
+   ]
+  },
+  "suite/test_tq_fix1.test_literal_suffix_and_unparsable_files_do_not_stop_the_run#1": {
+   "origin": "tests/test_tq_fix1.py:12",
+   "also": [],
+   "source": "#[test]\nfn suffixes() {\n    assert_eq!(1_u8, 1_u8);\n    assert_eq!(0xFF_u8, 255);\n}\n",
+   "rows": [
+    [
+     "const-truth",
+     3
+    ],
+    [
+     "const-truth",
+     4
+    ],
+    [
+     "self-compare",
+     3
+    ]
+   ]
+  },
+  "suite/test_tq_fix1.test_literal_suffix_and_unparsable_files_do_not_stop_the_run#2": {
+   "origin": "tests/test_tq_fix1.py:20",
+   "also": [],
+   "source": "#[test]\nfn broken() {\n    assert!(x);\n",
+   "rows": [
+    [
+     "parse-error",
+     1
+    ]
+   ]
+  },
+  "suite/test_tq_fix1.test_attribute_paths_ending_in_test_are_tests#1": {
+   "origin": "tests/test_tq_fix1.py:48",
+   "also": [],
+   "source": "#[tokio::test(flavor = \"multi_thread\")]\nasync fn tokio_args() { let x = 1; }\n#[async_std::test]\nasync fn async_std_path() { let x = 1; }\n#[rstest]\nfn fixture_case() { let x = 1; }\n#[test_case(1, 2)]\nfn table_case() { let x = 1; }\n",
+   "rows": [
+    [
+     "no-assert",
+     2
+    ],
+    [
+     "no-assert",
+     4
+    ],
+    [
+     "no-assert",
+     6
+    ],
+    [
+     "no-assert",
+     8
+    ]
+   ]
+  },
+  "suite/test_tq_fix1.test_lookalike_attributes_are_not_tests#1": {
+   "origin": "tests/test_tq_fix1.py:68",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[testing_helper]\n    fn helper() { let x = 1; }\n    #[cfg(test)]\n    fn gated() { let x = 1; }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_fix1.test_local_checking_helpers_count_but_empty_ones_do_not#1": {
+   "origin": "tests/test_tq_fix1.py:81",
+   "also": [],
+   "source": "fn round_trip<T: Copy>(value: T) { assert_eq!(decode(encode(value)), 7); }\nfn outer(value: u8) { round_trip(value); }\nfn lazy(value: u8) { let _ = value; }\nmod inner {\n    fn nested_check(value: u8) { assert!(value > 2); }\n    #[test]\n    fn uses_nested() { nested_check(3); }\n}\n#[test]\nfn direct() { round_trip(3); }\n#[test]\nfn chained() { outer(3); }\n#[test]\nfn delegates_to_nothing() { lazy(3); }\n",
+   "rows": [
+    [
+     "no-assert",
+     14
+    ]
+   ]
+  },
+  "suite/test_tq_fix1.test_production_functions_outside_the_test_module_do_not_count#1": {
+   "origin": "tests/test_tq_fix1.py:103",
+   "also": [],
+   "source": "pub fn open() { Some(9).expect(\"fixture\"); }\npub fn decode(value: u8) { assert!(value < 10); }\n\nmod tests {\n    struct Connection;\n    impl Connection {\n        fn close(value: u8) { assert!(value > 1); }\n    }\n\n    #[test]\n    fn opens() { super::open(); }\n    #[test]\n    fn decodes() { super::decode(3); }\n    #[test]\n    fn closes() { Connection::close(3); }\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     11
+    ],
+    [
+     "no-assert",
+     13
+    ],
+    [
+     "no-assert",
+     15
+    ]
+   ]
+  },
+  "suite/test_tq_fix1.test_setup_guards_do_not_make_a_checking_helper#1": {
+   "origin": "tests/test_tq_fix1.py:130",
+   "also": [],
+   "source": "fn open() { Some(9).expect(\"fixture\"); }\nfn read() { Err::<(), _>(3).expect_err(\"fixture\"); }\nfn prepare(value: u8) { debug_assert!(value > 1); }\nfn reject(value: u8) { if value > 9 { panic!(\"fixture\"); } }\nfn select(value: u8) { if value > 9 { unreachable!(); } }\nfn reserve(value: u8) { if value > 9 { todo!(); } }\n\n#[test]\nfn opens() { open(); }\n#[test]\nfn reads() { read(); }\n#[test]\nfn prepares() { prepare(3); }\n#[test]\nfn rejects() { reject(3); }\n#[test]\nfn selects() { select(3); }\n#[test]\nfn reserves() { reserve(3); }\n#[test]\nfn checks_directly() { debug_assert_eq!(open_value(), 9); }\n",
+   "rows": [
+    [
+     "no-assert",
+     9
+    ],
+    [
+     "no-assert",
+     11
+    ],
+    [
+     "no-assert",
+     13
+    ],
+    [
+     "no-assert",
+     15
+    ],
+    [
+     "no-assert",
+     17
+    ],
+    [
+     "no-assert",
+     19
+    ]
+   ]
+  },
+  "suite/test_tq_fix1.test_check_named_macro_counts_inside_a_helper#1": {
+   "origin": "tests/test_tq_fix1.py:165",
+   "also": [],
+   "source": "fn round_trip(value: u8) { demo::check_eq!(\"round trip\", decode(encode(value)), value); }\nfn encode_only(value: u8) { encode(value); }\n\n#[test]\nfn observes_round_trip() { round_trip(7); }\n#[test]\nfn only_encodes() { encode_only(7); }\n",
+   "rows": [
+    [
+     "no-assert",
+     7
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r2.test_rust_only_setup_and_status_are_checked#1": {
+   "origin": "tests/test_tq_gating_r2.py:46",
+   "also": [],
+   "source": "#[test]\nfn setup_only() {\n    let input = fixture();\n    assert!(!input.is_empty());\n    convert(input);\n}\n\n#[test]\nfn discard() {\n    let input = fixture();\n    assert!(!input.is_empty());\n    let _ = convert(input);\n}\n\n#[test]\nfn print_only() {\n    let input = fixture();\n    assert!(!input.is_empty());\n    eprintln!(\"{:?}\", convert(input));\n}\n\n#[test]\nfn missing_returns_none() { assert!(fetch(\"missing\").is_ok()); }\n\n#[test]\nfn truncates_before_writing() {\n    let result = write_text(large_text());\n    assert!(result.is_ok(), \"writing failed: {:?}\", result.err());\n}\n\n#[test]\nfn outcome_logged_after_check() {\n    let actual = convert(fixture());\n    assert_eq!(actual, \"converted\");\n    eprintln!(\"{:?}\", actual);\n}\n\n#[test]\nfn missing_returns_none_checked() { assert!(fetch(\"missing\").unwrap().is_none()); }\n\n#[test]\nfn convert_and_observe() {\n    let mut input = fixture();\n    convert(&mut input);\n    assert_eq!(input, \"converted\");\n}\n\n#[test]\nfn check_then_clean_up() {\n    assert_eq!(convert(fixture()), \"converted\");\n    cleanup();\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     2
+    ],
+    [
+     "no-assert",
+     9
+    ],
+    [
+     "no-assert",
+     16
+    ],
+    [
+     "no-assert",
+     23
+    ],
+    [
+     "no-assert",
+     26
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r2.test_rust_method_and_macro_evidence#1": {
+   "origin": "tests/test_tq_gating_r2.py:105",
+   "also": [],
+   "source": "struct Harness;\nstruct Recorder;\nimpl Harness {\n    fn until(&self, poll: impl Fn() -> bool) {\n        if !poll() { panic!(\"timeout\"); }\n    }\n    fn finishes(&self, poll: impl Fn() -> bool) { self.until(poll); }\n    fn waits(&self) { channel().recv_timeout(delay()).expect(\"timed out\"); }\n}\nimpl Recorder {\n    fn until(&self, poll: impl Fn() -> bool) { println!(\"poll\"); }\n    fn waits(&self) { self.channel.recv_timeout(delay()).ok(); }\n}\n\n#[test]\nfn clap_schema() { external::schema().debug_assert(); }\n\n#[test]\nfn method_check() { let h = Harness::new(); h.finishes(poll); }\n\n#[test]\nfn timeout_check() { let h: Harness = fixture(); h.waits(); }\n\n#[test]\nfn method_report() { let r = Recorder::new(); r.until(poll); }\n\n#[test]\nfn timeout_ignored() { let r: Recorder = fixture(); r.waits(); }\n\nmacro_rules! adapter {\n    () => {\n        #[test]\n        fn export_hook() { export_if_requested(); }\n    };\n}\n\n#[test]\nfn ordinary_test() { export_if_requested(); }\n",
+   "rows": [
+    [
+     "no-assert",
+     25
+    ],
+    [
+     "no-assert",
+     28
+    ],
+    [
+     "no-assert",
+     38
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r2.test_rust_imported_waiter#1": {
+   "origin": "tests/test_tq_gating_r2.py:150",
+   "also": [],
+   "source": "pub struct Harness;\nimpl Harness {\n    fn check_condition(&self, ready: bool) { assert!(ready); }\n    pub fn wait_for(&self, ready: bool) { self.check_condition(ready); }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_gating_r2.test_rust_imported_waiter#2": {
+   "origin": "tests/test_tq_gating_r2.py:157",
+   "also": [],
+   "source": "use crate::support::Harness;\n\n#[test]\nfn polls_until_ready() {\n    let h: Harness = fixture();\n    h.wait_for(ready());\n}\n\n#[test]\nfn same_method_on_another_type() {\n    let r = Recorder::new();\n    r.wait_for(ready());\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     4
+    ],
+    [
+     "no-assert",
+     10
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r2.test_rust_absence_controls#1": {
+   "origin": "tests/test_tq_gating_r2.py:208",
+   "also": [],
+   "source": "fn scan(path: &str) -> Vec<Warning> { process(path) }\nfn report(path: &str) -> Vec<Warning> { process(path) }\n\n#[test]\nfn no_scan_entries() { assert!(scan(\"missing\").is_empty()); } // flag direct\n\n#[test]\nfn no_reports() { assert!(report(\"missing\").is_empty()); }\n\n#[test]\nfn report_finds_one() { assert_eq!(report(\"known\").len(), 1); }\n\nfn index(path: &str) -> Vec<Warning> { process(path) }\n\n#[test]\nfn index_may_be_empty() { assert!(index(\"missing\").is_empty()); }\n\n#[test]\nfn projected_index_contains_a_warning() {\n    let names: Vec<_> = index(\"known\").iter().map(|warning| warning.name).collect();\n    assert!(names.contains(&\"warning\"));\n}\n\nfn warning_names(rows: &[Warning]) -> Vec<&str> {\n    rows.iter().map(|warning| warning.name).collect()\n}\n\n#[test]\nfn empty_warning_names() {\n    assert!(warning_names(&index(\"missing\")).is_empty());\n}\n\nfn assert_warning_names() {\n    assert_eq!(warning_names(&index(\"known\")), [\"warning\"]);\n}\n\n#[test]\nfn known_warning_names() { assert_warning_names(); }\n\n#[test]\nfn no_collected_warnings() {\n    let mut failures = Vec::new();\n    for warning in scan(\"missing\") { failures.push(warning); }\n    assert!(failures.is_empty()); // flag collector\n}\n\n#[test]\nfn counts_reports() {\n    let called = Cell::new(0);\n    accept(|| called.set(called.get() + 1));\n    assert_eq!(called.get(), 1);\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ],
+    [
+     "absence-no-control",
+     44
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r2.test_rust_same_operands#1": {
+   "origin": "tests/test_tq_gating_r2.py:291",
+   "also": [],
+   "source": "#[test]\nfn clone_eq() {\n    let actual = read();\n    let copy = actual.clone();\n    assert_eq!(&actual, &copy); // flag clone\n    assert_eq!(&actual, &actual.clone()); // flag inline\n    let alias = &actual;\n    assert_eq!(alias.name, actual.name); // flag field\n}\n\n#[test]\nfn changed_clone() {\n    let actual = read();\n    let mut copy = actual.clone();\n    copy.name = \"different\";\n    assert_ne!(&actual, &copy);\n}\n\n#[test]\nfn same_key() {\n    // Both inputs map to the same key.\n    assert_eq!(key(\"left\"), key(\"left\")); // flag call\n    assert_eq!(key(\"left\"), \"known-key\");\n}\n\n#[test]\nfn repeatable() {\n    assert_eq!(key(\"left\"), key(\"left\"));\n}\n",
+   "rows": [
+    [
+     "self-compare",
+     5
+    ],
+    [
+     "self-compare",
+     6
+    ],
+    [
+     "self-compare",
+     8
+    ],
+    [
+     "self-compare",
+     22
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r3.test_rust_twin_requires_same_body_and_crate#1": {
+   "origin": "tests/test_tq_gating_r3.py:16",
+   "also": [],
+   "source": "fn scan(dir: &Path) -> Vec<PathBuf> { collect(dir, \".tmp\") }\n#[test]\nfn finds_one() { assert_eq!(scan(known()).len(), 1); }\n",
+   "rows": []
+  },
+  "suite/test_tq_gating_r3.test_rust_twin_requires_same_body_and_crate#2": {
+   "origin": "tests/test_tq_gating_r3.py:21",
+   "also": [
+    "tests/test_tq_gating_r3.py:31"
+   ],
+   "source": "fn scan(dir: &Path) -> Vec<PathBuf> { collect(dir, \".tmp\") }\n#[test]\nfn finds_none() { assert!(scan(clean()).is_empty()); }\n",
+   "rows": [
+    [
+     "absence-no-control",
+     3
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r3.test_rust_twin_requires_same_body_and_crate#3": {
+   "origin": "tests/test_tq_gating_r3.py:26",
+   "also": [],
+   "source": "fn scan(dir: &Path) -> Vec<PathBuf> { collect(dir, \".bak\") }\n#[test]\nfn finds_none() { assert!(scan(clean()).is_empty()); }\n",
+   "rows": [
+    [
+     "absence-no-control",
+     3
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r3.test_rust_sibling_recorder_uses_the_same_producer_and_slot#1": {
+   "origin": "tests/test_tq_gating_r3.py:67",
+   "also": [],
+   "source": "fn scan(input: Input, details: &mut Vec<Row>, report: &mut Vec<Row>) {\n    if input.invalid { report.push(input.row); }\n}\nfn validate(input: Input, details: &mut Vec<Row>, report: &mut Vec<Row>) {}\n\n#[test]\nfn reports_fault() {\n    let mut details = Vec::new();\n    let mut report = Vec::new();\n    scan(faulty(), &mut details, &mut report);\n    assert_eq!(report.len(), 1);\n}\n\n#[test]\nfn no_report_for_valid_input() {\n    let mut details = Vec::new();\n    let mut report = Vec::new();\n    scan(valid(), &mut details, &mut report);\n    assert!(report.is_empty());\n    assert!(details.is_empty()); // different argument\n}\n\n#[test]\nfn no_validation_report() {\n    let mut details = Vec::new();\n    let mut report = Vec::new();\n    validate(valid(), &mut details, &mut report);\n    assert!(report.is_empty()); // different producer\n}\nstruct Scanner;\nimpl Scanner {\n    fn new() -> Self { Self }\n    fn collect(&self, input: Input, report: &mut Vec<Row>) {\n        if input.invalid { report.push(input.row); }\n    }\n}\n\nmod positive {\n    use super::*;\n    #[test]\n    fn scanner_reports_fault() {\n        let scanner = Scanner::new();\n        let mut report = Vec::new();\n        scanner.collect(faulty(), &mut report);\n        assert_eq!(report.len(), 1);\n    }\n}\n\nmod negative {\n    use super::*;\n    #[test]\n    fn scanner_ignores_valid_input() {\n        let scanner = Scanner::new();\n        let mut report = Vec::new();\n        scanner.collect(valid(), &mut report);\n        assert!(report.is_empty());\n    }\n}\n\nmod shadowed {\n    use super::*;\n    struct Scanner;\n    impl Scanner {\n        fn new() -> Self { Self }\n        fn collect(&self, _: Input, _: &mut Vec<Row>) {}\n    }\n\n    #[test]\n    fn shadowed_scanner_has_no_control() {\n        let scanner = Scanner::new();\n        let mut report = Vec::new();\n        scanner.collect(valid(), &mut report);\n        assert!(report.is_empty()); // different receiver type\n    }\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     20
+    ],
+    [
+     "absence-no-control",
+     28
+    ],
+    [
+     "absence-no-control",
+     73
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r3.test_rust_runtime_sweep_requires_a_nonempty_input#1": {
+   "origin": "tests/test_tq_gating_r3.py:149",
+   "also": [],
+   "source": "#[test]\nfn files_have_no_errors() {\n    let entries: Vec<_> = std::fs::read_dir(\"fixtures\").unwrap().flatten().collect();\n    let errors = entries.iter().filter(|entry| invalid(entry)).collect::<Vec<_>>();\n    assert!(errors.is_empty()); // unchecked inventory\n}\n\n#[test]\nfn three_files_have_no_errors() {\n    let entries: Vec<_> = std::fs::read_dir(\"fixtures\").unwrap().flatten().collect();\n    assert_eq!(entries.len(), 3);\n    let errors: Vec<_> = entries.iter().filter(|entry| invalid(entry)).collect();\n    assert!(errors.is_empty());\n}\n\n#[test]\nfn literal_fixture_has_no_errors() {\n    let entries = [\"a\", \"b\"];\n    let errors: Vec<_> = entries.iter().filter(|entry| invalid(entry)).collect();\n    assert!(errors.is_empty());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ]
+   ]
+  },
+  "suite/test_tq_gating_r3.test_rust_status_checks_do_not_verify_effects#1": {
+   "origin": "tests/test_tq_gating_r3.py:199",
+   "also": [],
+   "source": "#[test]\nfn writes_manifest() {\n    assert!(generate().is_ok());\n}\n\n#[test]\nfn emits_warning() {\n    let output = command().output().unwrap();\n    assert!(output.status.success());\n}\n\n#[test]\nfn deletes_cache() {\n    assert_eq!(command().status().unwrap().code(), Some(0));\n}\n\n#[test]\nfn writes_checked_manifest() {\n    let output = command().output().unwrap();\n    assert!(output.status.success());\n    assert!(manifest_path().is_file());\n}\n\n#[test]\nfn command_runs_successfully() {\n    assert!(command().status().unwrap().success());\n}\n\n#[test]\nfn rejects_invalid_manifest() {\n    assert!(generate_invalid().is_err());\n}\n\nfn init() { assert!(command().status().unwrap().success()); }\n\n#[test]\nfn init_is_idempotent() {\n    init();\n    init();\n}\n\nfn assert_manifest() { assert!(manifest_path().is_file()); }\n\n#[test]\nfn writes_with_helper_check() {\n    assert!(generate().is_ok());\n    assert_manifest();\n}\n\n#[test]\nfn validates_after_direct_manifest_writes_without_using_a_cli() {\n    assert!(validate_manifest().is_ok());\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     2
+    ],
+    [
+     "no-assert",
+     7
+    ],
+    [
+     "no-assert",
+     13
+    ],
+    [
+     "no-assert",
+     37
+    ]
+   ]
+  },
+  "suite/test_tq_holdout_removed_absence_ast_grep_02.test_raw_byte_string_ending_in_backslash_does_not_hide_the_test_module#1": {
+   "origin": "tests/test_tq_holdout_removed_absence_ast_grep_02.py:13",
+   "also": [],
+   "source": "pub const SLASH: &[u8] = br\"\\\";\n\npub fn render() -> &'static str { \"active-banner\" }\npub fn footer() -> &'static str { \"new-footer\" }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn banner_is_gone() {\n        assert!(!render().contains(\"retired-banner\"));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_holdout_rust_parity_03.test_closure_counter_nobody_reads_is_an_absence#1": {
+   "origin": "tests/test_tq_holdout_rust_parity_03.py:23",
+   "also": [],
+   "source": "use std::cell::RefCell;\nuse std::rc::Rc;\n\n#[test]\nfn read_shared_log() {\n    let log = Rc::new(RefCell::new(Vec::new()));\n    let sink = log.clone();\n    accept(move |item| sink.borrow_mut().push(item));\n    assert_eq!(log.borrow().len(), 1);\n}\n\n#[test]\nfn unread_counter_in_closure() {\n    let mut seen = 0usize;\n    let ok = reject(|_| { seen += 2; });\n    assert!(ok);\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     15
+    ]
+   ]
+  },
+  "suite/test_tq_holdout_rust_parity_03.test_setup_helper_is_not_a_check_but_a_checking_helper_is#1": {
+   "origin": "tests/test_tq_holdout_rust_parity_03.py:46",
+   "also": [],
+   "source": "fn prepare_fixture() -> Vec<u8> {\n    vec![1, 2, 3]\n}\n\nfn check_total(values: &[u8]) {\n    assert_eq!(values.iter().sum::<u8>(), 6);\n}\n\n#[test]\nfn only_prepares() {\n    let values = prepare_fixture();\n    let _ = values.len();\n}\n\n#[test]\nfn checks_through_helper() {\n    let values = prepare_fixture();\n    check_total(&values);\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     10
+    ]
+   ]
+  },
+  "suite/test_tq_holdout_rust_parity_03.test_nested_identity_without_edge_whitespace_is_self_derived#1": {
+   "origin": "tests/test_tq_holdout_rust_parity_03.py:71",
+   "also": [],
+   "source": "fn squash(value: &str) -> &str { value.trim_end() }\n\n#[test]\nfn squashed() {\n    assert_eq!(squash(\"done\"), squash(squash(\"done\")));\n    assert_eq!(squash(\"done  \"), squash(squash(\"done  \")));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_holdout_source_reading_ast_grep_01.test_escaped_quotes_in_an_ordinary_string_are_not_a_read#1": {
+   "origin": "tests/test_tq_holdout_source_reading_ast_grep_01.py:12",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn formats_escaped() {\n        let snippet = \"assert!(include_str!(\\\"render.rs\\\").contains(\\\"x\\\"));\";\n        assert_eq!(super::format(snippet), \"ok\");\n    }\n\n    #[test]\n    fn reads_renderer() {\n        assert!(include_str!(\"render.rs\").contains(\"x\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     10
+    ]
+   ]
+  },
+  "suite/test_tq_holdout_source_reading_ast_grep_01.test_joined_path_split_over_lines_is_a_read#1": {
+   "origin": "tests/test_tq_holdout_source_reading_ast_grep_01.py:32",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    use std::path::Path;\n\n    #[test]\n    fn reads_joined() {\n        let text = std::fs::read_to_string(\n            Path::new(\"src\")\n                .join(\"render.rs\"),\n        )\n        .unwrap();\n        assert!(text.contains(\"fn render\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     6
+    ]
+   ]
+  },
+  "suite/test_tq_holdout_source_reading_ast_grep_01.test_byte_quote_and_hashed_raw_string_before_tests_do_not_hide_reads#1": {
+   "origin": "tests/test_tq_holdout_source_reading_ast_grep_01.py:53",
+   "also": [],
+   "source": "pub const QUOTE: u8 = b'\"';\npub const SAMPLE: &str = r##\"say \"#hi\"# and include_str!(\"render.rs\")\"##;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn reads_source() {\n        assert!(include_str!(\"render.rs\").contains(\"QUOTE\"));\n    }\n\n    #[test]\n    fn quote_is_ascii() {\n        assert_eq!(super::QUOTE, 34);\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     7
+    ]
+   ]
+  },
+  "suite/test_tq_holdout_source_reading_ast_grep_01.test_binding_inside_nested_block_comment_does_not_taint#1": {
+   "origin": "tests/test_tq_holdout_source_reading_ast_grep_01.py:75",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn formats() {\n        let text = super::format(\"a\"); /* was /* old */ let text = include_str!(\"render.rs\"); */\n        assert!(text.contains(\"x\"));\n    }\n\n    #[test]\n    fn reads_renderer() {\n        let text = include_str!(\"render.rs\");\n        assert!(text.contains(\"x\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     4
+    ],
+    [
+     "source-reading",
+     10
+    ]
+   ]
+  },
+  "suite/test_tq_install_review.test_deep_sources_are_advisory_and_scan_continues#1": {
+   "origin": "tests/test_tq_install_review.py:14",
+   "also": [],
+   "source": "#[test]\nfn deep() { assert!(",
+   "rows": [
+    [
+     "parse-error",
+     1
+    ]
+   ]
+  },
+  "suite/test_tq_install_review.test_deep_rust_import_adds_no_diagnostic#1": {
+   "origin": "tests/test_tq_install_review.py:76",
+   "also": [],
+   "source": "use crate::values::CASES;\n#[test]\nfn test_cases() { for value in CASES { assert!(valid(value)); } }\n",
+   "rows": [
+    [
+     "guarded-assert",
+     3
+    ]
+   ]
+  },
+  "suite/test_tq_install_review.test_rust_loops_over_nonempty_bytes_and_positive_steps#1": {
+   "origin": "tests/test_tq_install_review.py:202",
+   "also": [],
+   "source": "#[test]\nfn bytes() { for value in b\"abc\" { assert!(valid(value)); } }\n\n#[test]\nfn raw_bytes() { for value in br#\"abc\"# { assert!(valid(value)); } }\n\n#[test]\nfn escaped_bytes() { for value in b\"\\x00\" { assert!(valid(value)); } }\n\n#[test]\nfn steps() { for value in (0..10).step_by(2) { assert!(valid(value)); } }\n\n#[test]\nfn empty_bytes() { for value in b\"\" { assert!(valid(value)); } }\n\n#[test]\nfn empty_raw_bytes() { for value in br#\"\"# { assert!(valid(value)); } }\n\n#[test]\nfn continued_empty_bytes() {\n    for value in b\"\\\n        \" { assert!(valid(value)); }\n}\n\n#[test]\nfn zero_step() { for value in (0..10).step_by(0) { assert!(valid(value)); } }\n\n#[test]\nfn empty_range() { for value in (0..0).step_by(2) { assert!(valid(value)); } }\n",
+   "rows": [
+    [
+     "guarded-assert",
+     14
+    ],
+    [
+     "guarded-assert",
+     17
+    ],
+    [
+     "guarded-assert",
+     20
+    ],
+    [
+     "guarded-assert",
+     26
+    ],
+    [
+     "guarded-assert",
+     29
+    ]
+   ]
+  },
+  "suite/test_tq_install_review.test_rust_guard_refinement_tolerates_non_string_cargo_names#1": {
+   "origin": "tests/test_tq_install_review.py:276",
+   "also": [],
+   "source": "#[test]\nfn cases() { for value in get_cases() { assert!(valid(value)); } }\n",
+   "rows": [
+    [
+     "guarded-assert",
+     2
+    ]
+   ]
+  },
+  "suite/test_tq_jetbrains_b.test_rust_recorder_reborrow#1": {
+   "origin": "tests/test_tq_jetbrains_b.py:166",
+   "also": [],
+   "source": "#[test]\nfn controlled() {\n    let mut calls = Vec::new();\n    let other = Vec::new();\n    let recorder = &mut calls;\n    recorder.push(42);\n    assert_eq!(recorder.len(), 1);\n    calls.clear();\n    assert!(calls.is_empty());\n    assert!(other.is_empty());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     9
+    ],
+    [
+     "absence-no-control",
+     10
+    ]
+   ]
+  },
+  "suite/test_tq_ledger.test_record_attributes_same_line_rust_change_to_one_test#1": {
+   "origin": "tests/test_tq_ledger.py:435",
+   "also": [],
+   "source": "#[test] fn first() { assert!(foo()); } #[test] fn second() { assert!(bar()); }",
+   "rows": []
+  },
+  "suite/test_tq_ledger.test_record_attributes_same_line_rust_change_to_one_test#2": {
+   "origin": "tests/test_tq_ledger.py:437",
+   "also": [],
+   "source": "#[test] fn first() { assert!(foo2()); } #[test] fn second() { assert!(bar()); }",
+   "rows": []
+  },
+  "suite/test_tq_loop_guards.test_rust_loops_that_can_be_empty#1": {
+   "origin": "tests/test_tq_loop_guards.py:152",
+   "also": [],
+   "source": "#[test]\nfn test_for() {\n    for row in rows() { assert!(row.valid()); }\n}\n\n#[test]\nfn test_while() {\n    while ready() { assert_eq!(read(), 3); }\n}\n\n#[test]\nfn test_while_let() {\n    while let Some(row) = next_row() { assert!(row.valid()); }\n}\n\n#[test]\nfn test_empty_array() {\n    for value in [] { assert!(valid_i32(value)); }\n    for value in [0i32; 0] { assert!(valid(value)); }\n}\n\n#[test]\nfn test_empty_vec() {\n    for value in vec![] { assert!(valid_i32(value)); }\n}\n\n#[test]\nfn test_repeat_zero() {\n    for value in vec![0; 0] { assert!(valid(value)); }\n}\n\n#[test]\nfn test_empty_range() {\n    for value in 3..3 { assert!(valid(value)); }\n}\n\n#[test]\nfn test_descending_range() {\n    for value in 3..=1 { assert!(valid(value)); }\n}\n\n#[test]\nfn test_braced_macro() {\n    for value in rows!{} { assert!(valid(value)); }\n}\n\n#[test]\nfn test_match_iterable() {\n    for row in match mode() { Mode::On => rows(), Mode::Off => vec![] } {\n        assert!(row.valid());\n    }\n}\n\n#[test]\nfn test_if_iterable() {\n    for row in if enabled() { rows() } else if fallback() { defaults() } else { vec![] } {\n        assert!(row.valid());\n    }\n}\n\n#[test]\nfn test_nested() {\n    for row in rows() {\n        loop { assert!(row.valid()); break; }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     2
+    ],
+    [
+     "guarded-assert",
+     7
+    ],
+    [
+     "guarded-assert",
+     12
+    ],
+    [
+     "guarded-assert",
+     17
+    ],
+    [
+     "guarded-assert",
+     23
+    ],
+    [
+     "guarded-assert",
+     28
+    ],
+    [
+     "guarded-assert",
+     33
+    ],
+    [
+     "guarded-assert",
+     38
+    ],
+    [
+     "guarded-assert",
+     43
+    ],
+    [
+     "guarded-assert",
+     48
+    ],
+    [
+     "guarded-assert",
+     55
+    ],
+    [
+     "guarded-assert",
+     62
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards.test_rust_guaranteed_iteration_or_outside_check#1": {
+   "origin": "tests/test_tq_loop_guards.py:228",
+   "also": [],
+   "source": "#[test]\nfn test_array() {\n    for value in &[read(), 3] { assert!(valid(*value)); }\n}\n\n#[test]\nfn test_vec() {\n    for value in vec![3] { assert!(valid(value)); }\n}\n\n#[test]\nfn test_repeat() {\n    for value in [0; 1] { assert!(valid(value)); }\n}\n\n#[test]\nfn test_braced_vec() {\n    for value in vec!{3; 1} { assert!(valid(value)); }\n}\n\n#[test]\nfn test_range() {\n    for value in 0..3 { assert!(valid(value)); }\n}\n\n#[test]\nfn test_inclusive_range() {\n    for value in (-3..=-3) { assert!(valid(value)); }\n}\n\n#[test]\nfn test_loop() {\n    loop { assert_eq!(read(), 3); break; }\n}\n\n#[test]\nfn test_before() {\n    let rows = read_rows();\n    assert!(!rows.is_empty());\n    for row in rows { assert!(row.valid()); }\n}\n\n#[test]\nfn test_after() {\n    let rows = read_rows();\n    for row in &rows { assert!(row.valid()); }\n    assert_eq!(rows.len(), 3);\n}\n\n#[test]\nfn test_other_assertion() {\n    for row in rows() { assert!(row.valid()); }\n    assert!(finished());\n}\n\n#[test]\nfn test_loop_without_outside_check() {\n    for row in rows() { assert!(row.valid()); }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     57
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r2.test_rust_bindings_and_adapters#1": {
+   "origin": "tests/test_tq_loop_guards_r2.py:147",
+   "also": [],
+   "source": "#[test]\nfn test_bound() {\n    let pairs: &[(i32, i32)] = &[(1, 2)];\n    for (i, pair) in pairs.iter().enumerate() { assert!(valid(i, pair)); }\n}\n\n#[test]\nfn test_wrapped() {\n    for value in [0; 2].into_iter() { assert!(valid(value)); }\n}\n\n#[test]\nfn test_empty() {\n    let cases = vec![0; 0];\n    for case in cases.into_iter() { assert!(valid(case)); }\n}\n\n#[test]\nfn test_reassigned() {\n    let mut cases = vec![1];\n    cases = load_rows();\n    for case in cases { assert!(valid(case)); }\n}\n\n#[test]\nfn test_cleared() {\n    let mut cases = vec![1];\n    cases.clear();\n    for case in cases { assert!(valid(case)); }\n}\n\n#[test]\nfn test_shadowed() {\n    let cases = vec![1];\n    let cases = load_rows();\n    for case in cases { assert!(valid(case)); }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     13
+    ],
+    [
+     "guarded-assert",
+     19
+    ],
+    [
+     "guarded-assert",
+     26
+    ],
+    [
+     "guarded-assert",
+     33
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r2.test_rust_constants_and_helpers#1": {
+   "origin": "tests/test_tq_loop_guards_r2.py:191",
+   "also": [],
+   "source": "const COUNT: usize = 1;\nstatic TABLE: [i32; COUNT] = [1; COUNT];\nstruct On;\nstruct Off;\nimpl On { const ALL: &'static [i32] = &[2]; }\nimpl Off { const ALL: [i32; 0] = []; }\nfn fixed_rows() -> Vec<i32> { return vec![1]; }\nfn conditional_rows() -> Vec<i32> {\n    if enabled() { return vec![]; }\n    vec![1]\n}\n\nmod tests {\n    use super::{TABLE, On, Off, fixed_rows, conditional_rows};\n\n    #[test]\n    fn test_tables() {\n        for first in TABLE.iter() {\n            for second in On::ALL { assert!(valid(first, second)); }\n        }\n    }\n\n    #[test]\n    fn test_helper() {\n        for row in fixed_rows() { assert!(valid(row)); }\n    }\n\n    #[test]\n    fn test_empty() {\n        for row in Off::ALL { assert!(valid(row)); }\n    }\n\n    #[test]\n    fn test_conditional_helper() {\n        for row in conditional_rows() { assert!(valid(row)); }\n    }\n\n    #[test]\n    fn test_fixture() {\n        for entry in std::fs::read_dir(\"fixtures\").unwrap() { assert!(valid(entry)); }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     29
+    ],
+    [
+     "guarded-assert",
+     34
+    ],
+    [
+     "guarded-assert",
+     39
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r2.test_rust_nested_loops_and_size_checks#1": {
+   "origin": "tests/test_tq_loop_guards_r2.py:240",
+   "also": [],
+   "source": "#[test]\nfn test_count_before() {\n    let tables = [load_rows()];\n    for rows in tables {\n        assert!(!rows.is_empty());\n        for row in rows { assert!(valid(row)); }\n    }\n}\n\n#[test]\nfn test_count_after() {\n    let tables = [load_rows()];\n    for rows in tables {\n        for row in &rows { assert!(valid(row)); }\n        assert_eq!(rows.len(), 2);\n    }\n}\n\n#[test]\nfn test_inner_output() {\n    for case in [1] {\n        for row in load_rows(case) { assert!(valid(row)); }\n    }\n}\n\n#[test]\nfn test_count_inside_output() {\n    for rows in load_tables() {\n        assert_eq!(rows.len(), 2);\n        for row in rows { assert!(valid(row)); }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     20
+    ],
+    [
+     "guarded-assert",
+     27
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r3.test_rust_imports#1": {
+   "origin": "tests/test_tq_loop_guards_r3.py:93",
+   "also": [],
+   "source": "use crate::tables::ROWS as TABLE;\nuse super::{On, Off};\n\n#[test]\nfn imported() { for row in TABLE { assert!(valid(row)); } }\n\n#[test]\nfn associated() { for row in On::ALL { assert!(valid(row)); } }\n\n#[test]\nfn empty() { for row in Off::ALL { assert!(valid(row)); } }\n\n#[test]\nfn dynamic() { for row in load_rows() { assert!(valid(row)); } }\n",
+   "rows": [
+    [
+     "guarded-assert",
+     5
+    ],
+    [
+     "guarded-assert",
+     8
+    ],
+    [
+     "guarded-assert",
+     11
+    ],
+    [
+     "guarded-assert",
+     14
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r3.test_rust_literal_ranges_and_helpers#1": {
+   "origin": "tests/test_tq_loop_guards_r3.py:118",
+   "also": [],
+   "source": "fn fixed() -> Vec<i32> { let row = load_row(); vec![row] }\nfn variable() -> Vec<i32> { if skip() { return vec![]; } vec![1] }\n\n#[test]\nfn mapped() {\n    let rows: Vec<_> = (0..(6 / 2)).map(load_row).collect();\n    for row in rows { assert!(valid(row)); }\n}\n#[test]\nfn helper() { for row in fixed() { assert!(valid(row)); } }\n\n#[test]\nfn empty_span() { for row in 2..(6 / 3) { assert!(valid(row)); } }\n\n#[test]\nfn empty_helper() { for row in variable() { assert!(valid(row)); } }\n\n#[test]\nfn filtered() {\n    let rows: Vec<_> = (0..4).filter_map(load_row).collect();\n    for row in rows { assert!(valid(row)); }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     13
+    ],
+    [
+     "guarded-assert",
+     16
+    ],
+    [
+     "guarded-assert",
+     19
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r3.test_rust_counter_guards#1": {
+   "origin": "tests/test_tq_loop_guards_r3.py:146",
+   "also": [],
+   "source": "#[test]\nfn reached_if() {\n    for i in 1..=3 { if i >= 3 { assert!(valid(i)); } }\n}\n#[test]\nfn reached_match() {\n    for i in 1..4 { match i { 3 => assert!(valid(i)), _ => (), } }\n}\n\n#[test]\nfn missed_if() {\n    for i in 1..3 { if i >= 3 { assert!(valid(i)); } }\n}\n\n#[test]\nfn missed_match() {\n    for i in 1..3 { match i { 3 => assert!(valid(i)), _ => (), } }\n}\n\n#[test]\nfn unknown_branch() {\n    for i in 1..=3 { if i >= 3 { if may_skip() { assert!(valid(i)); } } }\n}\n\n#[test]\nfn break_before_witness() {\n    for i in 1..=3 { if stop() { break; } if i >= 3 { assert!(valid(i)); } }\n}\n\n#[test]\nfn nested_incompatible() {\n    for i in 1..=3 { if i >= 3 { if i < 3 { assert!(valid(i)); } } }\n}\n\n#[test]\nfn may_skip_outer() {\n    for _ in load_rows() {\n        for i in 1..=3 { if i >= 3 { assert!(valid(i)); } }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     11
+    ],
+    [
+     "guarded-assert",
+     16
+    ],
+    [
+     "guarded-assert",
+     21
+    ],
+    [
+     "guarded-assert",
+     26
+    ],
+    [
+     "guarded-assert",
+     31
+    ],
+    [
+     "guarded-assert",
+     36
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r3.test_rust_related_literal_bounds#1": {
+   "origin": "tests/test_tq_loop_guards_r3.py:194",
+   "also": [],
+   "source": "#[test]\nfn fixed_pair() {\n    let rows: Vec<_> = [10, 20].into_iter().map(load_row).collect();\n    for i in 0..rows.len() {\n        for j in (i + 1)..rows.len() { assert!(different(&rows[i], &rows[j])); }\n    }\n}\n\n#[test]\nfn no_pair() {\n    let rows: Vec<_> = [10].into_iter().map(load_row).collect();\n    for i in 0..rows.len() {\n        for j in (i + 1)..rows.len() { assert!(different(&rows[i], &rows[j])); }\n    }\n}\n\n#[test]\nfn incompatible_indices() {\n    for i in 0..2 {\n        for j in (i + 1)..2 {\n            if i == 1 { assert!(valid(j)); }\n        }\n    }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     10
+    ],
+    [
+     "guarded-assert",
+     18
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r3.test_rust_proptest_bounds_and_ignore#1": {
+   "origin": "tests/test_tq_loop_guards_r3.py:224",
+   "also": [],
+   "source": "proptest! {\n    #[test]\n    fn positive(n in 1..8) {\n        for i in 0..n { prop_assert!(valid(i)); }\n    }\n\n    #[test]\n    fn maybe_empty(n in 0..8) {\n        for i in 0..n { prop_assert!(valid(i)); }\n    }\n\n    #[test]\n    fn shadowed(n in 1..8) {\n        let n = output_count();\n        for i in 0..n { prop_assert!(valid(i)); }\n    }\n}\n\n#[test]\n#[ignore = \"writes snapshots\"]\nfn dump() { for row in load_rows() { write(row).expect(\"write snapshot\"); } }\n\n#[test]\n#[ignore = \"requires extracted fixtures\"]\nfn parity() { for row in load_rows() { assert!(valid(row)); } }\n\n#[test]\nfn normal() { for row in load_rows() { assert!(valid(row)); } }\n",
+   "rows": [
+    [
+     "guarded-assert",
+     8
+    ],
+    [
+     "guarded-assert",
+     13
+    ],
+    [
+     "guarded-assert",
+     25
+    ],
+    [
+     "guarded-assert",
+     28
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r3.test_rust_growth_from_fixed_inputs#1": {
+   "origin": "tests/test_tq_loop_guards_r3.py:258",
+   "also": [],
+   "source": "#[test]\nfn extended() {\n    let mut rows = Vec::new();\n    rows.extend((0..2).map(make_row));\n    for row in rows { assert!(valid(row)); }\n}\n\n#[test]\nfn pushed() {\n    let mut rows = Vec::new();\n    for i in 0..2 { rows.push(make_row(i)); }\n    for row in rows { assert!(valid(row)); }\n}\n\n#[test]\nfn maybe_pushed() {\n    let mut rows = Vec::new();\n    for i in dynamic() { rows.push(make_row(i)); }\n    for row in rows { assert!(valid(row)); }\n}\n\n#[test]\nfn conditionally_pushed() {\n    let mut rows = Vec::new();\n    for i in 0..2 { if condition() { rows.push(make_row(i)); } }\n    for row in rows { assert!(valid(row)); }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     16
+    ],
+    [
+     "guarded-assert",
+     23
+    ]
+   ]
+  },
+  "suite/test_tq_loop_guards_r3.test_tokio_join_set_population#1": {
+   "origin": "tests/test_tq_loop_guards_r3.py:291",
+   "also": [],
+   "source": "#[tokio::test]\nasync fn joins() {\n    let mut tasks = tokio::task::JoinSet::new();\n    for i in 0..2 { tasks.spawn(work(i)); }\n    while let Some(result) = tasks.join_next().await { assert!(result.is_ok()); }\n}\n\n#[tokio::test]\nasync fn may_never_join() {\n    let mut tasks = tokio::task::JoinSet::new();\n    for i in jobs() { tasks.spawn(work(i)); }\n    while let Some(result) = tasks.join_next().await { assert!(result.is_ok()); }\n}\n\n#[tokio::test]\nasync fn drained() {\n    let mut tasks = tokio::task::JoinSet::new();\n    for i in 0..2 { tasks.spawn(work(i)); }\n    tasks.join_all().await;\n    while let Some(result) = tasks.join_next().await { assert!(result.is_ok()); }\n}\n",
+   "rows": [
+    [
+     "guarded-assert",
+     9
+    ],
+    [
+     "guarded-assert",
+     16
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round1.test_rust_unchecked_or_unvaried_calls#1": {
+   "origin": "tests/test_tq_ndl_round1.py:109",
+   "also": [],
+   "source": "#[test]\nfn test_inputs() {\n    assert_eq!(exact(3, 0), point);\n    assert_eq!(exact(3, 0), point);\n    assert_eq!(sampled(3, 0), short);\n    let unused = sampled(8, 0);\n    assert!(independent(unrelated));\n    assert_eq!(covered(3, 0), short);\n    assert_eq!(covered(8, 0), long);\n    covered(9, 2);\n    assert_eq!(flagged(3, false, None), short);\n    assert_eq!(flagged(8, false, None), long);\n    assert_eq!(left.make(3, 0), short);\n    assert_eq!(right.make(8, 0), long);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_ndl_round2.test_rust_fixed_values#1": {
+   "origin": "tests/test_tq_ndl_round2.py:37",
+   "also": [],
+   "source": "#[test]\nfn test_inputs() {\n    assert_eq!(origin(3, 0), first);\n    assert_eq!(origin(5, 0), second);\n    assert_eq!(scale(3, 1.0f32), first);\n    assert_eq!(scale(5, 1.0f32), second);\n    assert_eq!(index(3, -1), first);\n    assert_eq!(index(5, -1), second);\n    assert_eq!(collect(3, []), first);\n    assert_eq!(collect(5, []), second);\n    assert_eq!(clip(3, [2, 2, 10, 10]), first);\n    assert_eq!(clip(5, [2, 2, 10, 10]), second);\n    assert_eq!(offset(3, (2, 10), (2, 12)), first);\n    assert_eq!(offset(5, (2, 10), (2, 12)), second);\n    assert_eq!(plain(3, 0.9), first);\n    assert_eq!(plain(5, 0.9), second);\n    assert_eq!(mixed(3, (2, 2.0)), first);\n    assert_eq!(mixed(5, (2, 2.0)), second);\n    assert_eq!(heterogeneous(3, (2u32, 2i32)), first);\n    assert_eq!(heterogeneous(5, (2u32, 2i32)), second);\n    assert_eq!(homogeneous(3, (2u32, 2u32)), first);\n    assert_eq!(homogeneous(5, (2u32, 2u32)), second);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     5
+    ],
+    [
+     "nondistinguishing-literal",
+     7
+    ],
+    [
+     "nondistinguishing-literal",
+     9
+    ],
+    [
+     "nondistinguishing-literal",
+     11
+    ],
+    [
+     "nondistinguishing-literal",
+     13
+    ],
+    [
+     "nondistinguishing-literal",
+     21
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round2.test_rust_text_arguments#1": {
+   "origin": "tests/test_tq_ndl_round2.py:81",
+   "also": [],
+   "source": "#[test]\nfn test_inputs() {\n    assert_eq!(render(3, \"\", b\"\"), first);\n    assert_eq!(render(5, \"\", b\"\"), second);\n    assert_eq!(pick(3, (\"same\", \"same\")), first);\n    assert_eq!(pick(5, (\"same\", \"same\")), second);\n    assert_eq!(route(\"up\", 0), first);\n    assert_eq!(route(\"down\", 0), second);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     7
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round2.test_rust_unused_parameters#1": {
+   "origin": "tests/test_tq_ndl_round2.py:125",
+   "also": [],
+   "source": "mod fixtures {\n    pub fn build(size: i32, _padding: i32) -> i32 { size }\n}\n\nfn build(size: i32, padding: i32) -> i32 { size + padding }\n\nimpl Shape {\n    fn new(size: i32, _padding: i32) -> Self { Self(size) }\n}\n\n#[test]\nfn test_inputs() {\n    fn render(size: i32, input: Result<i32, i32>, _padding: i32) -> i32 {\n        size + input.unwrap()\n    }\n    assert_eq!(fixtures::build(3, 0), first);\n    assert_eq!(fixtures::build(5, 0), second);\n    assert_eq!(Shape::new(3, 0), first);\n    assert_eq!(Shape::new(5, 0), second);\n    assert_eq!(render(3, input, 0), first);\n    assert_eq!(render(5, input, 0), second);\n    assert_eq!(build(3, 0), first);\n    assert_eq!(build(5, 0), second);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     22
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round2.test_rust_expected_constructors#1": {
+   "origin": "tests/test_tq_ndl_round2.py:168",
+   "also": [],
+   "source": "#[test]\nfn test_inputs() {\n    assert_eq!(first, Some(Expected::new(3, 0)));\n    assert!(second == Some(Expected::new(5, 0)));\n    assert_eq!(first, [existing, Other::new(3, 0)]);\n    assert!(second == [existing, Other::new(5, 0)]);\n    assert_eq!(first_tuple, Pair(3, 0));\n    assert!(second_tuple == Pair(5, 0));\n    assert_eq!(first_record, Position { x: 3, y: 0 });\n    assert!(second_record == Position { x: 5, y: 0 });\n    assert_eq!(Point::new(3, 0), Point::new(30, 9));\n    assert!(Point::new(5, 0) == Point::new(50, 9));\n    assert_eq!(first, calculate(3, 0));\n    assert!(second == calculate(5, 0));\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     11
+    ],
+    [
+     "nondistinguishing-literal",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round3.test_rust_named_coverage#1": {
+   "origin": "tests/test_tq_ndl_round3.py:51",
+   "also": [],
+   "source": "#[test]\nfn every_argument_changes_the_key() {\n    let base = spec(100, 50);\n    let first = key(base, false);\n    assert_ne!(first, key(spec(101, 50), false));\n}\n\n#[test]\nfn all_inputs_vary() {\n    assert_ne!(digest(3, false), digest(5, true));\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ],
+    [
+     "nondistinguishing-literal",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round3.test_rust_loose_bound#1": {
+   "origin": "tests/test_tq_ndl_round3.py:128",
+   "also": [],
+   "source": "#[test]\nfn test_scores() {\n    let score = compute(5000, 6000, 10000);\n    prop_assert!(score >= 0.9);\n    let exact = area(1000, 2000);\n    assert!(exact < 0.9);\n    assert_eq!(exact, 0.5);\n    assert!(dynamic(user_input) > 0.9);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     3
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round4.test_rust_negative_case_names#1": {
+   "origin": "tests/test_tq_ndl_round4.py:41",
+   "also": [],
+   "source": "#[test]\nfn no_note_reaches_the_cache() {\n    assert!(!collect(\"history\").contains(\"note\"));\n}\n#[test]\nfn empty_path_segments() {\n    assert_eq!(normalize(\"src//utils.rs\"), \"src/utils.rs\");\n}\n#[test]\nfn runs_without_data() {\n    config.size = Some(0);\n    assert_eq!(status(\"runs\"), 2);\n}\n#[test]\nfn no_chronology() {\n    assert_eq!(no_chronology(5), \"no timestamps\");\n}\nfn message(command: &str, body: &str) -> String { todo!() }\n#[test]\nfn supports_commandless_and_empty_bodies() {\n    assert_eq!(message(\"/compact\", \"notes\"), \"/compact notes\");\n    assert_eq!(message(\"/compact\", \"\"), \"/compact\");\n}\n#[test]\nfn supports_commandless_requests() {\n    assert_eq!(message(\"\", \"notes\"), \"notes\");\n}\n#[test]\nfn every_input_changes_the_key() {\n    assert_ne!(key(\"short\", false), key(\"long\", false));\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     21
+    ],
+    [
+     "nondistinguishing-literal",
+     30
+    ]
+   ]
+  },
+  "suite/test_tq_ndl_round4.test_rust_bound_sources#1": {
+   "origin": "tests/test_tq_ndl_round4.py:112",
+   "also": [],
+   "source": "fn confidence(name: &str) -> f64 {\n    if name.starts_with(\"db\") { return 0.90_f64; }\n    0.70\n}\nfn score(size: f64) -> f64 {\n    fn calibration() -> f64 { return 0.80; }\n    let factor = calibration() + 0.1;\n    factor * size\n}\n#[test]\nfn test_bounds() {\n    let tier = confidence(\"generic\");\n    assert!(tier >= 0.5 && tier < 0.90);\n    assert!(score(10.0) > 0.80);\n}\n#[test]\nfn test_doc() {\n    let text = std::fs::read_to_string(\"README.md\").unwrap();\n    assert!(text.matches(\"marker\").count() > 3);\n}\n#[test]\nfn test_process_measurement() {\n    let count = |name| std::fs::read_dir(root.join(name)).unwrap().count();\n    let threads = count(\"task\");\n    assert!(threads > 0);\n}\n",
+   "rows": [
+    [
+     "nondistinguishing-literal",
+     14
+    ]
+   ]
+  },
+  "suite/test_tq_no_crash.test_rust_panic_contract#1": {
+   "origin": "tests/test_tq_no_crash.py:39",
+   "also": [],
+   "source": "#[test]\nfn store_readonly_dir_does_not_panic() {\n    store_cached(\"/dev/null/impossible\", \"key\");\n}\n\n#[test]\nfn store_readonly_with_wrapper() {\n    assert_no_panic(|| store_cached(\"/dev/null/impossible\", \"key\"));\n}\n\n#[test]\nfn store_readonly_and_check_status() {\n    assert_no_panic(|| store_cached(\"/dev/null/impossible\", \"key\"));\n    assert!(cache.is_empty());\n}\n\n#[test]\nfn path_normalization_never_panics() {\n    let _ = normalize_path(\".\");\n}\n",
+   "rows": [
+    [
+     "no-crash",
+     2
+    ],
+    [
+     "no-crash",
+     7
+    ],
+    [
+     "no-crash",
+     18
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_ignored_tests#1": {
+   "origin": "tests/test_tq_noassert_round1.py:10",
+   "also": [],
+   "source": "#[test]\n#[ignore = \"timing\"]\nfn report_timing() { println!(\"{}\", time_operation()); }\n\n#[ignore]\n#[test]\nfn dump_table() { write_table(); }\n\n#[test]\nfn print_result() { println!(\"{}\", compute()); }\n",
+   "rows": [
+    [
+     "no-assert",
+     10
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_rstest_templates#1": {
+   "origin": "tests/test_tq_noassert_round1.py:26",
+   "also": [],
+   "source": "#[template]\n#[rstest]\n#[case(6)]\nfn common_cases(#[case] input: u32) {}\n\n#[rstest]\n#[rstest_reuse::template]\n#[case(7)]\nfn other_cases(#[case] input: u32) {}\n\n#[rstest]\n#[case(9)]\nfn reports_case(#[case] input: u32) { compute(input); }\n",
+   "rows": [
+    [
+     "no-assert",
+     13
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_trait_checks_require_call_and_bound#1": {
+   "origin": "tests/test_tq_noassert_round1.py:45",
+   "also": [],
+   "source": "#[test]\nfn error_is_send() {\n    fn assert_send<T: Send + Sync>() {}\n    assert_send::<Box<dyn Worker>>();\n}\n\n#[test]\nfn error_is_sync() {\n    fn check_sync<T>() where T: Sync {}\n    check_sync::<Worker>();\n}\n\n#[test]\nfn unused_bound() {\n    fn assert_send<T: Send>() {}\n    compute();\n}\n\n#[test]\nfn unbounded_generic() {\n    fn check_type<T>() {}\n    check_type::<Worker>();\n}\n#[test]\nfn const_generic() {\n    fn check_index<const N: usize>() {}\n    check_index::<3>();\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     14
+    ],
+    [
+     "no-assert",
+     20
+    ],
+    [
+     "no-assert",
+     25
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_function_pointer_type_checks#1": {
+   "origin": "tests/test_tq_noassert_round1.py:80",
+   "also": [],
+   "source": "#[test]\nfn conversion_signature() {\n    let _: fn(clock::Tick) -> clock::Frame = clock::to_frame;\n}\n\n#[test]\nfn typed_value_discard() {\n    let _: clock::Frame = compute();\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     7
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_macro_expansions#1": {
+   "origin": "tests/test_tq_noassert_round1.py:95",
+   "also": [],
+   "source": "macro_rules! ensure_value { ($x:expr) => { assert_eq!($x, 3) }; }\nmacro_rules! assert_report { ($x:expr) => { println!(\"{}\", $x) }; }\nmacro_rules! takes_assertion { (assert!($x:expr)) => { stringify!($x) }; }\n\n#[test]\nfn macro_verifies() { ensure_value!(compute()); }\n\n#[test]\nfn macro_reports() { assert_report!(compute()); }\n\n#[test]\nfn macro_quotes_assertion() { takes_assertion!(assert!(compute())); }\n",
+   "rows": [
+    [
+     "no-assert",
+     9
+    ],
+    [
+     "no-assert",
+     12
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_macro_calls_checking_helper#1": {
+   "origin": "tests/test_tq_noassert_round1.py:113",
+   "also": [],
+   "source": "mod tests {\n    fn compare_value(value: i32) { assert_eq!(value, 3); }\n    fn check_empty(value: i32) { println!(\"{}\", value); }\n    macro_rules! one_case { ($x:expr) => { compare_value($x) }; }\n    macro_rules! all_cases { () => { one_case!(compute()) }; }\n    macro_rules! report_case { () => { check_empty(compute()) }; }\n\n    #[test]\n    fn cases_verify() { all_cases!(); }\n\n    #[test]\n    fn cases_report() { report_case!(); }\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     12
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_validator_extraction#1": {
+   "origin": "tests/test_tq_noassert_round1.py:132",
+   "also": [],
+   "source": "#[test]\nfn validates_config() { config.validate().unwrap(); }\n\n#[test]\nfn verifies_config() { verify(config).expect(\"valid config\"); }\n\n#[test]\nfn checks_config() { config.check_consistency().unwrap(); }\n\n#[test]\nfn drops_parse_output() { parse(input).unwrap(); }\n\n#[test]\nfn drops_validation_result() { config.validate(); }\n\n#[test]\nfn extracts_unrelated_result() { config.validate(); fixture.unwrap(); }\n",
+   "rows": [
+    [
+     "no-assert",
+     11
+    ],
+    [
+     "no-assert",
+     14
+    ],
+    [
+     "no-assert",
+     17
+    ]
+   ]
+  },
+  "suite/test_tq_noassert_round1.test_rust_same_file_helpers#1": {
+   "origin": "tests/test_tq_noassert_round1.py:239",
+   "also": [],
+   "source": "fn check_report(value: i32) { println!(\"{}\", value); }\nfn relay_report(value: i32) { check_report(value); }\nmod tests {\n    use super::{check_report as external_name, relay_report};\n\n    fn verify_exactly(value: i32) { if value != 3 { panic!(\"bad value\"); } }\n    fn relay_check(value: i32) { verify_exactly(value); }\n\n    #[test]\n    fn name_only() { super::check_report(compute()); }\n\n    #[test]\n    fn alias_only() { external_name(compute()); }\n\n    #[test]\n    fn delegates_without_check() { relay_report(compute()); }\n\n    #[test]\n    fn delegates_to_check() { relay_check(compute()); }\n\n    #[test]\n    fn nested_helper_unused() {\n        fn compare(value: i32) { assert_eq!(value, 3); }\n        compute();\n    }\n\n    #[test]\n    fn nested_helper_used() {\n        fn compare(value: i32) { assert_eq!(value, 3); }\n        compare(compute());\n    }\n\n    #[test]\n    fn external_check() { other_crate::check_result(compute()); }\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     10
+    ],
+    [
+     "no-assert",
+     13
+    ],
+    [
+     "no-assert",
+     16
+    ],
+    [
+     "no-assert",
+     22
+    ]
+   ]
+  },
+  "suite/test_tq_refinements.test_absence_on_values_and_fixture_inputs#1": {
+   "origin": "tests/test_tq_refinements.py:27",
+   "also": [],
+   "source": "#[test]\nfn test_empty() {\n    let parts = split(\"\");\n    assert_eq!(parts.len(), 0);\n    let mut input = Vec::new();\n    input.push(13);\n    assert_eq!(total(&input), 13);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_refinements.test_code_resumes_after_nested_comment#1": {
+   "origin": "tests/test_tq_refinements.py:41",
+   "also": [],
+   "source": "#[test]\nfn nested() {\n    /* outer /* inner */ assert!(true); } */\n    assert!(true); // real check\n}\n",
+   "rows": [
+    [
+     "const-truth",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq_refinements.test_rust_quote_states_keep_following_code_visible#1": {
+   "origin": "tests/test_tq_refinements.py:52",
+   "also": [],
+   "source": "#[test]\nfn literals() {\n    let quote = '\"'; assert!(true); let byte_quote = b'\"';\n    let slashes = \"\\\\\"; assert!(true); let empty = \"\";\n    let raw = r\"\\\"; assert!(true); let decoy = r\"assert!(true)\";\n    let left: &'static str = \"x\"; assert!(true); let right: &'static str = \"y\";\n}\n",
+   "rows": [
+    [
+     "const-truth",
+     3
+    ],
+    [
+     "const-truth",
+     4
+    ],
+    [
+     "const-truth",
+     5
+    ],
+    [
+     "const-truth",
+     6
+    ]
+   ]
+  },
+  "suite/test_tq_refinements.test_literal_size_name_and_type_gates#1": {
+   "origin": "tests/test_tq_refinements.py:72",
+   "also": [],
+   "source": "#[test]\nfn inputs() {\n    assert_eq!(reverse(\"\"), \"\");\n    assert_eq!(encode(b\"x\"), b\"x\");\n    assert_eq!(rotate([3]), [3]);\n    assert_eq!(parse(\"level\"), 1);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_refinements.test_exhaustive_branches_and_expected_failure#1": {
+   "origin": "tests/test_tq_refinements.py:96",
+   "also": [],
+   "source": "#[test]\nfn exhaustive() {\n    match out {\n        Ok(v) => assert_eq!(v, 7),\n        Err(e) => panic!(\"{e}\"),\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_refinements.test_provenance_follows_imports_and_excludes_independent_measures#1": {
+   "origin": "tests/test_tq_refinements.py:154",
+   "also": [],
+   "source": "use crate::codec::{encode as forward, expected_bytes};\n#[test]\nfn coupled() {\n    assert_eq!(forward(data), expected_bytes(data));\n}\n",
+   "rows": [
+    [
+     "self-derived-expected",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq_refinements.test_constant_false_and_partial_truth#1": {
+   "origin": "tests/test_tq_refinements.py:174",
+   "also": [],
+   "source": "#[test]\nfn predicates() {\n    assert!(false);\n    assert_eq!(1, 2);\n    assert!(ready && true);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_refinements.test_only_distinct_scanned_test_is_a_witness#1": {
+   "origin": "tests/test_tq_refinements.py:211",
+   "also": [],
+   "source": "#[test]\nfn property() {\n    // reaches: example\n    if let Some(v) = x { assert_eq!(v, 1); }\n}\n\n#[test]\nfn example() { assert!(x.is_some()); }\n",
+   "rows": [
+    [
+     "guarded-assert",
+     2
+    ]
+   ]
+  },
+  "suite/test_tq_removed_absence_ast_grep.test_raw_byte_string_before_cfg_test_does_not_hide_the_test_module#1": {
+   "origin": "tests/test_tq_removed_absence_ast_grep.py:59",
+   "also": [],
+   "source": "pub const MARKER: &[u8] = br#\"a\"{\"#;\n\npub fn render() -> &'static str { \"active-banner\" }\npub fn footer() -> &'static str { \"new-footer\" }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn banner_is_gone() {\n        assert!(!render().contains(\"retired-banner\"));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_ast_grep.test_cfg_test_inside_a_nested_block_comment_does_not_blank_product_code#1": {
+   "origin": "tests/test_tq_removed_absence_ast_grep.py:83",
+   "also": [],
+   "source": "/* kept for reference /* nested */ #[cfg(test)] */\npub fn legacy() -> &'static str { \"retired-banner\" }\n\npub fn render() -> &'static str { \"active-banner\" }\npub fn footer() -> &'static str { \"new-footer\" }\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_ast_grep.test_cfg_test_inside_a_nested_block_comment_does_not_blank_product_code#2": {
+   "origin": "tests/test_tq_removed_absence_ast_grep.py:90",
+   "also": [],
+   "source": "#[test]\nfn banner_is_gone() {\n    assert!(!render().contains(\"retired-banner\"));\n}\n\n#[test]\nfn footer_is_gone() {\n    assert!(!footer().contains(\"old-footer\"));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_ast_grep.test_assertion_inside_a_nested_block_comment_is_not_a_check#1": {
+   "origin": "tests/test_tq_removed_absence_ast_grep.py:113",
+   "also": [],
+   "source": "#[test]\nfn banner_is_gone() {\n    /* old check /* kept */ assert!(render().contains(\"active-banner\")); */\n    assert!(!render().contains(\"retired-banner\"));\n}\n\n#[test]\nfn banner_renders() {\n    assert!(render().contains(\"active-banner\"));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_ast_grep.test_length_zero_check_split_over_lines_is_an_absence#1": {
+   "origin": "tests/test_tq_removed_absence_ast_grep.py:141",
+   "also": [],
+   "source": "#[test]\nfn banner_panels_are_gone() {\n    assert!(\n        panels(\"retired-banner\")\n            .len()\n            == 0\n    );\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_ast_grep.test_rust_removed_absence_without_ast_grep_fails_loudly#1": {
+   "origin": "tests/test_tq_removed_absence_ast_grep.py:215",
+   "also": [],
+   "source": "#[test]\nfn banner_is_gone() {\n    assert!(!render().contains(\"retired-banner\"));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_exempts_unresolved_and_self_written_reads_in_rust_and_typescript#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:51",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    use std::fs;\n    use std::path::Path;\n\n    #[test]\n    fn reads_tempdir_output() {\n        let dir = tempdir().unwrap();\n        let text = fs::read_to_string(dir.path().join(\"renderer.rs\")).unwrap();\n        assert!(text.contains(\"dashboard\"));\n    }\n\n    #[test]\n    fn reads_fixture_via_join() {\n        let text = fs::read_to_string(Path::new(\"tests/fixtures\").join(\"sample.rs\")).unwrap();\n        assert!(text.contains(\"sample\"));\n    }\n\n    #[test]\n    fn writes_and_reads_own_file() {\n        fs::write(\"generated.rs\", \"pub fn x() {}\").unwrap();\n        assert!(fs::read_to_string(\"generated.rs\").unwrap().contains(\"pub fn x\"));\n    }\n\n    #[test]\n    fn reads_joined_product_path() {\n        let text = fs::read_to_string(Path::new(\"src\").join(\"renderer.rs\")).unwrap();\n        assert!(text.contains(\"dashboard\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     26
+    ]
+   ]
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_since_counts_cargo_integration_test_literals_as_test_code#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:102",
+   "also": [],
+   "source": "#[test]\nfn removes_banner() {\n    assert!(!render().contains(\"retired-banner\"));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_since_blanks_bare_test_functions_beside_product_code#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:117",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"active-banner\" }\n\n#[test]\nfn removes_banner() {\n    assert!(!render().contains(\"retired-banner\"));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_does_not_treat_other_modules_read_as_a_filesystem_read#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:131",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn parses_via_product_read() {\n        assert_eq!(parser::read(\"renderer.rs\"), 42);\n    }\n\n    #[test]\n    fn reads_source_with_fs_read() {\n        assert_eq!(std::fs::read(\"renderer.rs\").unwrap().len(), 42);\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     9
+    ]
+   ]
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_since_ends_rust_test_items_at_the_right_brace_despite_char_literals#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:153",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"active-banner\" }\n#[cfg(test)]\nmod tests {\n    const CLOSE: char = '}';\n    const OPEN: char = '{';\n    const QUOTE: char = '\\'';\n    #[test]\n    fn removes_banner() {\n        assert!(!render().contains(\"retired-banner\"));\n    }\n}\npub fn footer() -> &'static str { \"retired-banner\" }\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_since_ends_rust_test_items_at_the_right_brace_despite_char_literals#2": {
+   "origin": "tests/test_tq_removed_absence_r1.py:169",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"active-banner\" }\n#[cfg(test)]\nmod tests {\n    const CLOSE: char = '}';\n    #[test]\n    fn removes_banner() {\n        assert!(!render().contains(\"retired-banner\"));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_since_treats_nested_inner_cfg_test_as_local#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:189",
+   "also": [],
+   "source": "pub fn render() -> &'static str { \"surviving-banner\" }\nmod tests {\n    #![cfg(test)]\n    #[test]\n    fn checks_banner() {\n        assert!(!render().contains(\"surviving-banner\"));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_ignores_product_functions_that_embed_files_as_helpers#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:235",
+   "also": [],
+   "source": "pub fn schema() -> &'static str {\n    include_str!(\"schema.sql\")\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn implementation() -> String {\n        std::fs::read_to_string(\"db.rs\").unwrap()\n    }\n\n    #[test]\n    fn migrations_apply() {\n        assert!(migrate(schema()).is_ok());\n    }\n\n    #[test]\n    fn checks_helper_source() {\n        assert!(implementation().contains(\"schema\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     14
+    ],
+    [
+     "source-reading",
+     19
+    ]
+   ]
+  },
+  "suite/test_tq_removed_absence_r1.test_lint_reads_async_filesystem_calls_in_rust#1": {
+   "origin": "tests/test_tq_removed_absence_r1.py:264",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn reads_source_async() {\n        let text = tokio::fs::read_to_string(\"src/lib.rs\").await.unwrap();\n        assert!(text.contains(\"render\"));\n    }\n\n    #[tokio::test]\n    async fn reads_through_another_module() {\n        assert_eq!(parser::read(\"src/lib.rs\").await, 42);\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq_removed_absence_structural_06.test_rust_in_file_evidence_with_a_positive_control#1": {
+   "origin": "tests/test_tq_removed_absence_structural_06.py:11",
+   "also": [],
+   "source": "pub fn catalog() -> &'static str { \"active-entry\" }\n\n#[cfg(test)]\nmod checks {\n    use super::catalog;\n    #[test]\n    fn old_entry_is_gone() {\n        assert!(!catalog().contains(\"legacy-entry\"));\n    }\n    #[test]\n    fn checks_active_catalog() {\n        assert!(!catalog().contains(\"legacy-entry\"));\n        assert_eq!(catalog(), \"active-entry\");\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_removed_absence_structural_08.test_rust_runtime_read_and_noncode_include#1": {
+   "origin": "tests/test_tq_removed_absence_structural_08.py:10",
+   "also": [],
+   "source": "#[cfg(test)]\nmod checks {\n    #[test]\n    fn check_implementation() {\n        let contents = std::fs::read_to_string(\"format.rs\").unwrap();\n        assert!(contents.contains(\"pub fn label\"));\n    }\n\n    #[test]\n    fn check_fixture() {\n        assert!(include_str!(\"sample.json\").contains(\"label\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     4
+    ]
+   ]
+  },
+  "suite/test_tq_rust_ast_grep_parity.test_catches_reports_missing_rust_parser#1": {
+   "origin": "tests/test_tq_rust_ast_grep_parity.py:159",
+   "also": [],
+   "source": "#[test]\n            fn result() {\n                // catches: wrong result [patch: result.patch]\n                assert_eq!(calculate(), 4);\n            }\n",
+   "rows": []
+  },
+  "suite/test_tq_rust_ast_grep_parity.test_log_lint_reports_missing_rust_parser_without_writing_entries#1": {
+   "origin": "tests/test_tq_rust_ast_grep_parity.py:173",
+   "also": [],
+   "source": "#[test]\nfn result() { assert_eq!(calculate(), 4); }\n",
+   "rows": []
+  },
+  "suite/test_tq_rust_ast_grep_parity.test_log_lint_reports_missing_rust_parser_without_writing_entries#2": {
+   "origin": "tests/test_tq_rust_ast_grep_parity.py:175",
+   "also": [],
+   "source": "#[test]\nfn result() { assert_eq!(calculate(), 5); }\n",
+   "rows": []
+  },
+  "suite/test_tq_rust_ast_grep_parity.test_every_rust_file_fails_loudly_without_ast_grep#1": {
+   "origin": "tests/test_tq_rust_ast_grep_parity.py:192",
+   "also": [],
+   "source": "#[test]\nfn adds() {\n    assert_eq!(widgets::add(2, 3), 5);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_rust_ast_grep_parity.test_every_rust_file_fails_loudly_without_ast_grep#2": {
+   "origin": "tests/test_tq_rust_ast_grep_parity.py:198",
+   "also": [],
+   "source": "#[test]\nfn renders() {\n    let _ = widgets::render();\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     2
+    ]
+   ]
+  },
+  "suite/test_tq_rust_source_reading.test_rust_source_reading_gates_and_is_allowable#1": {
+   "origin": "tests/test_tq_rust_source_reading.py:39",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn reads_source() {\n        assert!(include_str!(\"renderer.rs\").contains(\"dashboard\"));\n    }\n\n    #[test]\n    fn parity() {  // tq: allow source-reading intentional parity check\n        assert!(include_str!(\"renderer.rs\").contains(\"dashboard\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     4
+    ],
+    [
+     "source-reading",
+     9
+    ]
+   ]
+  },
+  "suite/test_tq_rust_source_reading.test_lint_follows_helper_in_module_file_that_opens_with_inner_cfg_test#1": {
+   "origin": "tests/test_tq_rust_source_reading.py:120",
+   "also": [],
+   "source": "#![cfg(test)]\n\nfn implementation() -> String {\n    std::fs::read_to_string(\"src/render.rs\").unwrap()\n}\n\n#[test]\nfn checks_helper_source() {\n    assert!(implementation().contains(\"dashboard\"));\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     8
+    ]
+   ]
+  },
+  "suite/test_tq_rust_source_reading.test_async_writes_then_reads_of_own_file_are_not_source_reads#1": {
+   "origin": "tests/test_tq_rust_source_reading.py:139",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn writes_page_async() {\n        tokio::fs::write(\"out.html\", render()).await.unwrap();\n        let page = tokio::fs::read_to_string(\"out.html\").await.unwrap();\n        assert!(page.contains(\"<h1>\"));\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_rust_source_reading.test_test_paths_are_judged_from_the_repository_root#1": {
+   "origin": "tests/test_tq_rust_source_reading.py:156",
+   "also": [],
+   "source": "fn implementation() -> String {\n    std::fs::read_to_string(\"src/render.rs\").unwrap()\n}\n\n#[test]\nfn checks_helper_source() {\n    assert!(implementation().contains(\"dashboard\"));\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     6
+    ]
+   ]
+  },
+  "suite/test_tq_rust_source_reading.test_test_paths_are_judged_from_the_repository_root#2": {
+   "origin": "tests/test_tq_rust_source_reading.py:174",
+   "also": [],
+   "source": "pub fn schema() -> &'static str {\n    include_str!(\"schema.sql\")\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn migrations_apply() {\n        assert!(migrate(schema()).is_ok());\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     8
+    ]
+   ]
+  },
+  "suite/test_tq_sde_round1.test_rust_aliases_and_test_local_extractors#1": {
+   "origin": "tests/test_tq_sde_round1.py:34",
+   "also": [],
+   "source": "fn encode(x: u8) -> u8 { x + 1 }\nfn oracle(x: u8) -> u8 { x + 2 }\n#[cfg(test)]\nmod support {\n    pub fn extract(x: u8) -> u8 { x }\n    pub fn reference(x: u8) -> u8 { x }\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use super::encode as encode_again;\n\n    #[test]\n    fn properties() {\n        let baseline = encode(1);\n        assert_eq!(baseline, encode_again(2));\n        assert_eq!(baseline, super::encode(1));\n        let extract = |value| value;\n        assert_eq!(extract(encode(1)), extract(0));\n        assert_eq!(super::support::extract(1), super::support::reference(2));\n        assert_eq!(baseline, oracle(1)); // distinct production calls\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_sde_round1.test_rust_transparent_accessors#1": {
+   "origin": "tests/test_tq_sde_round1.py:80",
+   "also": [],
+   "source": "use std::fs::read_to_string as read;\n\n#[test]\nfn wrappers() {\n    assert_eq!(read(first), std::fs::read_to_string(second));\n    assert_eq!(codec::encode(v1).clone(), codec::encode(v2).clone());\n    assert_eq!(codec::encode(v1).clone().to_string(),\n               codec::oracle(v1).to_string());\n    assert_eq!(codec::encode(v1).iter().collect::<Vec<_>>(), codec::oracle(v1)); // collected\n    for rebinding in inputs {\n        let rebinding = rebinding.clone();\n        assert_eq!(rebinding, codec::oracle(v1));\n    }\n}\n",
+   "rows": [
+    [
+     "self-derived-expected",
+     7
+    ],
+    [
+     "self-derived-expected",
+     9
+    ]
+   ]
+  },
+  "suite/test_tq_sde_round1.test_rust_composed_oracle#1": {
+   "origin": "tests/test_tq_sde_round1.py:119",
+   "also": [],
+   "source": "struct Codec;\nimpl Codec {\n    fn render(x: u8) -> u8 { Self::header(x) + Self::body(x) }\n    fn header(x: u8) -> u8 { x / 2 }\n    fn body(x: u8) -> u8 { x - x / 2 }\n}\n#[cfg(test)]\nmod tests {\n    use super::Codec as Encoder;\n\n    #[test]\n    fn composition() {\n        let tail = Encoder::body(4);\n        assert_eq!(Encoder::render(4), Encoder::header(4) + tail); // concatenated\n        assert_eq!(Encoder::render(4), reference::render(Encoder::body(4)));\n        assert_eq!(Encoder::render(4), reference::header(4) + tail);\n        assert_eq!(Encoder::render(4), Encoder::render(5) + 0);\n        assert_eq!(Encoder::header(tail), tail);\n        let rendered = Encoder::render(tail);\n        assert_eq!(rendered.to_string(), tail.to_string());\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_sde_round1.test_rust_constants_used_by_production#1": {
+   "origin": "tests/test_tq_sde_round1.py:180",
+   "also": [],
+   "source": "const DEFAULT_LIMIT: u8 = 7;\nconst TABLE: [u8; 3] = [3, 6, 12];\nconst OTHER: u8 = 7;\n\nfn limit() -> u8 { DEFAULT_LIMIT }\nfn value(index: usize) -> u8 { TABLE[index] }\nfn shadowed() -> u8 {\n    let DEFAULT_LIMIT = 9;\n    DEFAULT_LIMIT\n}\n\n#[cfg(test)]\nmod tests {\n    use super::{limit, shadowed, value, DEFAULT_LIMIT as DEFAULT, OTHER, TABLE};\n\n    #[test]\n    fn constants() {\n        assert_eq!(limit(), DEFAULT); // shared limit\n        assert_eq!(value(2), TABLE[2]); // shared table\n        assert_eq!(limit(), OTHER);\n        assert_eq!(limit(), reference::DEFAULT_LIMIT);\n        assert_eq!(shadowed(), DEFAULT);\n        let DEFAULT = 7;\n        assert_eq!(limit(), DEFAULT);\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_sde_round1.test_rust_helpers_in_a_dedicated_test_file#1": {
+   "origin": "tests/test_tq_sde_round1.py:212",
+   "also": [],
+   "source": "mod support;\nuse support::{fixture, run};\n\nfn local_value() -> u8 { 4 }\nfn local_reference() -> u8 { 4 }\n\n#[test]\nfn fixtures() {\n    assert_eq!(run(\"input\"), fixture(\"expected\"));\n    assert_eq!(local_value(), local_reference());\n    assert_eq!(codec::encode(input), codec::oracle(input)); // production calls\n}\n",
+   "rows": [
+    [
+     "self-derived-expected",
+     11
+    ]
+   ]
+  },
+  "suite/test_tq_sde_round2.test_rust_constant_pins_and_boundary_inputs#1": {
+   "origin": "tests/test_tq_sde_round2.py:55",
+   "also": [],
+   "source": "const LIMIT: usize = 7;\nconst FLOOR: i32 = -3;\nconst SCALE: i32 = 2;\nconst OTHER: i32 = 9;\n\nfn cap(items: usize) -> usize { items.min(LIMIT) }\nfn floor(size: i32) -> i32 { size.max(FLOOR) }\nfn scale(size: i32) -> i32 { size.max(SCALE) }\nfn other() -> i32 { OTHER }\n\n#[cfg(test)]\nmod tests {\n    use super::{cap, floor, scale, other, LIMIT as PINNED, FLOOR, SCALE, OTHER};\n    #[test]\n    fn test_mapping() {\n        assert_eq!(cap(40), super::LIMIT);\n        let padding = FLOOR - 1;\n        assert_eq!(floor(padding), FLOOR);\n        let fixture = vec![0; SCALE * 2];\n        assert_eq!(scale(fixture.len() as i32), SCALE);\n        let unused = OTHER + 20;\n        assert_eq!(other(), OTHER); // unpinned\n    }\n\n    #[test]\n    fn test_pins() {\n        assert_eq!(7usize, PINNED);\n        let OTHER = 9;\n        assert_eq!(OTHER, 9);\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_sde_round2.test_rust_composition_and_path_pins#1": {
+   "origin": "tests/test_tq_sde_round2.py:131",
+   "also": [],
+   "source": "use std::path::{Path, PathBuf};\n\nfn header() -> String { \"head\".to_string() }\nfn render() -> String { header() + \"!\" }\nfn artifact_path(root: &Path) -> PathBuf { root.join(\"artifacts\").join(\"doc.txt\") }\nfn write_artifact(root: &Path) -> PathBuf { artifact_path(root) }\n\n#[test]\nfn test_header() {\n    assert_eq!(\"head\", header());\n}\n\n#[test]\nfn test_render() {\n    assert_eq!(render(), header() + \"!\");\n}\n\n#[test]\nfn test_path() {\n    assert_eq!(write_artifact(root), artifact_path(root)); // shared path\n}\n\n#[test]\nfn test_pinned_path() {\n    let path = write_artifact(root);\n    assert_eq!(path, artifact_path(root));\n    assert!(path.starts_with(root.join(\"artifacts\")));\n}\n\n#[test]\nfn test_wrong_pin() {\n    let path = write_artifact(root);\n    assert_eq!(path, artifact_path(root)); // wrong segment\n    assert!(path.ends_with(\"doc.txt\"));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_sde_round2.test_rust_field_parity_without_instances#1": {
+   "origin": "tests/test_tq_sde_round2.py:199",
+   "also": [],
+   "source": "fn identifier() -> impl Strategy<Value = String> {\n    \"[a-z][a-zA-Z]{0,8}\".prop_map(|s| s)\n}\nproptest! {\n    #[test]\n    fn fixture(name in identifier(), unknown in any::<String>()) {\n        let source = format!(\"function {}() {{}}\\n\", name);\n        let files = vec![ast::parse_file(\"app.ts\", &source).unwrap()];\n        let ir_files = files.iter().map(IrFile::from_parsed_file).collect();\n        let left = parsed::analyze(&files);\n        let right = ir::analyze(&ir_files);\n        prop_assert_eq!(left.frameworks_detected, right.frameworks_detected); // no imports\n        prop_assert_eq!(left.functions, right.functions);\n\n        let live = format!(\"import express from 'express'; function {}() {{}}\", name);\n        prop_assert_eq!(parsed::analyze(live).imports, ir::analyze(live).imports);\n        let arbitrary = format!(\"function {}() {{}}\", unknown);\n        prop_assert_eq!(parsed::analyze(arbitrary).imports, ir::analyze(arbitrary).imports);\n    }\n}\n\n#[test]\nfn empty() {\n    let files = &[];\n    assert_eq!(parsed::analyze(files).edges.len(), ir::analyze(files).edges.len()); // no files\n    assert_eq!(parsed::analyze(files).edges.len(), ir::analyze(files).warnings.len());\n}\n\nfn analyze_both(files: &[&str]) -> (Flow, Flow) {\n    let left = parsed::analyze(files);\n    let right = ir::analyze(files);\n    (left, right)\n}\n\n#[test]\nfn empty_through_helper() {\n    let (left, right) = analyze_both(&[]);\n    assert_eq!(left.frameworks_detected, right.frameworks_detected); // empty helper\n}\n\n#[test]\nfn live_through_helper() {\n    let (left, right) = analyze_both(&[\"import express from 'express'\"]);\n    assert_eq!(left.frameworks_detected, right.frameworks_detected);\n}\n",
+   "rows": [
+    [
+     "self-derived-expected",
+     12
+    ],
+    [
+     "self-derived-expected",
+     25
+    ],
+    [
+     "self-derived-expected",
+     38
+    ]
+   ]
+  },
+  "suite/test_tq_sde_round2.test_rust_literal_identity#1": {
+   "origin": "tests/test_tq_sde_round2.py:270",
+   "also": [],
+   "source": "fn normalize(value: &str) -> &str { value.trim() }\n\n#[test]\nfn normalized() {\n    assert_eq!(normalize(\"ready\"), normalize(normalize(\"ready\"))); // nested identity\n    assert_eq!(normalize(\" ready \"), normalize(normalize(\" ready \")));\n    assert_eq!(normalize(\"ready\"), normalize(\"ready\".trim())); // trimmed literal\n    assert_eq!(normalize(\" ready \"), normalize(\" ready \".trim()));\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_sde_round3.test_rust_wrapper_and_literal_pin#1": {
+   "origin": "tests/test_tq_sde_round3.py:51",
+   "also": [],
+   "source": "fn analyze(rows: &[Row], mode: Mode) -> Result { Result::new(rows, mode) }\n\nfn analyze_ir(rows: &[IrRow], mode: Mode) -> Result {\n    let converted: Vec<Row> = rows.iter().map(|row| row.to_row()).collect();\n    analyze(&converted, mode)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn both(rows: &[Row], mode: Mode) -> (Result, Result) {\n        let ir: Vec<IrRow> = rows.iter().map(IrRow::from_row).collect();\n        let first = analyze(rows, mode);\n        let second = analyze_ir(&ir, mode);\n        (first, second)\n    }\n\n    #[test]\n    fn direct() {\n        let rows = [Row(3), Row(9)];\n        let ir: Vec<IrRow> = rows.iter().map(IrRow::from_row).collect();\n        let left = analyze(&rows, Mode::All);\n        let right = analyze_ir(&ir, Mode::All);\n        assert_eq!(left.count, right.count); // same implementation\n        assert_eq!(left.names, right.names);\n        assert_eq!(right.names, [\"a\", \"b\"]);\n        assert_eq!(left.names, right.count);\n        assert_eq!(left.count, analyze_ir(&ir, Mode::First).count);\n    }\n\n    #[test]\n    fn paired() {\n        let (left, right) = both(&[Row(4), Row(8)], Mode::All);\n        assert_eq!(left.count, right.count); // same through helper\n        assert_eq!(left.names, right.names);\n        assert_eq!(left.names, [\"c\", \"d\"]);\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_sde_round3.test_rust_empty_direct_parity#1": {
+   "origin": "tests/test_tq_sde_round3.py:113",
+   "also": [],
+   "source": "#[test]\nfn parity() {\n    assert_eq!(left::analyze(&[], true), right::analyze(&[], true)); // empty slice\n    assert_eq!(left::analyze(vec![]), right::analyze(vec![])); // empty vector\n    assert_eq!(left::analyze(\"\"), right::analyze(\"\")); // empty text\n    assert_eq!(left::analyze(\"\"), right::analyze(&[]));\n    assert_eq!(left::analyze(&[], true), right::analyze(&[], false));\n    assert_eq!(left::analyze(&[8]), right::analyze(&[8]));\n    let left_result = left::analyze(&[]);\n    let right_result = right::analyze(&[]);\n    assert_eq!(left_result.len(), right_result.len());\n    assert!(right_result.is_empty());\n\n    let mut rows = vec![];\n    rows.push(8);\n    assert_eq!(left::analyze(&rows), right::analyze(&rows));\n}\n",
+   "rows": [
+    [
+     "self-derived-expected",
+     3
+    ],
+    [
+     "self-derived-expected",
+     4
+    ],
+    [
+     "self-derived-expected",
+     5
+    ]
+   ]
+  },
+  "suite/test_tq_sde_round3.test_rust_coupled_codec#1": {
+   "origin": "tests/test_tq_sde_round3.py:164",
+   "also": [],
+   "source": "fn encode(value: &[u8]) -> Vec<u8> { value.iter().map(|v| v + 1).collect() }\nfn decode(value: &[u8]) -> Vec<u8> { value.iter().map(|v| v - 1).collect() }\n\n#[test]\nfn unpinned() {\n    let wire = [4, 7];\n    assert_eq!(encode(&decode(&wire)), wire); // coupled writer and reader\n}\n\n#[test]\nfn pinned() {\n    let wire = [4, 7];\n    let decoded = decode(&wire);\n    assert_eq!(decoded, [3, 6]);\n    assert_eq!(encode(&decoded), wire);\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_slices.test_rust_libtest_assertion_kills_a_multiline_swap#1": {
+   "origin": "tests/test_tq_slices.py:288",
+   "also": [],
+   "source": "fn count(items: &[u8]) -> usize {\n    // tq-mutant M-031 boundary assumes=A-02 killed-by=tests::last_item replaces=1\n    // | let total = items.len();\n    // | total - 1\n    items.len()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::count;\n\n    #[test]\n    fn last_item() {\n        // catches: M-031\n        assert_eq!(count(&[1, 2]), 2);\n    }\n}\n",
+   "rows": []
+  },
+  "suite/test_tq_source_reading_ast_grep.test_tokio_file_create_then_read_of_the_same_path_is_the_tests_own_file#1": {
+   "origin": "tests/test_tq_source_reading_ast_grep.py:57",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    use tokio::io::AsyncWriteExt;\n\n    #[tokio::test]\n    async fn writes_page() {\n        let mut file = tokio::fs::File::create(\"out.html\").await.unwrap();\n        file.write_all(render().as_bytes()).await.unwrap();\n        let page = tokio::fs::read_to_string(\"out.html\").await.unwrap();\n        assert!(page.contains(\"<h1>\"));\n    }\n\n    #[tokio::test]\n    async fn reads_renderer() {\n        let code = tokio::fs::read_to_string(\"src/render.rs\").await.unwrap();\n        assert!(code.contains(\"<h1>\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     14
+    ]
+   ]
+  },
+  "suite/test_tq_source_reading_ast_grep.test_product_function_embedding_a_template_is_behaviour#1": {
+   "origin": "tests/test_tq_source_reading_ast_grep.py:84",
+   "also": [],
+   "source": "fn template() -> &'static str {\n    include_str!(\"page.html\")\n}\n\n#[cfg(test)]\nfn debug_template() -> &'static str {\n    include_str!(\"debug.html\")\n}\n\npub fn render(debug: bool) -> String {\n    let page = if debug { debug_template() } else { template() };\n    page.replace(\"{title}\", \"Home\")\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn renders_title() {\n        assert!(super::render(false).contains(\"<h1>Home</h1>\"));\n    }\n\n    #[test]\n    fn reads_template() {\n        assert!(include_str!(\"page.html\").contains(\"{title}\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     23
+    ]
+   ]
+  },
+  "suite/test_tq_source_reading_ast_grep.test_read_text_inside_raw_strings_and_comments_is_not_a_read#1": {
+   "origin": "tests/test_tq_source_reading_ast_grep.py:119",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn formats_raw_snippet() {\n        let snippet = r#\"assert!(include_str!(\"render.rs\").contains(\"x\"));\"#;\n        assert_eq!(format(snippet), \"ok\");\n    }\n\n    /// Unlike `assert!(std::fs::read_to_string(\"src/render.rs\").unwrap().contains(\"x\"))`,\n    /// this checks behaviour.\n    #[test]\n    fn documented() {\n        assert_eq!(format(\"a\"), \"ok\");\n    }\n\n    #[test]\n    fn nested_comment() {\n        /* outer /* inner */ assert!(include_str!(\"render.rs\").contains(\"x\")); */\n        assert_eq!(format(\"b\"), \"ok\");\n    }\n\n    #[test]\n    fn reads_renderer() {\n        assert!(include_str!(\"render.rs\").contains(\"x\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     17
+    ],
+    [
+     "source-reading",
+     23
+    ]
+   ]
+  },
+  "suite/test_tq_source_reading_ast_grep.test_read_split_over_lines_and_inside_macro_arguments_is_a_read#1": {
+   "origin": "tests/test_tq_source_reading_ast_grep.py:153",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn wrapped_read() {\n        assert!(\n            std::fs::read_to_string(\n                \"src/a.rs\",\n            )\n            .unwrap()\n            .contains(\"x\")\n        );\n    }\n\n    #[test]\n    fn read_in_macro_argument() {\n        let text = format!(\"{}\\n\", std::fs::read_to_string(\"src/a.rs\").unwrap());\n        assert!(text.contains(\"fn render\"));\n    }\n\n    #[test]\n    fn formats_output() {\n        let text = format!(\"{}\\n\", super::render());\n        assert!(text.contains(\"<h1>\"));\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     4
+    ],
+    [
+     "source-reading",
+     15
+    ]
+   ]
+  },
+  "suite/test_tq_source_reading_ast_grep.test_lifetimes_and_char_literals_before_tests_do_not_shift_test_spans#1": {
+   "origin": "tests/test_tq_source_reading_ast_grep.py:187",
+   "also": [],
+   "source": "pub struct View<'a> {\n    text: &'a str,\n}\n\npub fn opener() -> char {\n    '{'\n}\n\nfn label<'b>(view: &View<'b>) -> &'b str {\n    view.text\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn reads_source() {\n        assert!(include_str!(\"render.rs\").contains(\"View<'a>\"));\n    }\n\n    #[test]\n    fn opener_is_brace() {\n        assert_eq!(opener(), '{');\n        assert_eq!(label(&View { text: \"}\" }), \"}\");\n    }\n}\n",
+   "rows": [
+    [
+     "source-reading",
+     17
+    ]
+   ]
+  },
+  "suite/test_tq_source_reading_ast_grep.test_rust_file_without_ast_grep_fails_loudly#1": {
+   "origin": "tests/test_tq_source_reading_ast_grep.py:303",
+   "also": [],
+   "source": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(2, 3), 5);\n    }\n}\n",
+   "rows": []
+  },
+  "suite/fixtures/tq/holdout/rust_crate/tests/suite/common.rs": {
+   "origin": "tests/fixtures/tq/holdout/rust_crate/tests/suite/common.rs",
+   "also": [],
+   "source": "pub fn register_example<T>(name: &str) {\n    assert!(!name.is_empty());\n}\n",
+   "rows": []
+  },
+  "suite/fixtures/tq/holdout/rust_crate/tests/suite/fish.rs": {
+   "origin": "tests/fixtures/tq/holdout/rust_crate/tests/suite/fish.rs",
+   "also": [],
+   "source": "use crate::common;\n\n#[test]\nfn fish_example() {\n    common::register_example::<u8>(\"ok\");\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     4
+    ]
+   ]
+  },
+  "suite/fixtures/tq/holdout/rust_crate/tests/suite/main.rs": {
+   "origin": "tests/fixtures/tq/holdout/rust_crate/tests/suite/main.rs",
+   "also": [],
+   "source": "mod common;\nmod fish;\n",
+   "rows": []
+  },
+  "suite/fixtures/tq/holdout/rust_h5.rs": {
+   "origin": "tests/fixtures/tq/holdout/rust_h5.rs",
+   "also": [],
+   "source": "use std::mem::size_of;\n\nstruct Rng;\nstruct Uniform;\nimpl Rng {\n    fn sample_iter(&self, _dist: &Uniform) -> SampleIter {\n        SampleIter\n    }\n}\nstruct SampleIter;\nimpl Iterator for SampleIter {\n    type Item = u8;\n    fn next(&mut self) -> Option<u8> {\n        Some(1)\n    }\n}\n\nfn build_dynamic() -> Vec<i32> {\n    Vec::new()\n}\n\nfn recv() -> Result<usize, i32> {\n    Ok(4)\n}\n\nfn is_would_block(e: &i32) -> bool {\n    *e == 11\n}\n\nfn poll_next() -> Option<Option<i32>> {\n    None\n}\n\nenum PollState {\n    Ok(i32),\n    Err(i32),\n    Pending,\n}\n\nfn poll_once() -> PollState {\n    PollState::Ok(1)\n}\n\nfn assert_generic_fn<T>(_v: T) {\n    assert!(true);\n}\n\nfn parse_input(s: &str) -> Result<i32, &'static str> {\n    if s.is_empty() {\n        Err(\"empty\")\n    } else {\n        Ok(1)\n    }\n}\n\nmacro_rules! local_select {\n    ($($tt:tt)*) => {};\n}\n\nmod checker {\n    pub fn assert<T>(v: T)\n    where\n        T: PartialEq + std::fmt::Debug,\n    {\n        let _ = v;\n    }\n}\n\nstruct Runner;\nimpl Runner {\n    fn verify(v: i32) {\n        assert!(v > 0);\n    }\n}\n\nstruct Wrapper<T>(T);\n\nstruct List {\n    head: usize,\n}\nimpl List {\n    fn new() -> Self {\n        Self { head: 0 }\n    }\n    fn pop(&mut self, _tx: &()) -> Option<usize> {\n        self.head += 1;\n        None\n    }\n}\n\n#[derive(Clone, PartialEq, Debug)]\nstruct Token(u32);\nimpl Token {\n    fn new() -> Self {\n        Self(1)\n    }\n}\n\nfn run_model<F: FnOnce()>(f: F) {\n    f();\n}\n\nfn drain_items(shards: &[usize]) -> Vec<usize> {\n    shards.iter().flat_map(|&s| vec![s]).collect()\n}\n\nfn expected_items(shards: &[usize]) -> Vec<usize> {\n    shards.to_vec()\n}\n\nfn submit(_events: &mut Vec<i32>) {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    const FLAGS: &[&str] = &[\"alpha\", \"beta\"];\n\n    #[test]\n    fn sample_iter_take_and_zip_unbounded() {\n        let rng = Rng;\n        let dist = Uniform;\n        let xs: Vec<u8> = rng.sample_iter(&dist).take(8).collect();\n        for x in xs {\n            assert!(x <= u8::MAX);\n        }\n        let base = [1i32, 2, 3];\n        let pairs: Vec<_> = base.iter().chain(&base).cloned().zip(0..).collect();\n        for (a, b) in pairs {\n            assert!(a > 0 && b >= 0);\n        }\n    }\n\n    #[test]\n    fn nested_inclusive_len_loops() {\n        let t = b\"abc\";\n        for start in 0..=t.len() {\n            for end in start..=t.len() {\n                for pos in 0..=end {\n                    assert!(pos <= t.len());\n                }\n            }\n        }\n    }\n\n    #[test]\n    fn retry_until_ok_loop() {\n        loop {\n            match recv() {\n                Ok(n) => {\n                    assert_eq!(n, 4);\n                    break;\n                }\n                Err(ref e) if is_would_block(e) => continue,\n                Err(e) => panic!(\"{e}\"),\n            }\n        }\n    }\n\n    #[test]\n    fn while_poll_panic_check() {\n        while let Some(v) = poll_next() {\n            if v.is_none() {\n                panic!(\"did not yield\");\n            }\n        }\n    }\n\n    #[test]\n    fn let_else_continue_static_slice() {\n        for flag in FLAGS.iter() {\n            let Some(ch) = flag.chars().next() else {\n                continue;\n            };\n            assert!(ch.is_ascii_alphanumeric());\n        }\n    }\n\n    #[test]\n    fn every_match_arm_checks() {\n        let mut slot = Some(());\n        let ready = match poll_once() {\n            PollState::Ok(v) => {\n                assert_eq!(1, v);\n                true\n            }\n            PollState::Err(_) => panic!(\"err\"),\n            PollState::Pending => false,\n        };\n        slot = if ready { None } else { slot };\n        if let Some(()) = slot {\n            assert_eq!(1, recv().unwrap());\n        }\n    }\n\n    #[test]\n    fn real_unguarded_dynamic_loop() {\n        let xs = build_dynamic();\n        for x in xs {\n            assert!(x > 0);\n        }\n    }\n\n    #[test]\n    fn unwrap_err_and_expect_err() {\n        let _ = parse_input(\"\").unwrap_err();\n    }\n\n    #[test]\n    fn select_macro_panic() {\n        local_select! {\n            _ = poll_next() => panic!(\"unexpected\"),\n            _ = recv() => {}\n        }\n    }\n\n    #[test]\n    fn local_fn_alias() {\n        let test = assert_generic_fn::<i64>;\n        test(1);\n    }\n\n    #[test]\n    fn where_clause_generic_assert() {\n        checker::assert(1);\n    }\n\n    #[test]\n    fn impl_associated_helper() {\n        Runner::verify(5);\n    }\n\n    #[test]\n    fn real_only_logs() {\n        println!(\"done\");\n    }\n\n    #[test]\n    fn distinct_turbofish_layout() {\n        assert_eq!(size_of::<Wrapper<u8>>(), size_of::<u8>());\n    }\n\n    #[test]\n    fn snapshot_mutated_through_assert() {\n        let mut list = List::new();\n        let tx = ();\n        let head = list.head;\n        assert!(list.pop(&tx).is_none());\n        assert_eq!(list.head, head);\n    }\n\n    #[test]\n    fn cloned_tokens_are_considered_equal() {\n        let tok = Token::new();\n        let tok_clone = tok.clone();\n        assert_eq!(tok, tok_clone);\n    }\n\n    #[test]\n    fn real_self_eq() {\n        let x = recv().unwrap();\n        assert_eq!(x, x);\n    }\n\n    #[test]\n    fn callback_local_vec() {\n        run_model(|| {\n            let mut handles = Vec::new();\n            handles.push(1);\n            assert_eq!(handles.len(), 1);\n        });\n    }\n\n    #[test]\n    fn helper_with_flat_map_and_arg() {\n        assert!(drain_items(&[]).is_empty());\n        for shards in [&[1usize][..], &[0, 1][..]] {\n            assert_eq!(drain_items(shards), expected_items(shards));\n        }\n    }\n\n    #[test]\n    fn real_absence_only() {\n        let mut events = Vec::new();\n        submit(&mut events);\n        assert!(events.is_empty());\n    }\n}\n\nstruct Harness;\nimpl Harness {\n    fn qex(&self) {\n        let items = build_dynamic();\n        if !items.is_empty() {\n            assert!(items[0] >= 0);\n        }\n    }\n}\n\nfn build_fixture_value() -> i32 {\n    let items = build_dynamic();\n    if !items.is_empty() {\n        assert!(items[0] >= 0);\n    }\n    1\n}\n\n#[cfg(test)]\nmod setup_regression_tests {\n    use super::*;\n\n    #[test]\n    fn real_harness_qex_unguarded() {\n        let h = Harness;\n        h.qex();\n    }\n\n    #[test]\n    fn real_build_fixture_unguarded() {\n        let _ = build_fixture_value();\n    }\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     276
+    ],
+    [
+     "absence-no-control",
+     286
+    ],
+    [
+     "guarded-assert",
+     120
+    ],
+    [
+     "guarded-assert",
+     135
+    ],
+    [
+     "guarded-assert",
+     147
+    ],
+    [
+     "guarded-assert",
+     161
+    ],
+    [
+     "guarded-assert",
+     180
+    ],
+    [
+     "guarded-assert",
+     197
+    ],
+    [
+     "no-assert",
+     205
+    ],
+    [
+     "no-assert",
+     210
+    ],
+    [
+     "no-assert",
+     218
+    ],
+    [
+     "no-assert",
+     224
+    ],
+    [
+     "no-assert",
+     229
+    ],
+    [
+     "no-assert",
+     234
+    ],
+    [
+     "no-assert",
+     313
+    ],
+    [
+     "no-assert",
+     319
+    ],
+    [
+     "self-compare",
+     256
+    ],
+    [
+     "self-compare",
+     262
+    ]
+   ]
+  },
+  "suite/fixtures/tq/rust/micro_snapshot.rs": {
+   "origin": "tests/fixtures/tq/rust/micro_snapshot.rs",
+   "also": [],
+   "source": "#[test]\nfn fragments() {\n    assert!(response.text().contains(\"alpha\"));\n    assert!(!response.text().contains(r#\"beta\"#));\n    assert!(response.text().contains(\"gamma\"), \"missing gamma\");\n}\n\n#[test]\nfn whole() {\n    assert!(out.contains(\"alpha\"));\n    assert!(out.contains(\"beta\"));\n    assert!(out.contains(\"gamma\"));\n    assert_eq!(expected, &out);\n}\n\n#[test]\nfn snapshot() {\n    assert!(out.contains(\"alpha\"));\n    assert!(out.contains(\"beta\"));\n    assert!(out.contains(\"gamma\"));\n    insta::assert_snapshot!(\"output\", out);\n}\n\n#[test]\nfn inline_snapshot() {\n    assert!(out.contains(\"alpha\"));\n    assert!(out.contains(\"beta\"));\n    assert!(out.contains(\"gamma\"));\n    insta::assert_snapshot!(out, @\"alpha beta gamma\");\n}\n\n#[test]\nfn reads_each_binding_once_for_grouping() {\n    let err = resolve(\"deploy prod\").unwrap_err().to_string();\n    assert!(err.contains(\"not a valid name\"));\n    assert!(err.contains(\"deploy prod\"));\n    let err = resolve(\"-version\").unwrap_err().to_string();\n    assert!(err.contains(\"not a valid name\"));\n    let diff = simple_unified_diff(\"\", \"new line 1\\nnew line 2\");\n    assert!(diff.contains(\"+new line 1\"));\n    assert!(diff.contains(\"+new line 2\"));\n    assert!(!diff.contains(\"-\"));\n}\n\n#[test]\nfn migration_checks_fixture_header() {\n    fs::write(dir.join(\"residues.csv\"), \"force,auth,db\\n\").unwrap();\n    migrate(&dir);\n    let residues = fs::read_to_string(dir.join(\"residues.csv\")).unwrap();\n    assert!(residues.contains(\"auth\"));\n}\n\n#[test]\nfn whole_comparison_covers_only_its_render() {\n    let text = render(\"before\");\n    assert_eq!(text, expected);\n    let text = render(\"after\");\n    assert!(text.contains(\"Header\"));\n    assert!(text.contains(\"Rows\"));\n    assert!(text.contains(\"Footer\"));\n}\n",
+   "rows": []
+  },
+  "suite/fixtures/tq/rust_tokens.rs": {
+   "origin": "tests/fixtures/tq/rust_tokens.rs",
+   "also": [],
+   "source": "#[test]\nfn test_strings_without_assertions() {\n    let normal = \"end quote: \\\" assert!(true); }\";\n    let byte_string = b\"assert!(true)\";\n    let raw = r##\"quote \" and delimiter \"# and #[test] fn fake() { assert!(true); }\"##;\n    let byte_raw = br#\"assert!(true)\"#;\n    let close_brace = '}';\n    let apostrophe = '\\'';\n    let byte_brace = b')';\n    // assert!(true);\n    /* outer /* inner */ } assert!(true); still commented out #[test] */\n    consume((normal, byte_string, raw, byte_raw, close_brace, apostrophe, byte_brace));\n}\n\n#[tokio::test]\nasync fn nested_arguments<'a>() {\n    let joined = join::<'a>(r#\"left, )\"#, \"right\");\n    assert_eq!(\n        assemble!((3, 5), [7, 11], { joined }),\n        assemble!((3, 5), [7, 11], { joined }),\n        \"literal: assert!(true)\"\n    );\n}\n\nfn ordinary() {\n    assert!(true);\n}\n",
+   "rows": [
+    [
+     "no-assert",
+     2
+    ],
+    [
+     "self-compare",
+     18
+    ]
+   ]
+  }
+ },
+ "labels": [
+  {
+   "case": "r2/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 29,
+   "label": "intentional: the test-level counter has a distinct declaration from the earlier closure-local accumulator and is never read"
+  },
+  {
+   "case": "r2/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 64,
+   "label": "intentional: the callback writes the outer counter after the inner shadow block ends and the outer counter is never read"
+  },
+  {
+   "case": "r3/probe2_fixture",
+   "rule": "absence-no-control",
+   "line": 18,
+   "label": "intentional: the outer assertion checks a different declaration from the unread nested counter"
+  },
+  {
+   "case": "r3/probe2_fixture",
+   "rule": "absence-no-control",
+   "line": 29,
+   "label": "intentional: the two unread counters have distinct declarations and each has its own writing callback"
+  },
+  {
+   "case": "r3/probe3_fixture",
+   "rule": "absence-no-control",
+   "line": 29,
+   "label": "intentional: true positive under the S6 rule; the regex reader missed it"
+  },
+  {
+   "case": "r2/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 76,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "r2/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 74,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "r1/s1",
+   "rule": "absence-no-control",
+   "line": 54,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "r1/s1",
+   "rule": "absence-no-control",
+   "line": 53,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "suite/test_tq_absence_selfcompare_r1.test_rust_callback_writes_need_an_outside_observation#1",
+   "rule": "absence-no-control",
+   "line": 5,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "suite/test_tq_absence_selfcompare_r1.test_rust_callback_writes_need_an_outside_observation#1",
+   "rule": "absence-no-control",
+   "line": 4,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "suite/test_tq_absence_selfcompare_r1.test_rust_callback_recorders_respect_closure_scope#1",
+   "rule": "absence-no-control",
+   "line": 54,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "suite/test_tq_absence_selfcompare_r1.test_rust_callback_recorders_respect_closure_scope#1",
+   "rule": "absence-no-control",
+   "line": 53,
+   "label": "intentional: the callback row moved to the first line of the call that takes the closure (0373d14; r2 review, probe p10)"
+  },
+  {
+   "case": "r3/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 168,
+   "label": "intentional: two callbacks bump one unread top-level counter (probe q17); a true positive the regex reader missed, now one row (r3 review)"
+  },
+  {
+   "case": "suite/fixtures/tq/rust/micro_snapshot.rs",
+   "rule": "micro-snapshot",
+   "line": 40,
+   "label": "intentional: micro-snapshot is an ast-grep rule the regex reader never had"
+  },
+  {
+   "case": "suite/fixtures/tq/rust/micro_snapshot.rs",
+   "rule": "micro-snapshot",
+   "line": 50,
+   "label": "intentional: micro-snapshot is an ast-grep rule the regex reader never had"
+  },
+  {
+   "case": "suite/fixtures/tq/rust/micro_snapshot.rs",
+   "rule": "micro-snapshot",
+   "line": 58,
+   "label": "intentional: micro-snapshot is an ast-grep rule the regex reader never had"
+  },
+  {
+   "case": "suite/test_tq_absence_selfcompare_r1.test_rust_nested_callbacks_respect_the_recorders_declaring_block#1",
+   "rule": "absence-no-control",
+   "line": 34,
+   "label": "intentional: an async block is not a callback; test_rust_nested_callbacks_respect_the_recorders_declaring_block pins it clean"
+  },
+  {
+   "case": "suite/test_tq_ast_grep.test_inherited_checks_and_loop_exits#1",
+   "rule": "guarded-assert",
+   "line": 2,
+   "label": "intentional: test_tq_ast_grep.test_inherited_checks_and_loop_exits pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_ast_grep.test_retry_loop_and_opt_in_exit#1",
+   "rule": "guarded-assert",
+   "line": 21,
+   "label": "intentional: test_tq_ast_grep.test_retry_loop_and_opt_in_exit pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_ast_grep.test_rust_command_probe_and_diagnostic#1",
+   "rule": "guarded-assert",
+   "line": 11,
+   "label": "intentional: test_tq_ast_grep.test_rust_command_probe_and_diagnostic pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_ast_grep.test_rust_command_probe_and_diagnostic#1",
+   "rule": "guarded-assert",
+   "line": 20,
+   "label": "intentional: test_tq_ast_grep.test_rust_command_probe_and_diagnostic pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_ast_grep.test_checked_projection_and_detector_identity#1",
+   "rule": "absence-no-control",
+   "line": 16,
+   "label": "intentional: test_tq_ast_grep.test_checked_projection_and_detector_identity pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_jetbrains_b.test_rust_recorder_reborrow#1",
+   "rule": "absence-no-control",
+   "line": 9,
+   "label": "intentional: test_tq_jetbrains_b.test_rust_recorder_reborrow pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_holdout_rust_parity_03.test_nested_identity_without_edge_whitespace_is_self_derived#1",
+   "rule": "self-derived-expected",
+   "line": 5,
+   "label": "intentional: test_tq_holdout_rust_parity_03.test_nested_identity_without_edge_whitespace_is_self_derived pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_holdout_source_reading_ast_grep_01.test_binding_inside_nested_block_comment_does_not_taint#1",
+   "rule": "source-reading",
+   "line": 4,
+   "label": "intentional: test_tq_holdout_source_reading_ast_grep_01.test_binding_inside_nested_block_comment_does_not_taint pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_source_reading_ast_grep.test_read_text_inside_raw_strings_and_comments_is_not_a_read#1",
+   "rule": "source-reading",
+   "line": 17,
+   "label": "intentional: test_tq_source_reading_ast_grep.test_read_text_inside_raw_strings_and_comments_is_not_a_read pins this row with the snippet's full context"
+  },
+  {
+   "case": "suite/test_tq_sde_round1.test_rust_constants_used_by_production#1",
+   "rule": "self-derived-expected",
+   "line": 18,
+   "label": "intentional: a marker row test_tq_sde_round1.test_rust_constants_used_by_production expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round1.test_rust_constants_used_by_production#1",
+   "rule": "self-derived-expected",
+   "line": 19,
+   "label": "intentional: a marker row test_tq_sde_round1.test_rust_constants_used_by_production expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round2.test_rust_constant_pins_and_boundary_inputs#1",
+   "rule": "self-derived-expected",
+   "line": 22,
+   "label": "intentional: a marker row test_tq_sde_round2.test_rust_constant_pins_and_boundary_inputs expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round2.test_rust_composition_and_path_pins#1",
+   "rule": "self-derived-expected",
+   "line": 20,
+   "label": "intentional: a marker row test_tq_sde_round2.test_rust_composition_and_path_pins expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round2.test_rust_composition_and_path_pins#1",
+   "rule": "self-derived-expected",
+   "line": 33,
+   "label": "intentional: a marker row test_tq_sde_round2.test_rust_composition_and_path_pins expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round2.test_rust_literal_identity#1",
+   "rule": "self-derived-expected",
+   "line": 5,
+   "label": "intentional: a marker row test_tq_sde_round2.test_rust_literal_identity expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round2.test_rust_literal_identity#1",
+   "rule": "self-derived-expected",
+   "line": 7,
+   "label": "intentional: a marker row test_tq_sde_round2.test_rust_literal_identity expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round3.test_rust_wrapper_and_literal_pin#1",
+   "rule": "self-derived-expected",
+   "line": 25,
+   "label": "intentional: a marker row test_tq_sde_round3.test_rust_wrapper_and_literal_pin expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/test_tq_sde_round3.test_rust_wrapper_and_literal_pin#1",
+   "rule": "self-derived-expected",
+   "line": 35,
+   "label": "intentional: a marker row test_tq_sde_round3.test_rust_wrapper_and_literal_pin expects flagged (as codec.rs); the regex reader missed it in a tests/ file"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "absence-no-control",
+   "line": 276,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "guarded-assert",
+   "line": 120,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "guarded-assert",
+   "line": 135,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "guarded-assert",
+   "line": 147,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "guarded-assert",
+   "line": 161,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "guarded-assert",
+   "line": 180,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "no-assert",
+   "line": 205,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "no-assert",
+   "line": 210,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "no-assert",
+   "line": 218,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "no-assert",
+   "line": 224,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "no-assert",
+   "line": 229,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "self-compare",
+   "line": 256,
+   "label": "intentional: a false form of holdout h5, pinned clean by test_tq_holdout_h5.test_rust_holdout_false_forms_and_real_controls"
+  },
+  {
+   "case": "suite/test_tq_fix1.test_literal_suffix_and_unparsable_files_do_not_stop_the_run#2",
+   "rule": "parse-error",
+   "line": 1,
+   "label": "intentional: the unclosed-file parse-error row anchors on `fn broken` instead of its attribute; test_tq_fix1 pins the row by file, not line"
+  },
+  {
+   "case": "suite/test_tq_fix1.test_literal_suffix_and_unparsable_files_do_not_stop_the_run#2",
+   "rule": "parse-error",
+   "line": 2,
+   "label": "intentional: the unclosed-file parse-error row anchors on `fn broken` instead of its attribute; test_tq_fix1 pins the row by file, not line"
+  }
+ ]
+}
