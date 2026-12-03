@@ -14,6 +14,29 @@ class AstGrepLint(TqCase):
         rows = self.tq("lint", "--engine", "ast-grep", "--json", *paths, code=(0, 1))
         return [(row["line"], row["rule"]) for row in json.loads(rows)["findings"]]
 
+    def rust_tree(self, path):
+        result = subprocess.run([sys.executable, "-c", """
+import json
+import sys
+from pathlib import Path
+from tq_rules.ast_grep import Syntax, query, syntax_errors
+
+source = Path(sys.argv[1]).read_text()
+syntax = Syntax.parse(source, "rust")
+
+def body_text(closure):
+    span = closure.field("body").range()
+    return syntax.source[span.start.index:span.end.index]
+
+print(json.dumps({
+    "errors": syntax_errors(syntax.root, missing=True),
+    "bodies": [body_text(node) for node in query(syntax.root, "closure_expression")],
+    "comments": [[comment.line, comment.column, comment.text] for comment in syntax.comments()],
+    "strings": [node.text() for node in query(syntax.root, "raw_string_literal")],
+}))
+""", str(path)], cwd=ROOT, check=True, capture_output=True, text=True)
+        return json.loads(result.stdout)
+
     def test_rust_operand_reparse_and_template_locations(self):
         # WHY: the commas in turbofish and closures belong to the first operand.
         # catches: splitting macro arguments at a generic parameter or closure comma
@@ -54,38 +77,74 @@ class AstGrepLint(TqCase):
 
             #[test]
             fn checks_the_next_function() {
-                assert_eq!(sum(2, 3), 5);
+                assert_eq!(sum(2, 3), sum(2, 3));
+            }
+
+            #[test]
+            fn checks_inside_a_closure() {
+                run(|value,| assert_eq!(value, value));
             }
         ''')
-        result = subprocess.run([sys.executable, "-c", """
-import json
-import sys
-from pathlib import Path
-from tq_rules.ast_grep import Syntax, query, syntax_errors
-
-source = Path(sys.argv[1]).read_text()
-syntax = Syntax.parse(source, "rust")
-
-def body_text(closure):
-    span = closure.field("body").range()
-    return syntax.source[span.start.index:span.end.index]
-
-print(json.dumps({
-    "errors": syntax_errors(syntax.root, missing=True),
-    "bodies": [body_text(node) for node in query(syntax.root, "closure_expression")],
-    "comments": [[comment.line, comment.column, comment.text] for comment in syntax.comments()],
-    "strings": [node.text() for node in query(syntax.root, "raw_string_literal")],
-}))
-""", str(source)], cwd=ROOT, check=True, capture_output=True, text=True)
-        tree = json.loads(result.stdout)
+        tree = self.rust_tree(source)
         self.assertEqual(tree["errors"], [])
         self.assertEqual(tree["bodies"], [
             "{\n        left + right + bias\n    }",
-            "2", "move |y,| x + y", "x + y", "x | 1", "y",
+            "2", "move |y,| x + y", "x + y", "x | 1", "y", "assert_eq!(value, value)",
         ])
         self.assertEqual(tree["comments"], [[4, 19, "🦀 Keep this comment and its source range."]])
         self.assertEqual(tree["strings"], ['r#",| and ||"#'])
-        self.assertEqual(self.lint_rows(source.name), [])
+        self.assertEqual(self.lint_rows(source.name), [(17, "self-compare"), (22, "self-compare")])
+
+    def test_rust_repairs_every_trailing_comma_closure_in_one_expression(self):
+        # why: Repairing one closure can expose the next one in the same call, chain or macro.
+        # catches: Collecting repair candidates only once, or rejecting the `_` parameter.
+        source = self.write("chains.rs", '''
+            fn exercise() {
+                let chain = v.iter().map(|x,| x + 1).filter(|y,| *y > 0);
+                let call = foo(|a,| a, |b,| b + 1, |c| c);
+                let pair = (|p,| p, |q,| q);
+                let wild = |_,| 1;
+                let typed = |a: i32, _,| a;
+            }
+        ''')
+        tree = self.rust_tree(source)
+        self.assertEqual(tree["errors"], [])
+        self.assertEqual(tree["bodies"], ["x + 1", "*y > 0", "a", "b + 1", "c", "p", "q", "1", "a"])
+        tests = self.write("chain_tests.rs", '''
+            #[test]
+            fn second_closure_in_a_call() {
+                foo(|a,| a, |b,| assert_eq!(b, b), |c| c);
+            }
+
+            #[test]
+            fn closures_in_both_operands() {
+                assert_eq!(apply(|x,| x + 1), apply(|x,| x + 1));
+            }
+
+            #[test]
+            fn wildcard_closure_in_a_call() {
+                foo(|_,| assert_eq!(x, x), |y| y);
+            }
+
+            #[test]
+            fn wildcard_closures_in_both_operands() {
+                assert_eq!(apply(|_,| 1), apply(|_,| 1));
+            }
+        ''')
+        self.assertEqual(self.lint_rows(tests.name), [
+            (3, "self-compare"), (8, "self-compare"), (13, "self-compare"), (18, "self-compare"),
+        ])
+
+    def test_rust_malformed_closures_stay_syntax_errors(self):
+        # why: Padding a comma must not turn invalid closure syntax into a valid tree.
+        # catches: Repairing a closure that ends without a parameter, or reading swallowed code as
+        # parameters without an error.
+        for closure in ("|,| 1", "|x,,| x", "|x, ,| x", "|mut,| 1", "|,| a(x, x), |y| y",
+                        "foo(|mut,| a(x, x), |y| y)"):
+            with self.subTest(closure=closure):
+                source = self.write("malformed.rs", "fn f() { let c = " + closure + "; }\n")
+                self.assertEqual(self.rust_tree(source)["errors"], [1])
+                self.assertEqual(self.lint_rows(source.name), [(1, "parse-error")])
 
     def test_common_rules_and_suppression(self):
         # WHY: an empty iterator and an independently demonstrated recorder differ.
