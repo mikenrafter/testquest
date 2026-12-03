@@ -46,7 +46,7 @@ RUNNERS = {
         r"ClassNotFoundException|NoClassDefFoundError)|Tests run:.*\bErrors: [1-9]",
         rf"\b{ASSERTION}\b",
         r"Tests run: [1-9]\d*, Failures: 0, Errors: 0|\[\s*[1-9]\d* tests successful\s*\]"
-        r"|\b[1-9]\d* tests? completed\b",
+        r"|^OK \([1-9]\d* tests?\)$|\b[1-9]\d* tests? completed\b",
     ),
 }
 

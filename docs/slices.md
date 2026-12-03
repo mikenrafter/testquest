@@ -100,9 +100,19 @@ detects changes present at a comparison point.
 | Rust libtest | `module::test` | Assertion panic and test-result summaries |
 | Node test, Jest, Vitest | Full test title | Assertion diagnostics and test totals |
 | Dart package:test | Test name | Expected and actual values, load errors, and expanded summary |
-| JUnit | Test or method name | Assertion exceptions, build errors, and test totals |
+| JUnit | `package.Class.method` for Java and the test or method name for Kotlin | Assertion exceptions, build errors, and test totals |
 
 A successful process with zero tests or missing runner evidence fails the check.
+For Java fault patches, put a `// catches: DESCRIPTION [patch: PATH]` comment
+inside the test method and run `tq catches --engine ast-grep` with a test
+command. Nested Java classes use the JVM name `Outer$Inner`. Gradle accepts
+the selector as `--tests {test}`. Configure its
+test logging to include full exceptions and emit a summary such as
+`1 test completed` on success. For JUnit Platform Console, a wrapper can convert
+the last dot in the selector to `#` for `--select-method`. If the wrapper needs
+to compile the Java sources first, pass the compiler command in
+`--build-cmd`. Each source copy builds and runs independently.
+
 For a custom assertion message, keep the runner's assertion marker in the
 output so tq can distinguish it from another error.
 

@@ -1,4 +1,5 @@
 from contextlib import chdir
+from functools import partial
 import hashlib
 import io
 import os
@@ -78,7 +79,7 @@ def build_failure(command, directory, environment):
     return None
 
 
-def replay(base, patch, command, temp, environment, *, build=None):
+def replay(base, patch, command, temp, environment, *, build=None, run_test=None):
     try:
         path = relative_patch(base, patch)
     except ValueError as error:
@@ -95,13 +96,21 @@ def replay(base, patch, command, temp, environment, *, build=None):
         shutil.copytree(base, baseline, symlinks=True)
         if build and (failure := build_failure(build, baseline, environment)) is not None:
             return "error", f"Baseline build failed. {failure}"
-        clean, error = invoke(command, baseline, environment)
-        if not clean or clean.returncode:
-            detail = error or (clean.stderr or clean.stdout).strip()
-            return "error", f"Baseline did not pass. {detail}"
+        if run_test:
+            clean = run_test(baseline)
+            if clean.outcome != "pass":
+                return "error", f"Baseline did not pass. {clean.detail}"
+        else:
+            clean, error = invoke(command, baseline, environment)
+            if not clean or clean.returncode:
+                detail = error or (clean.stderr or clean.stdout).strip()
+                return "error", f"Baseline did not pass. {detail}"
 
         if build and (failure := build_failure(build, mutant, environment)) is not None:
             return "error", f"Mutant build failed. {failure}"
+        if run_test:
+            result = run_test(mutant)
+            return {"assertion": "red", "pass": "green", "error": "error"}[result.outcome], result.detail
         result, error = invoke(command, mutant, environment)
         if not result:
             return "error", error
@@ -140,6 +149,16 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 is_c = path.suffix in C_LANGUAGES
                 if is_c and (build_template is None or command is None):
                     status, detail = "error", "C fault replay requires --build-cmd and a test executable in --cmd."
+                elif path.suffix == ".java":
+                    from .test_runner import Runner
+
+                    if command is None or not any("{test}" in part for part in template):
+                        status, detail = "error", "Java fault replay requires --cmd with a {test} placeholder."
+                    else:
+                        run_junit = partial(Runner(command).run, path=path, selector=test)
+                        build = [part.replace("{test}", test) for part in build_template] if build_template else None
+                        status, detail = replay(base, patch.strip(), [], temp, environment,
+                                                build=build, run_test=run_junit)
                 else:
                     argv = [part.replace("{test}", test) for part in template]
                     build = [part.replace("{test}", test) for part in build_template] if is_c else None
