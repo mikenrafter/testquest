@@ -373,6 +373,8 @@ The ast-grep engine reports a Rust assertion whose condition starts with `let`, 
 
 Run the compiler on the test. Rework the check into a plain `assert!` or `assert_eq!` when `tq` should read its operands.
 
+**Known gap.** If a let-form assertion sits inside a block passed to another macro, such as `assert_eq!`, `vec!`, or a helper macro, `tq` may report the advisory on the wrong line or omit it. The assertion still counts as a check.
+
 ## Witness and diagnostic rules
 
 ### `missing-witness`
