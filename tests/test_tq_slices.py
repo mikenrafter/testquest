@@ -318,6 +318,45 @@ class SliceTools(TqCase):
         self.assertEqual((row["mutant"], row["outcome"]), ("M-031", "killed"))
         self.assertEqual(row["tests"][0]["mutated"]["classifier"], "rust-libtest")
 
+    @unittest.skipUnless(shutil.which("rustc"), "requires rustc")
+    def test_rust_slice_replays_a_pin_after_a_trailing_closure_comma(self):
+        # why: A valid closure elsewhere in a pinned file must not prevent fault replay.
+        # catches: Fixing only lint discovery and leaving the mutant parser on the damaged tree.
+        self.write("lib.rs", """
+            fn count(items: &[u8]) -> usize {
+                let adjust = |
+                    total: usize,
+                    extra: usize,
+                | -> usize {
+                    total + extra
+                };
+                // tq-mutant M-031 boundary assumes=A-02 killed-by=last_item
+                // | adjust(items.len(), 1)
+                adjust(items.len(), 0)
+            }
+
+            #[test]
+            fn last_item() {
+                // catches: M-031
+                assert_eq!(count(&[1, 2]), 2);
+            }
+        """)
+        self.write("run_rust.py", """
+            import subprocess
+            import sys
+
+            subprocess.run(["rustc", "--test", "lib.rs", "-o", "suite"], check=True)
+            sys.exit(subprocess.run(["./suite", "--exact", sys.argv[1]]).returncode)
+        """)
+        self.commit("Rust slice with a closure")
+        command = f"{shlex.quote(sys.executable)} run_rust.py {{test}}"
+        output = self.run_tq("slice", "check", 1, "--base", self.base, "--after-green",
+                             "--json", command=command, code=(0, 1))
+        self.assertEqual(json.loads(output)["reasons"], [])
+        row, = self.events()
+        self.assertEqual((row["mutant"], row["outcome"]), ("M-031", "killed"))
+        self.assertEqual(row["tests"][0]["mutated"]["classifier"], "rust-libtest")
+
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_typescript_native_runner_distinguishes_assertion_from_import_error(self):
         check = subprocess.run(["node", "--experimental-strip-types", "--version"], capture_output=True)

@@ -1,9 +1,11 @@
 """Exercise the optional parser through lint and changed-test inventory."""
 import importlib.util
 import json
+import subprocess
+import sys
 import unittest
 
-from test_tq import TqCase
+from test_tq import ROOT, TqCase
 
 
 @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
@@ -30,6 +32,60 @@ class AstGrepLint(TqCase):
             }
         ''')
         self.assertEqual(self.lint_rows(path.name), [(8, "self-compare")])
+
+    def test_rust_closure_parameters_and_body_keep_their_boundaries(self):
+        # why: The Rust grammar can read a closing pipe as the start of an or-pattern
+        # and lose later tests or report spurious syntax errors.
+        # catches: Ignoring errors or repairing only explicitly typed block closures.
+        source = self.write("closures.rs", '''
+            fn exercise() {
+                let typed = move |
+                    (left, right): (u32, u32),
+                    bias: u32, // 🦀 Keep this comment and its source range.
+                | -> u32 {
+                    left + right + bias
+                };
+                let applied = use_two(1, || 2);
+                let nested = apply(1, |x,| move |y,| x + y);
+                let bits = |x,| x | 1;
+                let pattern = |(1 | 2, y),| y;
+                let untouched = r#",| and ||"#;
+            }
+
+            #[test]
+            fn checks_the_next_function() {
+                assert_eq!(sum(2, 3), 5);
+            }
+        ''')
+        result = subprocess.run([sys.executable, "-c", """
+import json
+import sys
+from pathlib import Path
+from tq_rules.ast_grep import Syntax, query, syntax_errors
+
+source = Path(sys.argv[1]).read_text()
+syntax = Syntax.parse(source, "rust")
+
+def body_text(closure):
+    span = closure.field("body").range()
+    return syntax.source[span.start.index:span.end.index]
+
+print(json.dumps({
+    "errors": syntax_errors(syntax.root, missing=True),
+    "bodies": [body_text(node) for node in query(syntax.root, "closure_expression")],
+    "comments": [[comment.line, comment.column, comment.text] for comment in syntax.comments()],
+    "strings": [node.text() for node in query(syntax.root, "raw_string_literal")],
+}))
+""", str(source)], cwd=ROOT, check=True, capture_output=True, text=True)
+        tree = json.loads(result.stdout)
+        self.assertEqual(tree["errors"], [])
+        self.assertEqual(tree["bodies"], [
+            "{\n        left + right + bias\n    }",
+            "2", "move |y,| x + y", "x + y", "x | 1", "y",
+        ])
+        self.assertEqual(tree["comments"], [[4, 19, "🦀 Keep this comment and its source range."]])
+        self.assertEqual(tree["strings"], ['r#",| and ||"#'])
+        self.assertEqual(self.lint_rows(source.name), [])
 
     def test_common_rules_and_suppression(self):
         # WHY: an empty iterator and an independently demonstrated recorder differ.
