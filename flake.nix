@@ -36,6 +36,7 @@
               runHook preCheck
               export HOME=$TMPDIR
               export TQ_RUST_GRAMMAR=${rust-grammar}/parser
+              export TQ_TEST_UNPATCHED_RUST_GRAMMAR=${pkgs.tree-sitter-grammars.tree-sitter-rust}/parser
               git config --global user.name check
               git config --global user.email check@localhost
               python3 -I -m unittest discover -s tests

@@ -139,8 +139,8 @@ print(json.dumps({
         # why: Padding a comma must not turn invalid closure syntax into a valid tree.
         # catches: Repairing a closure that ends without a parameter, or reading swallowed code as
         # parameters without an error.
-        for closure in ("|,| 1", "|x,,| x", "|x, ,| x", "|mut,| 1", "|,| a(x, x), |y| y",
-                        "foo(|mut,| a(x, x), |y| y)"):
+        for closure in ("|,| 1", "|x,,| x", "|x, ,| x", "|mut,| 1", "|ref,| 1", "|x, mut,| x",
+                        "|,| a(x, x), |y| y", "foo(|mut,| a(x, x), |y| y)"):
             with self.subTest(closure=closure):
                 source = self.write("malformed.rs", "fn f() { let c = " + closure + "; }\n")
                 self.assertEqual(self.rust_tree(source)["errors"], [1])
@@ -192,7 +192,7 @@ print(json.dumps({
         # why: An assertion whose operands tq cannot read must not pass lint silently.
         # catches: Recording an unreadable assert_eq! as incomplete without a gating finding.
         for macro in ("assert!", "assert_eq!", "assert_ne!", "debug_assert!", "debug_assert_eq!",
-                      "debug_assert_ne!", "prop_assert_eq!"):
+                      "debug_assert_ne!", "prop_assert!", "prop_assert_eq!", "prop_assert_ne!"):
             with self.subTest(macro=macro):
                 source = self.write("unreadable.rs", f'''
                     #[test]
@@ -221,6 +221,76 @@ print(json.dumps({
             }
         ''')
         self.assertEqual(self.lint_rows(source.name), [(11, "self-compare")])
+
+    def test_rust_let_pattern_assertions_are_not_parse_errors(self):
+        # why: assert2's `assert!(let Pat = expr)` takes a pattern, like assert_matches!.
+        # catches: Gating a valid assert2 let-form, or exempting every assertion that merely starts with `let`.
+        source = self.write("let_forms.rs", '''
+            use assert2::assert;
+            #[test]
+            fn t() {
+                assert!(let Some(x) = foo());
+                debug_assert!(let Ok(_) = foo());
+                assert2::assert!(let [a, ..] = items());
+                assert!(letter() == letter());
+            }
+        ''')
+        self.assertEqual(self.lint_rows(source.name), [(7, "self-compare")])
+        for form in ("prop_assert!(let Some(x) = foo());", "assert!(let_ready() 1);"):
+            with self.subTest(form=form):
+                source = self.write("let_gated.rs", f"#[test]\nfn t() {{\n    {form}\n}}\n")
+                self.assertEqual(self.lint_rows(source.name), [(3, "parse-error")])
+
+    def test_rust_empty_raw_strings_in_assertions_are_readable(self):
+        # why: A raw string's empty content is a zero-width leaf in valid Rust.
+        # catches: Rejecting the reparsed assertion arguments, or the whole file in the pin parser.
+        source = self.write("raw_empty.rs", '''
+            #[test]
+            fn t() {
+                assert_eq!(render(), r#""#);
+                assert!(render() == r"");
+                assert_eq!(render(), br"");
+                assert_eq!(render(), br#""#);
+                assert_eq!(render(), cr"");
+                assert_eq!(render(), cr#""#);
+                assert_eq!(get_items(), vec![r""]);
+                prop_assert_eq!(foo(x), r#""#);
+                for x in vec![r""] { assert!(valid(x)); }
+                assert_eq!(x, x);
+            }
+        ''')
+        self.assertEqual(self.lint_rows(source.name), [(12, "self-compare")])
+        result = subprocess.run([sys.executable, "-c", """
+import sys
+from pathlib import Path
+from tq_rules.pinned_mutants import parse_error, syntax_tree
+
+path = Path(sys.argv[1])
+source = path.read_text()
+print(repr(parse_error(source, path, syntax_tree(source, path))))
+""", str(source)], cwd=ROOT, check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout.strip(), "''")
+
+    def test_rust_empty_generics_and_eof_doc_comments_are_valid(self):
+        # why: `<>` and a doc comment that ends the file without a newline leave zero-width leaves in valid Rust.
+        # catches: Reporting every zero-width leaf as a parse error instead of only a missing name.
+        generics = self.write("generics.rs", '''
+            fn f<>() {}
+            struct S<>;
+            impl<> S {}
+            #[test]
+            fn t() {
+                f::<>();
+                let v = Vec::<>::new();
+                assert_eq!(Vec::<>::new().len(), 0);
+                assert_eq!(v, v);
+            }
+        ''')
+        outer = self.repo / "outer.rs"
+        outer.write_text("#[test]\nfn t() { assert!(ready()); }\n///")
+        inner = self.repo / "inner.rs"
+        inner.write_text("//!")
+        self.assertEqual(self.lint_rows(generics.name, outer.name, inner.name), [(9, "self-compare")])
 
     def test_common_rules_and_suppression(self):
         # WHY: an empty iterator and an independently demonstrated recorder differ.
