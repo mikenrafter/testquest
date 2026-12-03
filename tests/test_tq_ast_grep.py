@@ -222,49 +222,64 @@ print(json.dumps({
         ''')
         self.assertEqual(self.lint_rows(source.name), [(11, "self-compare")])
 
-    def test_rust_let_pattern_assertions_are_not_parse_errors(self):
-        # why: assert2's `assert!(let Pat = expr)` takes a pattern, like assert_matches!.
-        # catches: Gating a valid assert2 let-form, or exempting every assertion that merely starts with `let`.
+    def lint_findings(self, name, code=(0,)):
+        """Findings as (line, rule, level, message). The exit status must be one of `code`."""
+        rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", name, code=code))["findings"]
+        return [(row["line"], row["rule"], row["level"], row["message"]) for row in rows]
+
+    def test_rust_let_form_assertions_get_one_advisory_and_do_not_gate(self):
+        # why: tq does not read assert2's `let` form, so it says so instead of vouching for or rejecting it.
+        # catches: Parsing the let condition by hand, which gates valid forms and passes malformed ones silently.
+        advisory = (3, "let-form-unchecked", "advisory", "advisory: assert2 let-form not checked")
+        forms = (
+            "assert2::assert!(let _);", "assert2::assert!(let _ = );", "assert2::assert!(let);",
+            "assert2::assert!(let Some(x) = Some(1) || x > 0);",
+            "assert2::assert!(let Flags { ready: true, .. } = Flags { ready: checked && enabled, text: \"\" });",
+            "assert2::assert!(let Flags { text: \"&&\", .. } = flags(), \"operator\");",
+            "assert2::assert!(let Flags { ready, .. } = Flags { ready: enabled, text: \"\" } && ready);",
+            "assert!(let Some(x) = foo());", "debug_assert!(let Ok(_) = foo());",
+            "assert2::assert!(let [a, ..] = items());",
+            "assert!(let Some(x) = foo(), \"no value from {}\", \"foo\");",
+            "assert2::assert!(let Some(x) = Some(1), /* no message */);",
+            "assert2::assert!(let Some(x) = Some(42) && let Some(y) = Some(x + 1));",
+            "assert!(let Some(x) = foo() && x > 1, \"chained {}\", x);",
+            "assert2::assert!(let true = (true || false));",
+            "prop_assert!(let Some(x) = foo());", "std::assert!(let _);", "core::debug_assert!(let Some(x) = foo());",
+            "assert_eq!(let, let);", "assert!(let == 1);", "debug_assert!(let = foo());",
+            "assert2::assert!(let Some(x): Option<i32> = Some(1));",
+            "assert2::assert!(let Some(x) = Some(1) else { return; });",
+            "assert2::assert!(let Some(x) = Some(1), ,);",
+        )
+        for form in forms:
+            with self.subTest(form=form):
+                source = self.write("let_form.rs", f"#[test]\nfn t() {{\n    {form}\n}}\n")
+                self.assertEqual(self.lint_findings(source.name), [advisory])
+
+    def test_rust_let_form_advisory_names_each_assertion_and_leaves_other_assertions_alone(self):
+        # why: Each unchecked assertion is reported at its own line, and a name that merely starts with `let` is not one.
+        # catches: Reporting once per file, crediting an assertion beside a let form, or matching the `let` prefix.
         source = self.write("let_forms.rs", '''
-            use assert2::assert;
             #[test]
             fn t() {
-                assert!(let Some(x) = foo());
-                debug_assert!(let Ok(_) = foo());
-                assert2::assert!(let [a, ..] = items());
-                assert!(let Some(x) = foo(), "no value from {}", "foo");
-                assert2::assert!(let Some(x) = Some(1), /* no message */);
-                assert2::assert!(let Some(x) = Some(42) && let Some(y) = Some(x + 1));
-                assert!(let Some(x) = foo() && x > 1, "chained {}", x);
-                assert!(let Some(x) = Foo { n: 1 }.opt(), "a struct literal is no if-condition");
+                assert2::assert!(let Some(x) = foo());
                 assert!(letter() == letter());
+                assert2::assert!(let _);
             }
         ''')
-        self.assertEqual(self.lint_rows(source.name), [(12, "self-compare")])
-
-    def test_rust_let_pattern_assertions_need_one_complete_let_condition(self):
-        # why: assert2 takes `let PATTERN = EXPR`, chained with `&&`, then an optional message; nothing else.
-        # catches: Treating any text that parses as a let statement as a valid condition, which accepts `let Some(x)`.
-        for form in ("prop_assert!(let Some(x) = foo());", "assert!(let_ready() 1);",
-                     "assert!(let Some(x) = );", "assert!(let Some(x) foo());", "debug_assert!(let = foo());",
-                     "assert!(let Some(x) = foo() 1);",
-                     "std::assert!(let Some(x) = foo());", "core::debug_assert!(let Some(x) = foo());",
-                     "assert2::assert!(let Some(x));", "assert2::assert!(let Some(x): Option<i32> = Some(1));",
-                     "assert2::assert!(let Some(x) = Some(1) else { return; });",
-                     "assert2::assert!(let Some(x) = Some(1), ,);",
-                     "assert2::assert!(let Some(x) = Some(1) && let Some(y));",
-                     "assert2::assert!(let Some(x) = Some(1) {} if true);",
-                     "assert2::assert!(let Some(x) = Some(1) {} else);"):
-            with self.subTest(form=form):
-                source = self.write("let_gated.rs", f"#[test]\nfn t() {{\n    {form}\n}}\n")
-                self.assertEqual(self.lint_rows(source.name), [(3, "parse-error")])
+        message = "advisory: assert2 let-form not checked"
+        self.assertEqual(self.lint_findings(source.name, code=(1,)), [
+            (3, "let-form-unchecked", "advisory", message),
+            (4, "self-compare", "error", "Assertion compares the same expression on both sides."),
+            (5, "let-form-unchecked", "advisory", message)])
+        self.assertIn("let_forms.rs:3 let-form-unchecked advisory: assert2 let-form not checked",
+                      self.tq("lint", "--engine", "ast-grep", source.name, code=(1,)))
 
     def test_rust_recovered_zero_width_leaves_are_parse_errors(self):
         # why: Error recovery fills a missing type or semicolon with a zero-width leaf and leaves no ERROR node.
         # catches: Accepting a zero-width leaf by its kind instead of by the valid context it sits in.
         statements = ("assert!(accepts(|x: &,| true));", "assert!(ready::<,>());", "assert!({ let _ = 1 });",
                       "assert!(ready::<u8,>() && size::<Vec<,>>() > 0);", "let r: & = &1;",
-                      "let v: Vec<,> = Vec::new();", "let _ = 1", "assert!(let == 1);")
+                      "let v: Vec<,> = Vec::new();", "let _ = 1")
         for statement in statements:
             with self.subTest(statement=statement):
                 source = self.write("recovered.rs", f"#[test]\nfn t() {{\n    assert!(ready());\n    {statement}\n}}\n")
