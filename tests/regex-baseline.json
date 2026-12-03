@@ -15,8 +15,6 @@
   "lint": 15,
   "pinned_mutants": 13,
   "risk": 2,
-  "rust": 16,
-  "rust_guard": 1,
   "slice_commands": 7,
   "test_runner": 9,
   "witness": 1

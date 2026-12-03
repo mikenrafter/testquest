@@ -176,6 +176,18 @@ class RegexBanTests(unittest.TestCase):
     def test_removed_absence_closure_imports_no_regex(self):
         self.assert_regex_free("removed_absence")
 
+    # WHY (slice 03): owner Q-32, "all rust parsing": the 3,045-line regex Rust reader. Scope per Q-36: stop at
+    #      lint.py and the modules every language shares (RUST_BAN_STOPS).
+    # catches: rust.py kept with its regexes, or a Rust-only helper it imports (rust_guard, a new rust_* module)
+    #          using one. Deleting rust.py passes.
+    def test_rust_reader_closure_imports_no_regex(self):
+        self.assert_regex_free("rust", RUST_BAN_STOPS)
+
+    # WHY (slice 03): owner Q-32, "all rust parsing"; scope per Q-36.
+    # catches: rust_guard keeping its regex Cargo/Rust scanning.
+    def test_rust_guard_closure_imports_no_regex(self):
+        self.assert_regex_free("rust_guard", RUST_BAN_STOPS)
+
     # WHY (slice 03): owner Q-32, "all rust parsing"; scope per Q-36.
     # catches: ast_grep_rust_oracles matching node text with regexes instead of the tree.
     def test_ast_grep_rust_oracles_closure_imports_no_regex(self):
