@@ -31,6 +31,7 @@ RULES = {
     "removed-absence",
     "self-compare",
     "self-derived-expected",
+    "source-reading",
     "swallowed-assertion",
     "too-deep",
     "unawaited-navigation",
@@ -1086,6 +1087,668 @@ class LintTests(TqCase):
         """)
 
         self.assertEqual(self.removed_absence_rows("HEAD"), [("test_panels.py", 4, "error")])
+
+    def test_lint_since_flags_removed_rust_name_in_same_file_as_test_module(self):
+        # WHY: an in-file cfg(test) module shares a source file with product code.
+        # catches: M-149 excluding all text in a Rust file just because it also contains tests
+        self.git("init", "-q")
+        source = self.write("lib.rs", """
+            pub fn render() -> &'static str { "retired-banner" }
+
+            #[cfg(test)]
+            mod tests {
+                use super::render;
+
+                #[test]
+                fn removes_banner() {
+                    assert!(render().contains("retired-banner"));
+                }
+
+                #[test]
+                fn expects_hidden_sample() {
+                    assert!(!render().contains("never-shipped"));
+                }
+            }
+        """)
+        self.commit("Ship the old banner and in-file tests")
+        source.write_text(source.read_text().replace('str { "retired-banner" }', 'str { "active-banner" }')
+                          .replace('assert!(render().contains', 'assert!(!render().contains'))
+        self.commit("Replace the banner")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
+
+    def test_lint_since_keeps_rust_tests_with_double_negation_and_nonempty_checks(self):
+        # WHY: an assertion that proves a value is true or nonempty is a positive control.
+        # catches: M-150 treating double negation as absence, M-151 treating a negated emptiness check as absence
+        self.git("init", "-q")
+        source = self.write("lib.rs", """
+            pub fn render() -> &'static str { "retired-banner" }
+        """)
+        self.commit("Ship the old banner")
+        source.write_text(textwrap.dedent("""
+            pub fn render() -> &'static str { "active-banner" }
+
+            #[cfg(test)]
+            mod tests {
+                use super::render;
+
+                #[test]
+                fn only_checks_absence() {
+                    assert!(!render().contains("retired-banner"));
+                }
+
+                #[test]
+                fn also_checks_truth() {
+                    assert!(!render().contains("retired-banner"));
+                    let active = render().contains("active-banner");
+                    assert!(!!active);
+                }
+
+                #[test]
+                fn also_checks_nonempty() {
+                    assert!(!render().contains("retired-banner"));
+                    assert!(!render().is_empty());
+                }
+            }
+        """).lstrip("\n"))
+        self.commit("Replace the banner and test the current result")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
+
+    def test_lint_gates_python_product_text_checks_but_allows_rendered_output(self):
+        # WHY: a Python source substring can exist without the behavior ever running.
+        # catches: M-152 missing Python source text reads, M-153 categorizing source reading as advisory
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+            from renderer import render
+
+            def test_source_spelling():
+                assert "dashboard" in Path("renderer.py").read_text()
+
+            def test_runtime_output():
+                assert render() == "dashboard"
+
+            def test_reads_source_without_asserting_on_it():
+                source = Path("renderer.py").read_text()
+                assert render() == "dashboard"
+        """)
+
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(4, "error")])
+
+    def test_lint_distinguishes_python_product_ast_from_fixture_and_data_reads(self):
+        # WHY: assertions on an AST derived from product code still inspect the implementation.
+        # catches: M-154 missing AST or open reads, M-155 classifying authored fixtures, fixture directories, or data as product
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("fixtures/example.py", "def sample(): pass\n")
+        self.write("golden.json", '{"panel": "dashboard"}\n')
+        self.write("test_renderer.py", """
+            import ast
+            from pathlib import Path
+
+            def test_product_ast():
+                with open("renderer.py") as source:
+                    node = ast.parse(source.read())
+                assert node.body[0].name == "render"
+
+            def test_test_owned_source(tmp_path):
+                fixture = tmp_path / "input.py"
+                fixture.write_text("def sample(): pass")
+                assert ast.parse(fixture.read_text()).body[0].name == "sample"
+
+            def test_committed_fixture():
+                assert ast.parse(Path("fixtures/example.py").read_text()).body[0].name == "sample"
+
+            def test_non_code_data():
+                assert "dashboard" in Path("golden.json").read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(4, "error")])
+
+    def test_lint_suppresses_intended_source_parity_check(self):
+        # WHY: intended SDK parity checks use the normal gating-rule exemption and retain an audit row.
+        # catches: M-156 ignoring an allow comment or discarding its suppressed row
+        self.write("endpoints.py", "routes = ['/dashboard']\n")
+        self.write("test_sdk.py", """
+            from pathlib import Path
+
+            def test_sdk_endpoint_parity():  # tq: allow source-reading intentional SDK endpoint parity
+                assert "/dashboard" in Path("endpoints.py").read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_sdk.py", "--json"))
+        self.assertEqual([row for row in output["findings"] if row["rule"] == "source-reading"], [])
+        self.assertEqual([(row["line"], row["rule"]) for row in output["suppressed"]],
+                         [(3, "source-reading")])
+
+    def test_lint_since_reports_source_reading_and_removed_absence_together(self):
+        # WHY: one test can inspect product source and only assert that a retired name is gone.
+        # catches: M-157 suppressing either rule when both apply to the same test
+        self.git("init", "-q")
+        self.write("renderer.py", "def legacy_banner(): return 'old'\n")
+        self.commit("Ship the legacy banner")
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+
+            def test_old_banner_is_gone():
+                assert "legacy_banner" not in Path("renderer.py").read_text()
+        """)
+        self.commit("Replace the banner")
+
+        output = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(1,)))
+        self.assertEqual(sorted((row["line"], row["rule"], row["level"]) for row in output["findings"]
+                                if row["rule"] in {"removed-absence", "source-reading"}),
+                         [(3, "removed-absence", "error"), (3, "source-reading", "error")])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_gates_typescript_product_reads_and_ast_assertions(self):
+        # WHY: both text and AST assertions can inspect TypeScript implementation instead of running it.
+        # catches: M-158 missing fs.readFileSync checks, M-159 missing compiler AST assertions, M-160 flagging TypeScript fixture or data reads
+        self.write("renderer.ts", 'export const render = () => "dashboard";\n')
+        self.write("__fixtures__/example.ts", "export const sample = 1;\n")
+        self.write("golden.json", '{"title": "dashboard"}\n')
+        self.write("renderer.test.ts", """
+            import {expect, test} from "vitest";
+            import * as fs from "node:fs";
+            import * as ts from "typescript";
+            import {render} from "./renderer";
+
+            test("checks product text", () => {
+                expect(fs.readFileSync("renderer.ts", "utf8")).toContain("dashboard");
+            });
+
+            test("checks product AST", () => {
+                const source = fs.readFileSync("renderer.ts", "utf8");
+                const ast = ts.createSourceFile("renderer.ts", source, ts.ScriptTarget.Latest);
+                expect(ast.statements).toHaveLength(1);
+            });
+
+            test("checks runtime output", () => {
+                expect(render()).toBe("dashboard");
+            });
+
+            test("checks fixture and data", () => {
+                expect(fs.readFileSync("__fixtures__/example.ts", "utf8")).toContain("sample");
+                expect(fs.readFileSync("golden.json", "utf8")).toContain("dashboard");
+            });
+        """)
+
+        output = json.loads(self.tq("lint", "renderer.test.ts", "--engine", "ast-grep", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(6, "error"), (10, "error")])
+
+    def test_lint_gates_rust_included_and_read_product_source(self):
+        # WHY: Rust compile-time includes and runtime file reads can both expose source for assertions.
+        # catches: M-161 missing include_str!, M-162 missing fs::read_to_string, M-163 flagging Rust fixture or data reads
+        self.write("renderer.rs", 'pub fn render() -> &\'static str { "dashboard" }\n')
+        self.write("fixtures/example.rs", "pub fn sample() {}\n")
+        self.write("golden.txt", "dashboard\n")
+        self.write("lib.rs", """
+            mod renderer;
+            #[cfg(test)]
+            mod tests {
+                use super::renderer::render;
+                use std::fs;
+
+                #[test]
+                fn checks_included_source() {
+                    assert!(include_str!("renderer.rs").contains("dashboard"));
+                }
+
+                #[test]
+                fn checks_read_source() {
+                    let source = fs::read_to_string("renderer.rs").unwrap();
+                    assert!(source.contains("dashboard"));
+                }
+
+                #[test]
+                fn checks_output_and_fixtures() {
+                    assert_eq!(render(), "dashboard");
+                    assert!(include_str!("fixtures/example.rs").contains("sample"));
+                    assert!(fs::read_to_string("golden.txt").unwrap().contains("dashboard"));
+                }
+            }
+        """)
+
+        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(8, "error"), (13, "error")])
+
+    def test_lint_since_bounds_rust_test_evidence_in_base_and_current_files(self):
+        # WHY: test modules do not supply evidence, but product code after a test module still does.
+        # catches: M-164 truncating a Rust file at its first test module, M-165 excluding only inspected current test spans, M-166 missing compound or inner test cfg
+        self.git("init", "-q")
+        product = self.write("lib.rs", """
+            pub fn render() -> &'static str { "retired-banner" }
+
+            #[cfg(all(test, unix))]
+            mod history {
+                const OLD: &str = "test-only-token";
+            }
+
+            pub fn footer() -> &'static str { "surviving-footer" }
+        """)
+        self.write("other.rs", """
+            mod nested {
+                #[cfg(any(test, feature = "examples"))]
+                mod fixtures {
+                    const MARKER: &str = "retired-banner";
+                }
+            }
+        """)
+        inner = self.write("checks.rs", '#![cfg(test)]\nconst SAMPLE: &str = "inner-only-token";\n')
+        self.commit("Ship banner, footer, and Rust test-only markers")
+
+        inner.unlink()
+        product.write_text(textwrap.dedent("""
+            pub fn render() -> &'static str { "active-banner" }
+
+            #[cfg(test)]
+            mod checks {
+                use super::{footer, render};
+
+                #[test]
+                fn retired_banner() {
+                    assert!(!render().contains("retired-banner"));
+                }
+
+                #[test]
+                fn test_only_token() {
+                    assert!(!render().contains("test-only-token"));
+                }
+
+                #[test]
+                fn inner_only_token() {
+                    assert!(!render().contains("inner-only-token"));
+                }
+
+                #[test]
+                fn footer_survives() {
+                    assert!(!footer().contains("surviving-footer"));
+                }
+            }
+
+            pub fn footer() -> &'static str { "surviving-footer" }
+        """).lstrip("\n"))
+        self.commit("Replace banner and exercise the evidence boundaries")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 8, "error")])
+
+    def test_lint_tracks_python_source_values_through_locals_and_reflection(self):
+        # WHY: readings bound to locals or obtained through inspect still inspect implementation when asserted on.
+        # catches: M-167 requiring inline Path reads or an AST call with open, M-168 missing inspect.getsource, M-169 flagging a read unused by assertions
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            import inspect
+            from pathlib import Path
+            from renderer import render
+
+            def test_path_local():
+                path = "renderer.py"
+                text = Path(path).read_text()
+                assert "dashboard" in text
+
+            def test_open_plain_text():
+                with open("renderer.py") as source:
+                    assert "dashboard" in source.read()
+
+            def test_inspected_source():
+                assert "dashboard" in inspect.getsource(render)
+
+            def test_reads_but_checks_output():
+                with open("renderer.py") as source:
+                    text = source.read()
+                assert render() == "dashboard"
+
+            def test_dynamic_path(path):
+                assert "dashboard" in Path(path).read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(5, "error"), (10, "error"), (14, "error")])
+
+    def test_lint_classifies_python_read_paths_by_extension_and_directory(self):
+        # WHY: fixture status is a path-component boundary and markup is product source.
+        # catches: M-170 exempting fixture substrings or missing testdata/, M-171 treating HTML as data or YAML and CSV as code
+        self.write("fixture_loader.py", "def load(): return 'ready'\n")
+        self.write("templates/index.html", "<h1>Dashboard</h1>\n")
+        self.write("testdata/example.py", "def sample(): pass\n")
+        self.write("config.yaml", "port: 8080\n")
+        self.write("rates.csv", "currency,rate\nusd,1\n")
+        self.write("test_paths.py", """
+            from pathlib import Path
+
+            def test_product_module():
+                assert "ready" in Path("fixture_loader.py").read_text()
+
+            def test_product_markup():
+                assert "Dashboard" in Path("templates/index.html").read_text()
+
+            def test_fixture():
+                assert "sample" in Path("testdata/example.py").read_text()
+
+            def test_yaml():
+                assert "8080" in Path("config.yaml").read_text()
+
+            def test_csv():
+                assert "usd" in Path("rates.csv").read_text()
+        """)
+
+        output = json.loads(self.tq("lint", "test_paths.py", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(3, "error"), (6, "error")])
+
+    def test_lint_source_reading_requires_valid_rule_specific_allow(self):
+        # WHY: gating source-reading follows the normal allow syntax and stays independent of other rules.
+        # catches: M-172 accepting short reasons or suppressions addressed to a different rule
+        self.git("init", "-q")
+        self.write("renderer.py", "def legacy_banner(): return 'old'\n")
+        self.commit("Ship the legacy banner")
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+
+            def test_short_reason():  # tq: allow source-reading parity check
+                assert "dashboard" in Path("renderer.py").read_text()
+
+            def test_other_rule():  # tq: allow removed-absence legacy banner must never ship
+                assert "legacy_banner" not in Path("renderer.py").read_text()
+        """)
+        self.commit("Replace the banner")
+
+        output = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(1,)))
+        self.assertEqual(sorted((row["line"], row["rule"], row["level"]) for row in output["findings"]
+                                if row["rule"] in {"source-reading", "invalid-suppression"}),
+                         [(3, "invalid-suppression", "error"), (3, "source-reading", "error"),
+                          (6, "source-reading", "error")])
+        self.assertEqual([(row["line"], row["rule"]) for row in output["suppressed"]],
+                         [(6, "removed-absence")])
+
+    def test_lint_source_reading_keeps_tq_tests_clean(self):
+        # WHY: tq's own tests legitimately read temporary fixtures and data.
+        # catches: M-173 reporting source-reading on tq's own fixture checks
+        self.tq("rules", "source-reading")
+        engines = ["legacy"]
+        if importlib.util.find_spec("ast_grep_py"):
+            engines.append("ast-grep")
+        for engine in engines:
+            with self.subTest(engine=engine):
+                output = json.loads(self.tq("lint", ROOT / "tests", "--engine", engine,
+                                            "--json", code=(0, 1)))
+                self.assertEqual([row for row in output["findings"] if row["rule"] == "source-reading"], [])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_tracks_typescript_compiler_and_imported_reads_to_assertions(self):
+        # WHY: a compiler can read product source directly, while an unused read proves nothing about an assertion.
+        # catches: M-174 missing direct compiler reads, M-175 missing named file reads, M-176 flagging unused TypeScript reads, M-177 using fixture substrings or incomplete data exemptions
+        self.write("fixture_loader.ts", 'export const render = () => "dashboard";\n')
+        self.write("testdata/sample.ts", "export const sample = 1;\n")
+        self.write("page.html", "<h1>Dashboard</h1>\n")
+        self.write("config.yaml", "port: 8080\n")
+        self.write("renderer.test.ts", """
+            import {expect, test} from "vitest";
+            import {readFileSync} from "node:fs";
+            import * as fs from "node:fs";
+            import * as ts from "typescript";
+            import {render} from "./fixture_loader";
+
+            test("asserts on a compiler program", () => {
+                const program = ts.createProgram(["fixture_loader.ts"], {});
+                expect(program.getSourceFile("fixture_loader.ts")!.statements).toHaveLength(1);
+            });
+
+            test("asserts on an imported file reader", () => {
+                expect(readFileSync("fixture_loader.ts", "utf8")).toContain("dashboard");
+            });
+
+            test("checks markup source", () => {
+                expect(readFileSync("page.html", "utf8")).toContain("Dashboard");
+            });
+
+            test("reads product source without checking it", () => {
+                const source = fs.readFileSync("fixture_loader.ts", "utf8");
+                expect(render()).toBe("dashboard");
+            });
+
+            test("checks fixture and data", () => {
+                expect(readFileSync("testdata/sample.ts", "utf8")).toContain("sample");
+                expect(readFileSync("config.yaml", "utf8")).toContain("8080");
+            });
+
+            test("checks only whose path is supplied", () => {
+                const path = getFixturePath();
+                expect(readFileSync(path, "utf8")).toContain("dashboard");
+            });
+        """)
+
+        output = json.loads(self.tq("lint", "renderer.test.ts", "--engine", "ast-grep", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(7, "error"), (12, "error"), (16, "error")])
+
+    def test_lint_tracks_rust_syn_input_and_ignores_reads_unused_by_assertions(self):
+        # WHY: parsed Rust source is implementation evidence, but a separate runtime assertion remains independent.
+        # catches: M-178 missing syn parse provenance, M-179 flagging unused Rust reads
+        self.write("renderer.rs", 'pub fn render() -> &\'static str { "dashboard" }\n')
+        self.write("testdata/sample.rs", "pub fn fixture() {}\n")
+        self.write("lib.rs", """
+            mod renderer;
+
+            #[cfg(test)]
+            mod tests {
+                use super::renderer::render;
+                use std::fs;
+
+                #[test]
+                fn asserts_on_syn_output() {
+                    let syntax = syn::parse_file(include_str!("renderer.rs")).unwrap();
+                    assert_eq!(syntax.items.len(), 1);
+                }
+
+                #[test]
+                fn reads_without_using_source_in_assertions() {
+                    let source = fs::read_to_string("renderer.rs").unwrap();
+                    assert_eq!(render(), "dashboard");
+                }
+
+                #[test]
+                fn parses_fixture() {
+                    let syntax = syn::parse_file(include_str!("testdata/sample.rs")).unwrap();
+                    assert_eq!(syntax.items.len(), 1);
+                }
+            }
+        """)
+
+        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(9, "error")])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_preserves_escape_text_when_literal_matches_deleted_path(self):
+        # WHY: a normalized path match cannot hide current evidence for the literal escape spelling.
+        # catches: M-180 searching only normalized spelling in the deleted-path branch
+        self.git("init", "-q")
+        retained = self.write("public/x00.css", "body {}")
+        removed = self.write("public/legacy.css", "body {}")
+        self.commit("Ship two assets")
+        retained.unlink()
+        removed.unlink()
+        self.write("redirects.txt", r"public\x00.css")
+        self.write("assets.test.ts", r"""
+            import {expect, test} from "vitest";
+
+            test("checks the escape spelling", () => {
+                expect(render()).not.toContain("public\x00.css");
+            });
+
+            test("checks the retired path", () => {
+                expect(render()).not.toContain("public/legacy.css");
+            });
+        """)
+        self.assertEqual(self.removed_absence_rows("HEAD", "--engine", "ast-grep"),
+                         [("assets.test.ts", 7, "error")])
+
+    def test_history_inventory_handles_empty_column_bounded_span(self):
+        # WHY: a stale parser span must not break the inventory of valid sibling tests.
+        # catches: M-181 indexing a column-bounded span with no lines
+        from unittest.mock import patch
+        from tq_rules import history
+        from tq_rules.source import Test
+
+        path = Path("suite.rs")
+        stable = Test("stable", "stable", 1, 1, 1, qualified="stable", span_columns=(0, 6))
+        stale = Test("stale", "stale", 5, 5, 6, qualified="stale", span_columns=(0, 8))
+        with patch.object(history, "scan_blobs", return_value=[(path, [stable, stale], [], ["stable"])]):
+            try:
+                versions = history.inventory(self.repo, {path: "blob"})
+            except IndexError as error:
+                self.fail(f"An empty test span interrupted inventory: {error}")
+
+        self.assertIn("suite.rs::stable", versions)
+
+    def test_lint_since_keeps_rust_product_modules_guarded_by_not_test(self):
+        # WHY: code guarded by not(test) belongs to the product build even next to test-only modules.
+        # catches: M-182 treating negated test cfg as a test-only span
+        self.git("init", "-q")
+        source = self.write("lib.rs", """
+            #[cfg(not(test))]
+            mod product {
+                pub const BANNER: &str = "release-banner";
+            }
+
+            #[cfg(test)]
+            mod checks {
+                const SAMPLE: &str = "test-banner";
+            }
+        """)
+        self.commit("Ship the release code and a test sample")
+        source.write_text(textwrap.dedent("""
+            #[cfg(test)]
+            mod checks {
+                #[test]
+                fn checks_release_banner() {
+                    assert!(!render().contains("release-banner"));
+                }
+
+                #[test]
+                fn checks_test_banner() {
+                    assert!(!render().contains("test-banner"));
+                }
+            }
+        """).lstrip("\n"))
+        self.commit("Remove the release banner and sample")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("lib.rs", 4, "error")])
+
+    def test_lint_gates_python_tokenize_open_used_by_assertions(self):
+        # WHY: tokenize.open reads product source without a built-in open or Path read.
+        # catches: M-183 missing tokenize.open as a product source read
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("testdata/example.py", "def sample(): pass\n")
+        self.write("test_tokens.py", """
+            import tokenize
+
+            def test_product_tokens():
+                with tokenize.open("renderer.py") as source:
+                    tokens = list(tokenize.generate_tokens(source.readline))
+                assert any(token.string == "render" for token in tokens)
+
+            def test_fixture_tokens():
+                with tokenize.open("testdata/example.py") as source:
+                    tokens = list(tokenize.generate_tokens(source.readline))
+                assert any(token.string == "sample" for token in tokens)
+        """)
+
+        output = json.loads(self.tq("lint", "test_tokens.py", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(3, "error")])
+
+    def test_lint_distinguishes_static_python_fixture_written_in_same_test(self):
+        # WHY: a literal code path is exempt when the test writes its fixture there.
+        # catches: M-186 ignoring writes to statically resolved source paths
+        self.write("renderer.py", "def render(): return 'dashboard'\n")
+        self.write("test_renderer.py", """
+            from pathlib import Path
+
+            def test_generated_source():
+                fixture = Path("generated_demo.py")
+                fixture.write_text("greeting = 'hello'")
+                assert "hello" in fixture.read_text()
+
+            def test_product_source():
+                assert "dashboard" in Path("renderer.py").read_text()
+        """)
+        output = json.loads(self.tq("lint", "test_renderer.py", "--json", code=(1,)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(8, "error")])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_gates_ast_grep_reads_of_product_paths(self):
+        # WHY: ast-grep can open product files directly without a filesystem read in the test.
+        # catches: M-184 missing ast-grep findInFiles product reads
+        self.write("renderer.ts", 'export const render = () => "dashboard";\n')
+        self.write("testdata/example.ts", "export const sample = 1;\n")
+        self.write("renderer.test.ts", """
+            import {expect, test} from "vitest";
+            import {findInFiles, Lang} from "@ast-grep/napi";
+
+            test("checks product syntax", async () => {
+                const count = await findInFiles(Lang.TypeScript, {
+                    paths: ["renderer.ts"],
+                    matcher: { rule: { kind: "arrow_function" } },
+                }, () => {});
+                expect(count).toBe(1);
+            });
+
+            test("checks fixture syntax", async () => {
+                const count = await findInFiles(Lang.TypeScript, {
+                    paths: ["testdata/example.ts"],
+                    matcher: { rule: { kind: "variable_declarator" } },
+                }, () => {});
+                expect(count).toBe(1);
+            });
+        """)
+
+        output = json.loads(self.tq("lint", "renderer.test.ts", "--engine", "ast-grep", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(4, "error")])
+
+    def test_lint_follows_rust_source_read_through_same_module_helper(self):
+        # WHY: moving a source read into a helper does not turn it into a behavior assertion.
+        # catches: M-185 ignoring source-returning Rust helpers when checking assertions
+        self.write("renderer.rs", 'pub fn render() -> &\'static str { "dashboard" }\n')
+        self.write("lib.rs", """
+            mod renderer;
+
+            #[cfg(test)]
+            mod tests {
+                use super::renderer::render;
+
+                fn implementation() -> String {
+                    std::fs::read_to_string("renderer.rs").unwrap()
+                }
+
+                #[test]
+                fn checks_helper_source() {
+                    assert!(implementation().contains("dashboard"));
+                }
+
+                #[test]
+                fn calls_helper_but_checks_output() {
+                    let _source = implementation();
+                    assert_eq!(render(), "dashboard");
+                }
+            }
+        """)
+
+        output = json.loads(self.tq("lint", "lib.rs", "--json", code=(0, 1)))
+        self.assertEqual([(row["line"], row["level"]) for row in output["findings"]
+                          if row["rule"] == "source-reading"], [(12, "error")])
 
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.

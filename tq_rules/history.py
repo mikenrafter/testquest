@@ -17,7 +17,7 @@ from .source import scan_paths
 PHASES = {"red", "green", "white-box", "re-derivation", "hardening", "review-fix", "bug-fix"}
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 FILE_DIFF = re.compile(rb"^(?=diff --git )", re.MULTILINE)
-NEW_PATH = re.compile(rb"^(?:\+\+\+ b/|rename to )(.+)$", re.MULTILINE)
+NEW_PATH = re.compile(rb"^(?:\+\+\+ b/|rename to |copy to )(.+?)\t?$", re.MULTILINE)
 CLAIM = re.compile(r"\bCLAIM\(([^)]+)\)")
 
 
@@ -111,7 +111,9 @@ class ChangedTests:
             return []
         old, blob = self.changed[relative]
         paths = [relative] if old == relative else [old, relative]
-        patch = repo.git(self.repository, "--literal-pathspecs", "diff", "--find-renames", "--break-rewrites", "--no-color",
+        # Pin the prefixes and quoting: user settings such as diff.noprefix change the headers parsed below.
+        patch = repo.git(self.repository, "-c", "core.quotePath=false", "--literal-pathspecs", "diff",
+                         "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--break-rewrites", "--no-color",
                          "--no-ext-diff", "--no-textconv", "--no-indent-heuristic", "-U0",
                          self.ref, "--", *map(str, paths))
         hunks = [tuple(int(value or b"1") for value in groups)
@@ -157,7 +159,7 @@ def inventory(repository, files):
             claim = next((match.group(1) for comment in comments if test.owns_inventory_comment(comment)
                           and (match := CLAIM.search(comment.text))), None)
             span = lines[test.start - 1:test.end]
-            if test.span_columns is not None:
+            if test.span_columns is not None and span:
                 first, last = test.span_columns
                 span[-1] = span[-1][:last]
                 span[0] = span[0][first:]

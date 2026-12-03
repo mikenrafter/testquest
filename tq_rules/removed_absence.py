@@ -42,12 +42,14 @@ MIN_LITERAL = 4
 # Changelog-style documents. Known miss, accepted: a doc named newsletter.md also matches.
 CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release)[^.]*(?:\.(?:md|rst|txt|adoc))?", re.IGNORECASE)
 TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py|tests\.py")
-TEST_DIRECTORIES = {"fixtures", "testdata", "__fixtures__", "__tests__"}
+FIXTURE_DIRECTORIES = {"fixtures", "testdata", "__fixtures__"}
+TEST_DIRECTORIES = FIXTURE_DIRECTORIES | {"__tests__"}
 
 
 def is_test_path(path):
-    """Test files by name (including Django's tests.py) or by living in a test data or Jest directory."""
-    return bool(TEST_FILENAME.fullmatch(path.name)) or not TEST_DIRECTORIES.isdisjoint(path.parts[:-1])
+    """Test files by name (including Django's tests.py), or in a test data, Jest or Cargo tests directory."""
+    return (bool(TEST_FILENAME.fullmatch(path.name)) or not TEST_DIRECTORIES.isdisjoint(path.parts[:-1])
+            or (path.suffix == ".rs" and "tests" in path.parts[:-1]))  # Cargo integration tests
 
 
 class RemovedNames:
@@ -86,20 +88,34 @@ class RemovedNames:
                      if name == path or name.endswith("/" + path)
                      or name.startswith(path + "/") or f"/{path}/" in name]
             if known:
+                # The text may survive as the path spelling or exactly as written (an escape such as `\x00`).
                 return not any((self.repository / name).exists() for name in known) and not (
-                    self.has_evidence(text) or self.has_evidence(text, "--untracked"))
+                    self.current_evidence(text) or self.current_evidence(raw))
+        # Backslashes are only path separators for the path match above; searched text stays as written.
+        return self.has_evidence(raw, self.ref, prefix=self.ref + ":") and not self.current_evidence(raw)
+
+    def current_evidence(self, text):
         # `git grep --untracked` also applies ignore rules to tracked files, so the working
         # tree takes two searches: tracked files (ignored or not), then untracked unignored ones.
-        # Backslashes are only path separators for the path match above; searched text stays as written.
-        return self.has_evidence(raw, self.ref, prefix=self.ref + ":") and not (
-            self.has_evidence(raw) or self.has_evidence(raw, "--untracked"))
+        return self.has_evidence(text) or self.has_evidence(text, "--untracked")
 
     def is_evidence(self, path, *, base=False):
         # A base file that became a test (even edited) was never product evidence.
         if base and is_test_path(self.renamed_to.get(path, path)):
             return False
-        return (path not in self.inspected and not is_test_path(path)
+        # A Rust file can hold product code and its tests; has_evidence blanks the test items.
+        return ((path not in self.inspected or path.suffix == ".rs") and not is_test_path(path)
                 and not CHANGELOG_FILENAME.fullmatch(path.name))
+
+    def outside_rust_tests(self, path, text, prefix):
+        if prefix:
+            source = repo.git(self.repository, "show", prefix + path.as_posix()).decode("utf-8", "replace")
+        else:
+            try:
+                source = (self.repository / path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+        return text in without_rust_tests(source)
 
     def has_evidence(self, text, *source, prefix=""):
         try:
@@ -108,8 +124,14 @@ class RemovedNames:
             if error.returncode == 1:
                 return False
             raise
-        return any(self.is_evidence(Path(os.fsdecode(name).removeprefix(prefix)), base=bool(prefix))
-                   for name in found.split(b"\0") if name)
+        for name in found.split(b"\0"):
+            if not name:
+                continue
+            path = Path(os.fsdecode(name).removeprefix(prefix))
+            if self.is_evidence(path, base=bool(prefix)) and (
+                    path.suffix != ".rs" or self.outside_rust_tests(path, text, prefix)):
+                return True
+        return False
 
 
 def literal_path(node):
@@ -261,6 +283,73 @@ def python_test(source_tree, test):
     return exact[0] if exact else None
 
 
+RUST_ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[\s*((?:\w+\s*::\s*)*\w+)")
+RUST_TEST_ATTRIBUTES = {"test", "rstest", "test_case", "bench"}
+RUST_NOT = re.compile(r"\bnot\s*\(")
+RUST_TEST_NAME = re.compile(r"\btest\b")
+
+
+def rust_test_predicate(predicate):
+    """True when a cfg predicate holds for test builds: `test` appears outside any `not(...)`."""
+    while match := RUST_NOT.search(predicate):
+        predicate = predicate[:match.start()] + predicate[closing(predicate, match.end() - 1) + 1:]
+    return bool(RUST_TEST_NAME.search(predicate))
+
+
+def rust_item_end(masked, start):
+    depth = 0
+    for index in range(start, len(masked)):
+        char = masked[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0 and char == "}":
+                return index + 1
+        elif char == ";" and depth == 0:
+            return index + 1
+    return len(masked)
+
+
+def without_rust_tests(text):
+    """Blank test code: items under a test-build `cfg` or a test attribute, nested modules, or the file."""
+    masked, _ = mask(text, rust=True)
+    blanked = list(text)
+
+    def blank(start, stop):
+        for index in range(start, stop):
+            if blanked[index] != "\n":
+                blanked[index] = " "
+
+    for match in RUST_ATTRIBUTE.finditer(masked):
+        name = re.sub(r"\s+", "", match[2]).rsplit("::", 1)[-1]
+        if name == "cfg":
+            opener = masked.find("(", match.end())
+            if opener < 0 or not rust_test_predicate(masked[opener + 1:closing(masked, opener)]):
+                continue
+        elif name not in RUST_TEST_ATTRIBUTES or match[1]:
+            continue
+        bracket = closing(masked, masked.find("[", match.start()))
+        if match[1]:
+            depth = masked.count("{", 0, match.start()) - masked.count("}", 0, match.start())
+            if depth <= 0:
+                blank(0, len(masked))
+                break
+            stop, level = len(masked), 0
+            for index in range(bracket, len(masked)):
+                if masked[index] == "{":
+                    level += 1
+                elif masked[index] == "}":
+                    level -= 1
+                    if level < 0:
+                        stop = index
+                        break
+            blank(match.start(), stop)
+        else:
+            blank(match.start(), rust_item_end(masked, bracket + 1))
+    return "".join(blanked)
+
+
 def mask(text, rust):
     """Blank comments and string contents, keeping offsets. Return the mask and string ranges."""
     out, strings = list(text), []
@@ -299,10 +388,14 @@ def mask(text, rust):
             blank(i + 1, min(j, n), "_")
             i = j + 1
         elif rust and char == "'":
+            # A char literal is blanked so a brace or quote inside it cannot move a boundary.
             if after == "\\":
-                end = text.find("'", i + 2)
-                i = n if end < 0 else end + 1
+                end = text.find("'", i + 3)
+                end = n if end < 0 else end
+                blank(i + 1, end, "_")
+                i = end + 1
             elif text[i + 2:i + 3] == "'":
+                blank(i + 1, i + 2, "_")
                 i += 3
             else:
                 i += 1
@@ -424,9 +517,11 @@ def rust_assertions(text):
         elif kind is None and args:
             expression = args[0].strip()
             compact = expression.replace(" ", "")
-            if expression.startswith("!") and not expression.startswith("!="):
+            bangs = len(compact) - len(compact.lstrip("!"))
+            if bangs % 2 and not expression.startswith("!="):
                 absent = not compact.endswith(RUST_POSITIVE) and "matches!" not in compact
             else:
+                compact = compact[bangs:]
                 absent = compact.endswith(RUST_POSITIVE[:2]) or bool(re.search(r"\.len\(\)==0$", compact))
         else:
             absent = False

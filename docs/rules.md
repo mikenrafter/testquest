@@ -65,7 +65,20 @@ Flags a test whose every check says that a name, path or markup the change remov
 
 **Why it can pass on broken code.** Any implementation that lacks the old thing passes, including one that does nothing. The check says nothing about the replacement.
 
-A literal counts as removed when it names a path in the base revision that no longer exists, or text that appeared in a non-test file at base and is absent from all non-test files in the working tree. On a clean working tree, a name still present at HEAD in a non-test file never flags. Files named `*_test.*` or `*_tests.*` count as test files for any extension, including product files such as `load_test.yaml` or `ab_test.py`. Files named `*.test.*` or `*.spec.*` count as test files only for JavaScript and TypeScript extensions, so `openapi.spec.yaml` is still evidence. A name that never existed in the base revision, a check on an input ("an invalid packet writes nothing") and a test that also asserts a value the code computes are not flagged.
+A literal counts as removed in one of two ways:
+
+- **A path.** It names a path in the base revision that no longer exists, and its text, as a path or exactly as written, survives in no evidence file in the working tree. Deleting `plugins/beta` does not retire the name `beta` while `flags.py` still contains it.
+- **Text.** It occurred in an evidence file at base and occurs in no evidence file in the working tree. On a clean working tree, a name still present at HEAD in an evidence file never flags.
+
+Evidence is what proves a name is still in use, and it is the same on both sides:
+
+- Tracked files count even when Git ignores them (a committed `dist/` file, or one matched by `.git/info/exclude`). Untracked ignored files, such as build output, never count. A file force-added to the index counts.
+- Test files never count. These are files named `test_*.py`, `*_test.*`, `*_tests.*`, `conftest.py` or `tests.py` (Django); `*.test.*` and `*.spec.*` for JavaScript and TypeScript only, so `openapi.spec.yaml` is still evidence; anything under `fixtures/`, `testdata/`, `__fixtures__/` or `__tests__/`; Rust files under a `tests/` directory (Cargo integration tests); and the tests the scan selected.
+- A base file that the change renames to a test name, even with edits, was never product evidence, while a renamed product file stays evidence. A new file at the old path does not change that.
+- In a Rust file, items under a test-build `#[cfg(...)]` (`cfg(test)`, `all(test, ..)`, `any(test, ..)`, but not `not(test)`), items with a test attribute such as `#[test]`, and a file-wide inner `#![cfg(test)]` do not count. Product code in the same file still does.
+- Changelog-style documents do not count: names starting with `CHANGELOG`, `NEWS`, `HISTORY` or `RELEASE` (any case, any directory) with no extension or `.md`, `.rst`, `.txt` or `.adoc`. Other Markdown counts, and so does product code such as `history.py` or `release.ts`. A document named `newsletter.md` is also skipped, which is a known miss.
+
+A literal under four characters, a literal with a newline or a NUL byte, a name that never existed in the base revision, a check on an input ("an invalid packet writes nothing") and a test that also asserts a value the code computes are not flagged.
 
 Bad:
 
@@ -82,6 +95,34 @@ def test_theme_uses_the_modern_stylesheet():
 ```
 
 **Exemptions.** Exempt when the absence is the contract itself, such as a file that must not ship. Suppress with `# tq: allow removed-absence REASON`.
+
+### `source-reading`
+
+Flags a test that reads the text of a product source file, or parses it into a syntax tree, and asserts on what it finds. It reads Python (`Path(...).read_text()`, `open(...)`, `tokenize.open`, `io.open`, `inspect.getsource`, `ast.parse` of those), TypeScript and JavaScript (`readFileSync`, `readFile`, `ts.createSourceFile`, `ts.createProgram`, `findInFiles`) and Rust (`include_str!`, `include_bytes!`, `fs::read_to_string`, `fs::read`, also under `tokio::` and `async_std::`, and `syn::parse_file`) tests.
+
+**Why it can pass on broken code.** A spelling in a file says nothing about whether the code runs. An implementation that contains the text but never executes it passes, and a correct rewrite that spells it differently fails.
+
+A read counts when the path is a literal (or a constant of the same test) naming code or markup, such as `.py`, `.ts`, `.rs`, `.html`, `.css`, `.sql` or `.sh`, and an assertion uses the value that was read or a syntax tree built from it. A read the assertions never use does not flag. These do not flag: a file the test writes itself, a file under `fixtures/`, `testdata/` or `__fixtures__/`, data such as JSON, YAML, CSV, TXT or images, and a path the test cannot resolve, such as a parameter or a helper's return value. The one helper that is followed is a Rust function in test code of the same file (under a test `cfg` or a test attribute, or in a test file under the path rules above, judged from the repository root) whose body reads product source: a test that asserts on its result reads source. A product function that embeds a file with `include_str!` is behaviour, not a helper. A read at module scope or in `setUpClass` that a test asserts on is not followed. The finding sits on the test's header line, where `# tq: allow source-reading REASON` goes.
+
+**Rust.** Rust findings gate like the others. Rust is read with regular expressions, not a parser, so expect more false positives there than in Python or TypeScript; mark an intended read with the allow comment.
+
+Bad:
+
+```python
+def test_banner_spelling():
+    assert "dashboard" in Path("renderer.py").read_text()
+```
+
+Fix:
+
+```python
+def test_banner_renders():
+    assert render() == "dashboard"
+```
+
+**Relation to `removed-absence`.** A test that reads source to assert that a retired name is gone matches both rules, and `tq lint --since` reports both rows on the same line. Fixing the read (calling the code) usually removes both; each rule is suppressed on its own, so an allow for one does not hide the other.
+
+**Exemptions.** Exempt when the source is the contract, such as a parity check between a hand-written SDK and its endpoints, or reflection over types. Suppress with `# tq: allow source-reading REASON` with a reason of at least three words, for example `# tq: allow source-reading SDK methods must match endpoint routes`.
 
 ### `const-truth`
 

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from itertools import groupby
 import re
 
-from . import removed_absence
+from . import removed_absence, source_reading
 from .rules import RULES, fix_for
 from .source import CollectionControls, finding, scan_paths
 
@@ -407,6 +407,8 @@ def find(paths, *, select=None, owners=None, parser=None):
             if test.issue_messages:
                 for issue, message in test.issue_messages.items():
                     messages.setdefault(issue, []).append(message)
+        for test in source_reading.hits(path, tests):
+            issues.add((test.line, "source-reading"))
         selected = selected_tests.get(path)
         if removed is not None and selected:
             for test, gone in removed_absence.hits(removed, path, selected):
@@ -416,9 +418,10 @@ def find(paths, *, select=None, owners=None, parser=None):
         file_rows = []
         for line, name in sorted(issues):
             rule = RULES[name]
-            prefix = "advisory: " if rule.level == "advisory" else ""
+            level = rule.level
+            prefix = "advisory: " if level == "advisory" else ""
             for message in messages.get((line, name), (rule.message,)):
-                file_rows.append(finding(path, line, name, prefix + message, rule.level))
+                file_rows.append(finding(path, line, name, prefix + message, level))
         allows = suppression_notes(path, comments, file_rows)
         apply_suppressions(file_rows, allows)
         if select is None:
