@@ -2,20 +2,20 @@
 
 A path is "removed" when the base revision has it and the working tree no longer does.
 Text is "removed" when it occurs outside tests at base and no longer does. Python tests
-are read with `ast`. TypeScript, JavaScript and Rust tests are read from their source text
-with strings and comments masked. Other languages are not inspected.
+are read with `ast`. TypeScript, JavaScript and Rust tests are read with ast-grep. Other languages are not inspected.
 """
 
 import ast
 import os
 from pathlib import Path
-import re
 import subprocess
 
 from . import repo
+from .test_source import FileReader, call_name, is_test_path, own_nodes, python_test
+from .test_syntax import (RUST_ASSERTIONS, js_assertion_root, js_call, js_expect_chain, language_of, literals,
+                          parse, rust_calls, rust_functions, rust_test_regions, rust_test_site, string_text, walk)
 
 
-EMPTY_JS = {"false", "null", "undefined", "[]", "{}", "''", '""'}
 JS_ABSENT = {"toBeNull", "toBeUndefined", "toBeFalsy", "toBeHidden", "toBeEmptyDOMElement",
              "toBeEmpty", "false", "null", "undefined", "empty", "falsy", "notExist"}
 JS_LENGTH = {"toHaveLength", "toHaveCount", "lengthOf", "length", "size"}
@@ -34,22 +34,14 @@ PY_EQUAL_METHODS = {"assertEqual", "assertEquals", "assertListEqual", "assertTup
 MISSING_ERRORS = {"AttributeError", "ImportError", "ModuleNotFoundError", "FileNotFoundError",
                   "NameError"}
 COUNTS = ("len", "count", "size")
-JS_STATEMENT = re.compile(r"(?<![\w$.])(?:(expect)|assert(?:\.(\w+))?)\s*\(")
-JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
-RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
-RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
 MIN_LITERAL = 4
-# Changelog-style documents. Known miss, accepted: a doc named newsletter.md also matches.
-CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release)[^.]*(?:\.(?:md|rst|txt|adoc))?", re.IGNORECASE)
-TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py|tests\.py")
-FIXTURE_DIRECTORIES = {"fixtures", "testdata", "__fixtures__"}
-TEST_DIRECTORIES = FIXTURE_DIRECTORIES | {"__tests__"}
 
 
-def is_test_path(path):
-    """Test files by name (including Django's tests.py), or in a test data, Jest or Cargo tests directory."""
-    return (bool(TEST_FILENAME.fullmatch(path.name)) or not TEST_DIRECTORIES.isdisjoint(path.parts[:-1])
-            or (path.suffix == ".rs" and "tests" in path.parts[:-1]))  # Cargo integration tests
+def is_changelog(path):
+    name = path.name.lower()
+    stem, dot, extension = name.partition(".")
+    return stem.startswith(("changelog", "news", "history", "release")) and (
+        not dot or extension in {"md", "rst", "txt", "adoc"})
 
 
 class RemovedNames:
@@ -103,9 +95,9 @@ class RemovedNames:
         # A base file that became a test (even edited) was never product evidence.
         if base and is_test_path(self.renamed_to.get(path, path)):
             return False
-        # A Rust file can hold product code and its tests; has_evidence blanks the test items.
+        # A Rust file can hold product code and its tests; has_evidence searches the product regions.
         return ((path not in self.inspected or path.suffix == ".rs") and not is_test_path(path)
-                and not CHANGELOG_FILENAME.fullmatch(path.name))
+                and not is_changelog(path))
 
     def outside_rust_tests(self, path, text, prefix):
         if prefix:
@@ -115,7 +107,13 @@ class RemovedNames:
                 source = (self.repository / path).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 return False
-        return text in without_rust_tests(source)
+        syntax = parse(source, "rust")
+        stop = 0
+        for begin, end in rust_test_regions(syntax.root):
+            if stop <= begin and text in source[stop:begin]:
+                return True
+            stop = max(stop, end)
+        return text in source[stop:]
 
     def has_evidence(self, text, *source, prefix=""):
         try:
@@ -204,11 +202,6 @@ def python_absent(node):
     return False
 
 
-def call_name(call):
-    func = call.func
-    return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-
-
 def python_call(call):
     name = call_name(call)
     args = call.args
@@ -246,16 +239,6 @@ def names_in(nodes):
     return found
 
 
-def own_nodes(function):
-    pending = list(function.body)
-    while pending:
-        node = pending.pop()
-        yield node
-        for child in ast.iter_child_nodes(node):
-            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                pending.append(child)
-
-
 def python_assertions(function):
     """Return (absence?, literals) for each check, or None when a check is not recognised."""
     found = []
@@ -277,165 +260,26 @@ def python_assertions(function):
     return found
 
 
-def python_test(source_tree, test):
-    exact = [node for node in ast.walk(source_tree)
-             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno == test.line]
-    return exact[0] if exact else None
+def js_count(node):
+    return node is not None and any(
+        part.kind() in {"identifier", "property_identifier"}
+        and (part.text() in {"length", "size"} or "count" in part.text()) for part in walk(node))
 
 
-RUST_ATTRIBUTE = re.compile(r"#\s*(!?)\s*\[\s*((?:\w+\s*::\s*)*\w+)")
-RUST_TEST_ATTRIBUTES = {"test", "rstest", "test_case", "bench"}
-RUST_NOT = re.compile(r"\bnot\s*\(")
-RUST_TEST_NAME = re.compile(r"\btest\b")
+def js_empty(node):
+    from .ast_grep import children
+
+    return node is not None and (node.kind() in {"false", "null", "undefined"}
+                                 or node.kind() in {"array", "object"} and not children(node)
+                                 or string_text(node) == "")
 
 
-def rust_test_predicate(predicate):
-    """True when a cfg predicate holds for test builds: `test` appears outside any `not(...)`."""
-    while match := RUST_NOT.search(predicate):
-        predicate = predicate[:match.start()] + predicate[closing(predicate, match.end() - 1) + 1:]
-    return bool(RUST_TEST_NAME.search(predicate))
+def js_zero(node):
+    return node is not None and node.kind() == "number" and node.text() == "0"
 
 
-def rust_item_end(masked, start):
-    depth = 0
-    for index in range(start, len(masked)):
-        char = masked[index]
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-            if depth == 0 and char == "}":
-                return index + 1
-        elif char == ";" and depth == 0:
-            return index + 1
-    return len(masked)
-
-
-def without_rust_tests(text):
-    """Blank test code: items under a test-build `cfg` or a test attribute, nested modules, or the file."""
-    masked, _ = mask(text, rust=True)
-    blanked = list(text)
-
-    def blank(start, stop):
-        for index in range(start, stop):
-            if blanked[index] != "\n":
-                blanked[index] = " "
-
-    for match in RUST_ATTRIBUTE.finditer(masked):
-        name = re.sub(r"\s+", "", match[2]).rsplit("::", 1)[-1]
-        if name == "cfg":
-            opener = masked.find("(", match.end())
-            if opener < 0 or not rust_test_predicate(masked[opener + 1:closing(masked, opener)]):
-                continue
-        elif name not in RUST_TEST_ATTRIBUTES or match[1]:
-            continue
-        bracket = closing(masked, masked.find("[", match.start()))
-        if match[1]:
-            depth = masked.count("{", 0, match.start()) - masked.count("}", 0, match.start())
-            if depth <= 0:
-                blank(0, len(masked))
-                break
-            stop, level = len(masked), 0
-            for index in range(bracket, len(masked)):
-                if masked[index] == "{":
-                    level += 1
-                elif masked[index] == "}":
-                    level -= 1
-                    if level < 0:
-                        stop = index
-                        break
-            blank(match.start(), stop)
-        else:
-            blank(match.start(), rust_item_end(masked, bracket + 1))
-    return "".join(blanked)
-
-
-def mask(text, rust):
-    """Blank comments and string contents, keeping offsets. Return the mask and string ranges."""
-    out, strings = list(text), []
-    i, n = 0, len(text)
-
-    def blank(start, end, fill):
-        for index in range(start, end):
-            if out[index] != "\n":
-                out[index] = fill
-
-    while i < n:
-        char, after = text[i], text[i + 1:i + 2]
-        if char == "/" and after == "/":
-            end = text.find("\n", i)
-            end = n if end < 0 else end
-            blank(i, end, " ")
-            i = end
-        elif char == "/" and after == "*":
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end + 2
-            blank(i, end, " ")
-            i = end
-        elif rust and char == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and (
-                match := re.compile(r'r(#*)"').match(text, i)):
-            closing = '"' + match[1]
-            end = text.find(closing, match.end())
-            end = n if end < 0 else end
-            strings.append((match.end(), end))
-            blank(match.end(), end, "_")
-            i = end + len(closing)
-        elif char in "\"`" or (char == "'" and not rust):
-            j = i + 1
-            while j < n and text[j] != char:
-                j += 2 if text[j] == "\\" else 1
-            strings.append((i + 1, min(j, n)))
-            blank(i + 1, min(j, n), "_")
-            i = j + 1
-        elif rust and char == "'":
-            # A char literal is blanked so a brace or quote inside it cannot move a boundary.
-            if after == "\\":
-                end = text.find("'", i + 3)
-                end = n if end < 0 else end
-                blank(i + 1, end, "_")
-                i = end + 1
-            elif text[i + 2:i + 3] == "'":
-                blank(i + 1, i + 2, "_")
-                i += 3
-            else:
-                i += 1
-        else:
-            i += 1
-    return "".join(out), strings
-
-
-def closing(masked, opener):
-    depth = 0
-    for index in range(opener, len(masked)):
-        char = masked[index]
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-            if depth == 0:
-                return index
-    return len(masked) - 1
-
-
-def split_top(masked, start, end):
-    parts, depth, last = [], 0, start
-    for index in range(start, end):
-        char = masked[index]
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-        elif char == "," and depth == 0:
-            parts.append(masked[last:index].strip())
-            last = index + 1
-    tail = masked[last:end].strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
-def literals_between(text, strings, start, end):
-    return [text[a:b] for a, b in strings if start <= a and b <= end]
+def js_equal_absence(subject, argument):
+    return js_empty(argument) or (js_zero(argument) and js_count(subject))
 
 
 def js_matcher_absent(names, subject, argument):
@@ -444,118 +288,139 @@ def js_matcher_absent(names, subject, argument):
         return False
     inner_absent = matcher in JS_ABSENT
     if matcher in JS_LENGTH:
-        inner_absent = argument == "0" or (matcher in {"length", "size"} and argument == "")
+        inner_absent = js_zero(argument) or (matcher in {"length", "size"} and argument is None)
     elif matcher in JS_EQUAL:
-        inner_absent = argument in EMPTY_JS or (
-            argument == "0" and bool(re.search(r"\.(?:length|size)\b|count", subject))
-        )
+        inner_absent = js_equal_absence(subject, argument)
     return not inner_absent if "not" in names else inner_absent
 
 
-def js_assertions(text):
-    masked, strings = mask(text, rust=False)
-    found = []
-    for match in JS_STATEMENT.finditer(masked):
-        opener = match.end() - 1
-        end = closing(masked, opener)
-        if match[1]:
-            subject = masked[opener + 1:end]
-            names, position = [], end + 1
-            while name := JS_NAME.match(masked, position):
-                args = None
-                position = name.end()
-                if paren := re.compile(r"\s*\(").match(masked, position):
-                    stop = closing(masked, paren.end() - 1)
-                    args = masked[paren.end():stop].strip()
-                    position = stop + 1
-                names.append((name[1], args))
-            argument = next((args for _, args in reversed(names) if args is not None), "") or ""
-            span = (opener, position)
-            absent = js_matcher_absent([name for name, _ in names], subject, argument)
+def js_assertions(node):
+    from .ast_grep import opposite, unwrap
+
+    for check in walk(node):
+        if check.kind() != "call_expression" or not (kind := js_assertion_root(check)):
+            continue
+        name, receiver, args = js_call(check)
+        subject = unwrap(args[0]) if args else None
+        argument = unwrap(args[1]) if len(args) > 1 else None
+        if kind == "expect":
+            names, matcher_args, chain = js_expect_chain(check)
+            absent = js_matcher_absent(names, subject, unwrap(matcher_args[0]) if matcher_args else None)
+            parts = [chain]
+        elif kind == "should":
+            verb = string_text(subject)
+            if verb is None:
+                continue
+            absent = verb.startswith("not.") and js_matcher_absent(verb.split("."), receiver, argument)
+            parts = [check]
         else:
-            name, span = match[2] or "ok", (opener, end)
-            args = split_top(masked, opener + 1, end)
-            if name == "ok":
-                absent = bool(args) and args[0].startswith("!") and not args[0].startswith(("!=", "!!"))
-            elif name in ASSERT_EQUAL and len(args) >= 2:
-                absent = args[1] in EMPTY_JS or (args[1] == "0" and bool(re.search(r"length|size|count", args[0])))
+            if name in {"assert", "ok"}:
+                negated = opposite(subject)
+                absent = negated is not None and opposite(negated) is None
+            elif name in ASSERT_EQUAL:
+                absent = js_equal_absence(subject, argument)
             else:
                 absent = name in ASSERT_ABSENT
-        found.append((absent, literals_between(text, strings, *span)))
-    for match in re.finditer(r"\.should\(\s*(['\"`])", masked):
-        start = match.end()
-        verb = text[start:text.find(match[1], start)]
-        begin = max(masked.rfind(";", 0, match.start()), masked.rfind("\n", 0, match.start()))
-        opener = masked.index("(", match.start())
-        end = closing(masked, opener)
-        args = split_top(masked, opener + 1, end)
-        argument = args[1] if len(args) > 1 else ""
-        absent = verb.startswith("not.") and js_matcher_absent(
-            verb.split("."), masked[begin + 1:match.start()], argument,
-        )
-        found.append((absent, literals_between(text, strings, begin, end)))
-    return found
+            parts = args
+        yield absent, list(literals(parts))
 
 
-def rust_side_absent(side, other):
-    side = side.replace(" ", "")
-    if side in {"None", "false", "vec![]", "Vec::new()", "[]"}:
-        return True
-    return side == "0" and bool(re.search(r"\.len\(\)|\.count\(\)", other))
+def rust_zero(node):
+    return node is not None and node.kind() == "integer_literal" and node.text() == "0"
 
 
-def rust_assertions(text):
-    masked, strings = mask(text, rust=True)
-    found = []
-    for match in RUST_MACRO.finditer(masked):
-        opener = match.end() - 1
-        end = closing(masked, opener)
-        args = split_top(masked, opener + 1, end)
-        kind = match[1]
-        if kind == "_eq" and len(args) >= 2:
-            absent = rust_side_absent(args[0], args[1]) or rust_side_absent(args[1], args[0])
-        elif kind is None and args:
-            expression = args[0].strip()
-            compact = expression.replace(" ", "")
-            bangs = len(compact) - len(compact.lstrip("!"))
-            if bangs % 2 and not expression.startswith("!="):
-                absent = not compact.endswith(RUST_POSITIVE) and "matches!" not in compact
-            else:
-                compact = compact[bangs:]
-                absent = compact.endswith(RUST_POSITIVE[:2]) or bool(re.search(r"\.len\(\)==0$", compact))
-        else:
-            absent = False
-        found.append((absent, literals_between(text, strings, opener, end)))
-    return found
+def rust_method(syntax, node):
+    if node is not None and node.kind() == "call_expression":
+        call = syntax.call(node)
+        if call.receiver is not None and not call.arguments:
+            return call.method
+    return ""
 
 
-class FileReader:
-    def __init__(self, path):
-        self.path = path
-        self.text = Path(path).read_text(encoding="utf-8")
-        self.tree = None
+def rust_side_absent(syntax, side, other):
+    from .ast_grep import children, macro_name, macro_tree
 
-    def lines(self, test):
-        span = self.text.splitlines()[test.start - 1:test.end]
-        if test.span_columns is not None and span:
-            first, last = test.span_columns
-            span[-1] = span[-1][:last]
-            span[0] = span[0][first:]
-        return "\n".join(span)
+    if side is None:
+        return False
+    if side.kind() == "array_expression":
+        return not children(side)
+    if side.kind() == "macro_invocation":
+        tree = macro_tree(side)
+        return (macro_name(side) == ("vec",) and tree is not None
+                and tree.text().startswith("[") and not children(tree))
+    if side.kind() == "call_expression":
+        call = syntax.call(side)
+        if call.name == ("Vec", "new") and not call.arguments:
+            return True
+    return side.text() in {"None", "false"} or (
+        rust_zero(side) and rust_method(syntax, other) in {"len", "count"})
 
 
-def assertions(reader, test):
-    suffix = Path(reader.path).suffix
-    if suffix == ".py":
-        if reader.tree is None:
-            reader.tree = ast.parse(reader.text)
-        function = python_test(reader.tree, test)
-        return python_assertions(function) if function is not None else []
-    if suffix == ".rs":
-        return rust_assertions(reader.lines(test))
-    if suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
-        return js_assertions(reader.lines(test))
-    return []
+def rust_absent(syntax, expression):
+    from .ast_grep import macro_name, opposite, split_operands, unwrap
+
+    expression = unwrap(expression)
+    negated = False
+    while (inner := opposite(expression)) is not None:
+        expression = unwrap(inner)
+        negated = not negated
+    method = rust_method(syntax, expression)
+    if negated:
+        matches = any(part.kind() == "macro_invocation" and macro_name(part) == ("matches",)
+                      for part in walk(expression))
+        return method not in {"is_empty", "is_none", "is_err"} and not matches
+    operator, left, right = split_operands(expression)
+    return method in {"is_empty", "is_none"} or (
+        operator == "==" and rust_method(syntax, unwrap(left)) == "len" and rust_zero(unwrap(right)))
+
+
+def rust_assertions(syntax, body):
+    from .ast_grep import unwrap
+
+    for _, call in rust_calls(syntax, body):
+        if not call.macro or not call.name or call.name[-1] not in RUST_ASSERTIONS:
+            continue
+        args = call.arguments
+        owner = getattr(args, "syntax", syntax)
+        name = call.name[-1]
+        absent = False
+        if name.endswith("_eq") and len(args) >= 2:
+            left, right = map(unwrap, args[:2])
+            absent = rust_side_absent(owner, left, right) or rust_side_absent(owner, right, left)
+        elif name in {"assert", "debug_assert"} and args:
+            absent = rust_absent(owner, args[0])
+        yield absent, list(literals(args))
+
+
+def rust_checks(text, tests):
+    syntax = parse(text, "rust")
+    functions = {}
+    for owner, function in rust_functions(syntax):
+        if (body := function.field("body")) is not None and (name := function.field("name")) is not None:
+            line, column = rust_test_site(owner, function, text)
+            functions.setdefault((line, name.text()), {})[column] = owner, body
+    for test in tests:
+        candidates = functions.get((test.line, test.name), {})
+        entry = candidates.get(test.column)
+        if entry is None and len(candidates) == 1:
+            entry = next(iter(candidates.values()))
+        if entry is not None:
+            yield test, list(rust_assertions(*entry))
+
+
+def test_checks(reader, tests):
+    language = language_of(reader.path)
+    if language == "rust":
+        yield from rust_checks(reader.text, tests)
+    elif language is not None:
+        for test in tests:
+            syntax = parse(reader.lines(test), language)
+            yield test, list(js_assertions(syntax.root))
+    elif Path(reader.path).suffix == ".py":
+        tree = ast.parse(reader.text)
+        for test in tests:
+            if (function := python_test(tree, test)) is not None:
+                yield test, python_assertions(function)
 
 
 def hits(removed, path, tests):
@@ -564,13 +429,12 @@ def hits(removed, path, tests):
         reader = FileReader(path)
     except (OSError, UnicodeDecodeError):
         return
-    for test in tests:
-        try:
-            checks = assertions(reader, test)
-        except SyntaxError:
-            return
-        if not checks or not all(absent for absent, _ in checks):
-            continue
-        gone = next((literal for _, literals in checks for literal in literals if removed(literal)), None)
-        if gone is not None:
-            yield test, gone
+    try:
+        for test, checks in test_checks(reader, tests):
+            if not checks or not all(absent for absent, _ in checks):
+                continue
+            gone = next((literal for _, literals in checks for literal in literals if removed(literal)), None)
+            if gone is not None:
+                yield test, gone
+    except SyntaxError:
+        return

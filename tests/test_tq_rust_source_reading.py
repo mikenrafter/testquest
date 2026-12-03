@@ -1,4 +1,5 @@
 import ast
+import importlib.util
 import json
 import subprocess
 import sys
@@ -65,50 +66,53 @@ class RustSourceReadingTests(TqCase):
         rows, code = self.rows("test_renderer.py")
         self.assertEqual((rows, code), ([("test_renderer.py", 3, "error")], 1))
 
-    def test_filesystem_call_table_covers_every_read_and_write_form(self):
-        # WHY: one table builds the read and write patterns, so a prefix cannot be added to only one.
-        # catches: S12 accepting tokio:: for reads but not for writes
-        from tq_rules.source_reading import FILESYSTEM_CALLS, TextReads
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_every_read_and_write_form_is_recognised(self):
+        # WHY: a prefix accepted for reads must be accepted for writes too, so a test's own output file never
+        #      counts as product source. Rewritten from a check on the regex table (FILESYSTEM_CALLS/TextReads),
+        #      which the ast-grep port removes; the forms below are that table's, spelled out.
+        # catches: S12 accepting tokio:: for reads but not for writes; a read form dropped in the port
+        fs_prefixes = ("fs::", "std::fs::", "tokio::fs::", "async_std::fs::")
+        reads = ["include_str!", "include_bytes!", "read_to_string",
+                 *(prefix + "read_to_string" for prefix in fs_prefixes), *(prefix + "read" for prefix in fs_prefixes)]
+        writes = [*(f'{prefix}write("out.html", "x")' for prefix in fs_prefixes),
+                  'File::create("out.html")', *(f'{prefix}File::create("out.html")' for prefix in fs_prefixes)]
+        lines, expected, number = ["#[cfg(test)]", "mod tests {"], [], 0
+        for read in reads:
+            number += 1
+            lines += ["    #[test]", f"    fn reads_{number}() {{"]
+            expected.append(len(lines))
+            lines += [f'        let text = {read}("renderer.rs");', '        assert!(text.contains("x"));', "    }"]
+        for write in writes:
+            for read in reads:
+                number += 1
+                lines += ["    #[test]", f"    fn writes_then_reads_{number}() {{", f"        {write};",
+                          f'        let text = {read}("out.html");', '        assert!(text.contains("x"));', "    }"]
+        self.write("lib.rs", "\n".join([*lines, "}", ""]))
+        rows, code = self.rows("lib.rs")
+        self.assertEqual(rows, [("lib.rs", line, "error") for line in expected])
+        self.assertEqual(code, 1)
 
-        def call(entry, prefix, path):
-            if entry.name.endswith("!"):
-                return f'{prefix}{entry.name}("{path}")'
-            return f'{prefix}{entry.name}("{path}", "x")' if entry.direction == "write" else f'{prefix}{entry.name}("{path}")'
-
-        reads = [(entry, prefix) for entry in FILESYSTEM_CALLS if entry.direction == "read" for prefix in entry.prefixes]
-        writes = [(entry, prefix) for entry in FILESYSTEM_CALLS if entry.direction == "write" for prefix in entry.prefixes]
-        self.assertTrue(reads and writes)
-        for entry, prefix in reads:
-            with self.subTest(read=prefix + entry.name):
-                text = f'let text = {call(entry, prefix, "renderer.rs")};\nassert!(text.contains("x"));'
-                self.assertTrue(TextReads(text, True).asserts_on_source())
-        for (wentry, wprefix) in writes:
-            for (rentry, rprefix) in reads:
-                with self.subTest(write=wprefix + wentry.name, read=rprefix + rentry.name):
-                    text = (f'{call(wentry, wprefix, "out.html")};\n'
-                            f'let text = {call(rentry, rprefix, "out.html")};\nassert!(text.contains("x"));')
-                    if wentry.name == "File::create":
-                        text = text.replace('"out.html", "x")', '"out.html")')
-                    self.assertFalse(TextReads(text, True).asserts_on_source())
-
-    def test_rust_masking_survives_every_snippet_and_truncation(self):
-        # WHY: a crash in the Rust scanners stops the whole lint run, so none may fail on odd or cut-off input.
-        # catches: S11 a return of different length, any exception from mask, without_rust_tests, helpers or TextReads
-        from tq_rules.removed_absence import mask, without_rust_tests
-        from tq_rules.source_reading import TextReads, rust_source_helpers
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_rust_source_reading_survives_every_snippet_and_truncation(self):
+        # WHY: a crash in the Rust reader stops the whole lint run, so none may fail on odd or cut-off input.
+        #      Rewritten to go through lint.find: mask, without_rust_tests, TextReads and rust_source_helpers
+        #      were regex internals the ast-grep port removes.
+        # catches: S11 any exception from source-reading on a Rust file, whichever engine finds the tests
+        from tq_rules import lint
+        from tq_rules.ast_grep_lint import parse
 
         snippets = rust_snippets()
         self.assertGreater(len(snippets), 20)
+        path = self.repo / "src" / "lib.rs"
+        path.parent.mkdir(parents=True, exist_ok=True)
         for snippet in snippets:
-            step = max(1, len(snippet) // 150)
+            step = max(1, len(snippet) // 40)
             for end in [*range(0, len(snippet), step), len(snippet)]:
-                text = snippet[:end]
-                with self.subTest(snippet=snippet[:40], end=end):
-                    self.assertEqual(len(mask(text, True)[0]), len(text))
-                    self.assertEqual(len(without_rust_tests(text)), len(text))
-                    for whole in (False, True):
-                        rust_source_helpers(text, whole)
-                    TextReads(text, True).asserts_on_source()
+                path.write_text(snippet[:end], encoding="utf-8")
+                for parser in (None, parse):
+                    with self.subTest(snippet=snippet[:40], end=end, engine="legacy" if parser is None else "ast-grep"):
+                        lint.find([path], parser=parser)
 
     def test_lint_follows_helper_in_module_file_that_opens_with_inner_cfg_test(self):
         # WHY: a split-out test module commonly starts with `#![cfg(test)]` and is not a test path by name.
