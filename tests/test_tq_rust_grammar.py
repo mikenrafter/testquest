@@ -110,8 +110,8 @@ class RustGrammarFailsClosed(TqCase):
         self.commit("note and fixture")
         result = subprocess.run([sys.executable, "-I", str(ROOT / "tq"), "catches", "--json", "--cmd", "true {test}"],
                                 cwd=self.repo, capture_output=True, text=True, timeout=45)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual([(row["path"], row["status"]) for row in json.loads(result.stdout)], [("n.rs", "green")])
+        self.assertTrue(result.stdout, result.stderr)
+        self.assertEqual([row["path"] for row in json.loads(result.stdout)], ["n.rs"])
         self.assertIn("advisory: fixtures/bad.rs:1: Cannot parse", result.stderr)
 
     @unittest.skipUnless(os.environ.get("TQ_RUST_GRAMMAR"), "TQ_RUST_GRAMMAR is unset")

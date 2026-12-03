@@ -247,16 +247,19 @@ print(json.dumps({
                 self.assertEqual(self.lint_rows(source.name), [(3, "parse-error")])
 
     def test_rust_recovered_zero_width_leaves_are_parse_errors(self):
-        # why: Error recovery fills a missing type or semicolon with a zero-width leaf and leaves no ERROR node.
+        # why: Error recovery fills a missing type or semicolon with a zero-width leaf and leaves no ERROR node,
+        # and the grammar reads a keyword in an expression as a name.
         # catches: Accepting a zero-width leaf by its kind instead of by the valid context it sits in.
         statements = ("assert!(accepts(|x: &,| true));", "assert!(ready::<,>());", "assert!({ let _ = 1 });",
                       "assert!(ready::<u8,>() && size::<Vec<,>>() > 0);", "let r: & = &1;",
-                      "let v: Vec<,> = Vec::new();", "let _ = 1")
+                      "let v: Vec<,> = Vec::new();", "let _ = 1", "assert!(ready(fn));", "let x = let;",
+                      "assert!(let == 1);")
         for statement in statements:
             with self.subTest(statement=statement):
                 source = self.write("recovered.rs", f"#[test]\nfn t() {{\n    assert!(ready());\n    {statement}\n}}\n")
                 self.assertEqual(self.lint_rows(source.name), [(4, "parse-error")])
-        for item in ("struct S<,>;", "fn g(x: &) {}", "fn g() -> & { &1 }", "fn g<,>() {}", "impl S<,> {}"):
+        for item in ("struct S<,>;", "fn g(x: &) {}", "fn g() -> & { &1 }", "fn g<,>() {}", "impl S<,> {}",
+                     "fn g<T>() where (,): Into<()> {}", "#[unsafe] fn g() {}"):
             with self.subTest(item=item):
                 source = self.write("recovered.rs", f"{item}\n#[test]\nfn t() {{\n    assert!(ready());\n}}\n")
                 self.assertEqual(self.lint_rows(source.name), [(1, "parse-error")])
@@ -292,7 +295,8 @@ print(repr(parse_error(source, path, syntax_tree(source, path))))
         self.assertEqual(result.stdout.strip(), "''")
 
     def test_rust_empty_generics_and_eof_doc_comments_are_valid(self):
-        # why: `<>` and a doc comment that ends the file without a newline leave zero-width leaves in valid Rust.
+        # why: Empty type lists and a doc comment that ends the file leave zero-width leaves in valid Rust, and a
+        # lifetime, raw identifier or `#[unsafe(...)]` spells a keyword as a name.
         # catches: Reporting every zero-width leaf as a parse error instead of only a missing name.
         generics = self.write("generics.rs", '''
             fn f<>() {}
@@ -310,6 +314,10 @@ print(repr(parse_error(source, path, syntax_tree(source, path))))
             trait T<> {}
             enum E<> {}
             fn g<>() where {}
+            fn h<T>() -> &'static str where T:, [(); 4]:, { let r#let = ""; r#let }
+            fn i() where (): Into<()> {}
+            #[unsafe(no_mangle)]
+            pub extern "C" fn exported() {}
         ''')
         outer = self.repo / "outer.rs"
         outer.write_text("#[test]\nfn t() { assert!(ready()); }\n///")
