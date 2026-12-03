@@ -7,11 +7,21 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # The upstream grammar rejects a trailing comma in closure parameters (`|x,|`), which
+      # Rust accepts. tq loads this patched copy through ast-grep's dynamic languages.
+      rustGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
+        language = "rust";
+        version = "${pkgs.tree-sitter-grammars.tree-sitter-rust.version}+tq";
+        src = pkgs.tree-sitter-grammars.tree-sitter-rust.src;
+        patches = [ ./nix/tree-sitter-rust-closure-trailing-comma.patch ];
+        generate = true;
+      };
     in
     {
       packages = forAllSystems (pkgs:
         let
           python = pkgs.python3.withPackages (ps: [ ps.ast-grep-py ]);
+          rust-grammar = rustGrammar pkgs;
           tq = pkgs.stdenvNoCC.mkDerivation {
             pname = "tq";
             version = "0.1.0";
@@ -25,6 +35,7 @@
             checkPhase = ''
               runHook preCheck
               export HOME=$TMPDIR
+              export TQ_RUST_GRAMMAR=${rust-grammar}/parser
               git config --global user.name check
               git config --global user.email check@localhost
               python3 -I -m unittest discover -s tests
@@ -36,6 +47,7 @@
               cp -r tq tq_rules props $out/share/testquest/
               makeWrapper ${python}/bin/python3 $out/bin/tq \
                 --add-flags "-I $out/share/testquest/tq" \
+                --set TQ_RUST_GRAMMAR ${rust-grammar}/parser \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
               runHook postInstall
             '';
@@ -48,12 +60,15 @@
           };
         in
         {
-          inherit tq;
+          inherit tq rust-grammar;
           default = tq;
         });
 
       devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell { packages = [ (pkgs.python3.withPackages (ps: [ ps.ast-grep-py ])) pkgs.git ]; };
+        default = pkgs.mkShell {
+          packages = [ (pkgs.python3.withPackages (ps: [ ps.ast-grep-py ])) pkgs.git ];
+          TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";
+        };
       });
     };
 }

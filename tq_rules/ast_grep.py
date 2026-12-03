@@ -1,8 +1,11 @@
 """Syntax and source locations for the optional ast-grep lint engine."""
 
 from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+import os
 
-from ast_grep_py import SgRoot
+from ast_grep_py import SgRoot, register_dynamic_language
 
 from .source_types import Comment
 
@@ -18,6 +21,11 @@ RUST_ASSERTIONS = {
     for prefix in ("assert", "debug_assert", "prop_assert")
     for suffix in ("", "_eq", "_ne", "_matches")
 }
+# Their second operand is a pattern, which a call-argument reparse cannot read.
+RUST_PATTERN_ASSERTIONS = {name for name in RUST_ASSERTIONS if name.endswith("_matches")}
+LITERALS = {"integer_literal", "float_literal", "string_literal", "raw_string_literal",
+            "boolean_literal", "char_literal"}
+RUST_GRAMMAR = "rust_tq"
 
 
 def query(node, *kinds):
@@ -107,9 +115,7 @@ def syntax_errors(root, *, missing=False):
     errors = {line(node) for node in query(root, "ERROR")}
     pending = [root]
     while pending:
-        node = pending.pop()
-        errors.update(rust_closure_misparses(node))
-        for child in node.children():
+        for child in pending.pop().children():
             if missing and child.is_leaf() and not child.text() and child.kind() != "block":
                 errors.add(line(child))
             elif not child.is_leaf():
@@ -117,87 +123,35 @@ def syntax_errors(root, *, missing=False):
     return sorted(errors)
 
 
-def rust_closure_misparses(node):
-    """Yield lines where a Rust closure parameter list swallowed the code after it.
+@cache
+def rust_grammar():
+    """Register tq's tree-sitter-rust, which accepts a trailing comma in closure parameters.
 
-    Rust forbids top-level or-patterns in closure parameters. The bundled grammar
-    accepts them, so a trailing comma can turn later code into parameters without
-    an ERROR node."""
-    if node.kind() != "closure_parameters":
-        return
-    for child in node.children():
-        pattern = child.field("pattern") if child.kind() == "parameter" else child
-        if pattern is not None and pattern.kind() == "or_pattern":
-            yield line(pattern)
-
-
-def rust_closure_comma_candidates(root):
-    """Yield comma and pipe pairs that could end closure parameters."""
-    pending = [root]
-    comma = None
-    previous_pipe = -1
-    while pending:
-        node = pending.pop()
-        kind = node.kind()
-        if kind in COMMENTS:
-            continue
-        if not node.is_leaf() and kind not in {
-            "token_tree", "string_literal", "raw_string_literal", "char_literal",
-        }:
-            pending.extend(reversed(node.children()))
-            continue
-        if not node.text():
-            continue
-        if kind in {"|", "||"}:
-            pipe = offset(node)
-            if comma is not None:
-                parent = node.parent()
-                opens_closure = parent.kind() == "closure_parameters" and offset(parent) == pipe
-                # Recovery may put a call's argument comma and its closure's opening pipe
-                # in one ERROR node. Only consider a pipe following another one there.
-                opens_recovery = (parent.kind() == "ERROR" and parent == comma.parent()
-                                  and previous_pipe < offset(parent))
-                if not (opens_closure or opens_recovery):
-                    yield offset(comma), pipe
-            previous_pipe = pipe
-        comma = None
-        if kind == "," and node.parent().kind() in {"ERROR", "closure_parameters"}:
-            comma = node
+    ast-grep keeps its bundled grammar under the name "rust", so tq loads its own copy
+    under another name. Syntax.language stays "rust"."""
+    library = os.environ.get("TQ_RUST_GRAMMAR")
+    if not library:
+        raise ValueError("Rust requires TQ_RUST_GRAMMAR to point to tq's tree-sitter-rust parser")
+    if not Path(library).is_file():
+        raise ValueError(f"Rust grammar library does not exist: {library}")
+    try:
+        register_dynamic_language({RUST_GRAMMAR: {
+            "library_path": str(Path(library).resolve()),
+            "language_symbol": "tree_sitter_rust",
+            "extensions": [],
+        }})
+    except Exception as error:
+        raise ValueError(f"Cannot register the Rust grammar at {library}: {error}") from error
+    return RUST_GRAMMAR
 
 
-def rust_root(source, root):
-    """Work around the bundled grammar's missing trailing separator in closure parameters."""
-    if not any(child.kind() == ","
-               for node in query(root, "ERROR", "closure_parameters")
-               for child in node.children()):
-        return root
-    padded = list(source)
-    # Pad the parser input to keep source coordinates. Each round confirms commas
-    # against the new tree, because a comma can also precede the opening pipe of a
-    # closure, then rescans it, because a repair can expose the next closure.
-    while candidates := dict(rust_closure_comma_candidates(root)):
-        while candidates:
-            trial = padded.copy()
-            for comma in candidates:
-                trial[comma] = " "
-            parsed = SgRoot("".join(trial), "rust").root()
-            confirmed = {}
-            commas_by_pipe = {pipe: comma for comma, pipe in candidates.items()}
-            for params in query(parsed, "closure_parameters"):
-                *_, last_param, pipe = [token for token in params.children()
-                                        if token.kind() not in COMMENTS]
-                if (pipe.text() == "|" and (comma := commas_by_pipe.get(offset(pipe))) is not None
-                        and (last_param.is_named() or last_param.kind() == "_")
-                        and not syntax_errors(params, missing=True)):
-                    confirmed[comma] = offset(pipe)
-            if confirmed == candidates:
-                break
-            candidates = confirmed
-        if not candidates:
-            break
-        padded = trial
-        root = parsed
-    return root
+def plain_operands(tree):
+    """The two operands of `(left, right)` when each is a single name or literal token."""
+    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:-1]
+    if len(tokens) == 3 and tokens[1].kind() == "," and all(
+            token.kind() in NAMES | LITERALS for token in (tokens[0], tokens[2])):
+        return [tokens[0], tokens[2]]
+    return None
 
 
 class Expansion(list):
@@ -232,9 +186,7 @@ class Syntax:
 
     @classmethod
     def parse(cls, source, language, *, origin=0, prefix=0):
-        root = SgRoot(source, language).root()
-        if language == "rust":
-            root = rust_root(source, root)
+        root = SgRoot(source, rust_grammar() if language == "rust" else language).root()
         return cls(root, source, language, origin, prefix)
 
     def absolute(self, node):
@@ -275,21 +227,15 @@ class Syntax:
             return []
         name = macro_name(node)
         if name and name[-1] in RUST_ASSERTIONS and name[-1].endswith(("_eq", "_ne")):
-            opening, closing = tree.text()[0], tree.text()[-1]
-            match = node.find(pattern="::".join(name) + "!" + opening + "$LEFT, $RIGHT" + closing)
-            if match is not None:
-                operands = [match.get_match(side) for side in ("LEFT", "RIGHT")]
-                if all(operand is not None and operand.kind() in NAMES | {
-                        "integer_literal", "float_literal", "string_literal", "raw_string_literal",
-                        "boolean_literal", "char_literal"} for operand in operands):
-                    return Expansion(operands, self)
+            if operands := plain_operands(tree):
+                return Expansion(operands, self)
         prefix = "fn tq() { tq("
         parsed = Syntax.parse(prefix + tree.text()[1:-1] + "); }", "rust",
                               origin=self.absolute(tree) + 1, prefix=len(prefix))
         arguments = parsed.root.find(kind="arguments")
         if arguments is not None and not syntax_errors(parsed.root, missing=True):
             return Expansion(children(arguments), parsed)
-        if name and name[-1] in RUST_ASSERTIONS:
+        if name and name[-1] in RUST_ASSERTIONS - RUST_PATTERN_ASSERTIONS:
             self.macro_errors.append(self.absolute(node))
         return []
 

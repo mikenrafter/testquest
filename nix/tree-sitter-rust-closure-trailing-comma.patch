@@ -1,0 +1,20 @@
+diff --git a/grammar.js b/grammar.js
+index 4a0ff4b..8cd4aff 100644
+--- a/grammar.js
++++ b/grammar.js
+@@ -1308,9 +1308,12 @@ module.exports = grammar({
+ 
+     closure_parameters: $ => seq(
+       '|',
+-      sepBy(',', choice(
+-        $._pattern,
+-        $.parameter,
++      optional(seq(
++        sepBy1(',', choice(
++          $._pattern,
++          $.parameter,
++        )),
++        optional(','),
+       )),
+       '|',
+     ),

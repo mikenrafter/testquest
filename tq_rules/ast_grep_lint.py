@@ -14,8 +14,7 @@ from .ast_grep import (
     Expansion,
     CALLS, COMMENTS, FUNCTIONS, MEMBERS, NAMES, RUST_ASSERTIONS, SCOPES, Call, Syntax,
     attribute_name, attributes, children, line, location, macro_name, macro_tree, namespace,
-    offset, opposite, parts, query, rust_closure_misparses, rust_imports, shape, split_operands,
-    syntax_errors, unwrap,
+    offset, opposite, parts, query, rust_imports, shape, split_operands, syntax_errors, unwrap,
 )
 from .source import Test, project_root
 
@@ -3543,13 +3542,13 @@ def rust_syntax_errors(root):
               if not any(parent.kind() in {"string_literal", "raw_string_literal"} for parent in node.ancestors())}
     pending = [root]
     while pending:
-        node = pending.pop()
-        if node.is_leaf() and not node.text():
-            if node.kind() in {")", "]", "}"}:
+        for node in pending.pop().children():
+            if not node.is_leaf():
+                pending.append(node)
+            elif not node.text() and node.kind() != "string_content":
+                # Recovery inserts zero-width MISSING tokens. Only the scanner's raw string
+                # content is zero-width in valid Rust (`r""`).
                 errors.add(line(node))
-        else:
-            errors.update(rust_closure_misparses(node))
-            pending.extend(node.children())
     return sorted(errors)
 
 
@@ -3724,7 +3723,10 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
             test.issues.append((site, "absence-no-control"))
         else:
             collection_controls.record(path, scan_root, key, test, site)
+    unread = sorted(file.line_at(site) for site in set(file.incomplete))
     if observe is not None:
-        observe(path, tests, syntax_errors(file.syntax.root, missing=True),
-                [file.line_at(site) for site in set(file.incomplete)])
+        observe(path, tests, syntax_errors(file.syntax.root, missing=True), unread)
+    if unread:
+        # An assertion whose operands tq cannot read must not pass lint or a slice gate.
+        raise SyntaxError("cannot read the assertion's arguments", (str(path), unread[0], 0, ""))
     return tests, comments
