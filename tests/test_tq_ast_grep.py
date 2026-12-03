@@ -146,6 +146,82 @@ print(json.dumps({
                 self.assertEqual(self.rust_tree(source)["errors"], [1])
                 self.assertEqual(self.lint_rows(source.name), [(1, "parse-error")])
 
+    def test_rust_closure_commas_keep_every_call_argument(self):
+        # why: A trailing parameter comma must not change how many arguments a call has.
+        # catches: Removing an argument separator and hiding the assertion in a later argument.
+        source = self.write("arguments.rs", '''
+            fn f<A: Fn(i32) -> i32, B: Fn(i32) -> C, C: Fn(i32), D: Fn(i32)>(a: A, b: B, d: D) {
+                a(1);
+                b(2)(3);
+                d(4);
+            }
+            fn ready() -> bool { true }
+
+            #[test]
+            fn t() {
+                f(|x,| x, move |x,| move |y,| assert_eq!(y,y), |z| assert_eq!(z,z));
+                assert!(ready());
+            }
+        ''')
+        tree = self.rust_tree(source)
+        self.assertEqual(tree["errors"], [])
+        self.assertEqual(tree["bodies"], ["x", "move |y,| assert_eq!(y,y)", "assert_eq!(y,y)", "assert_eq!(z,z)"])
+        self.assertEqual(self.lint_rows(source.name), [(10, "self-compare")])
+
+    def test_rust_three_trailing_comma_closures_in_one_call(self):
+        # why: Each closure in a call can end with a trailing parameter comma.
+        # catches: Stopping after the first closure and reporting valid Rust as a parse error.
+        source = self.write("three.rs", '''
+            fn take3(a: impl Fn(i32) -> i32, b: impl Fn(i32) -> i32, c: impl Fn(i32) -> i32) -> i32 {
+                a(1) + b(2) + c(3)
+            }
+            fn ready() -> bool { true }
+            #[test]
+            fn t() {
+                take3(|x,| x, |x,| x, |x,| x);
+                assert!(ready());
+                assert_eq!(take3(|x,| x, |x,| x, |x,| x), take3(|x,| x, |x,| x, |x,| x));
+            }
+        ''')
+        tree = self.rust_tree(source)
+        self.assertEqual(tree["errors"], [])
+        self.assertEqual(tree["bodies"], ["x"] * 3)
+        self.assertEqual(self.lint_rows(source.name), [(9, "self-compare"), (9, "self-derived-expected")])
+
+    def test_rust_expression_assertion_that_cannot_reparse_is_a_parse_error(self):
+        # why: An assertion whose operands tq cannot read must not pass lint silently.
+        # catches: Recording an unreadable assert_eq! as incomplete without a gating finding.
+        for macro in ("assert!", "assert_eq!", "assert_ne!", "debug_assert!", "debug_assert_eq!",
+                      "debug_assert_ne!", "prop_assert_eq!"):
+            with self.subTest(macro=macro):
+                source = self.write("unreadable.rs", f'''
+                    #[test]
+                    fn t() {{
+                        assert!(ready());
+                        {macro}(count(&[1, 2]) 2, 2);
+                    }}
+                ''')
+                self.assertEqual(self.lint_rows(source.name), [(4, "parse-error")])
+
+    def test_rust_pattern_operand_assertions_are_not_parse_errors(self):
+        # why: The second operand of assert_matches! is a pattern, which call arguments cannot hold.
+        # catches: Turning every unreadable assertion into a parse error, including valid patterns.
+        source = self.write("patterns.rs", '''
+            macro_rules! assert_matches {
+                ($value:expr, $pat:pat) => { assert!(matches!($value, $pat)) };
+            }
+            struct Foo { n: i32 }
+            #[test]
+            fn t() {
+                let x = Foo { n: 1 };
+                assert_matches!(x, Foo { .. });
+                debug_assert_matches!(x, Foo { n: 1 | 2 });
+                prop_assert_matches!(x, Foo { .. } if x.n > 0);
+                assert_eq!(x.n, x.n);
+            }
+        ''')
+        self.assertEqual(self.lint_rows(source.name), [(11, "self-compare")])
+
     def test_common_rules_and_suppression(self):
         # WHY: an empty iterator and an independently demonstrated recorder differ.
         # catches: treating an unknown iterator as nonempty or sharing controls by verb alone

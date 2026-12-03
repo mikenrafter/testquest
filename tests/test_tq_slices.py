@@ -357,6 +357,64 @@ class SliceTools(TqCase):
         self.assertEqual((row["mutant"], row["outcome"]), ("M-031", "killed"))
         self.assertEqual(row["tests"][0]["mutated"]["classifier"], "rust-libtest")
 
+    def write_rust_runner(self):
+        self.write("run_rust.py", """
+            import subprocess
+            import sys
+
+            subprocess.run(["rustc", "--test", "lib.rs", "-o", "suite"], check=True)
+            sys.exit(subprocess.run(["./suite", "--exact", sys.argv[1]]).returncode)
+        """)
+
+    @unittest.skipUnless(shutil.which("rustc"), "requires rustc")
+    def test_rust_slice_gate_reads_assertions_with_trailing_closure_commas(self):
+        # why: An assertion over closures with trailing parameter commas must reach the slice gate's checks.
+        # catches: Dropping both assert_eq! operands when the call-argument reparse fails.
+        self.write("lib.rs", """
+            fn take3(a: impl Fn(i32) -> i32, b: impl Fn(i32) -> i32, c: impl Fn(i32) -> i32) -> i32 {
+                a(1) + b(2) + c(3)
+            }
+            fn count(items: &[u8]) -> usize {
+                // tq-mutant M-031 boundary assumes=A-02 killed-by=last_item
+                // | items.len() - 1
+                items.len()
+            }
+            #[test]
+            fn last_item() {
+                // catches: M-031
+                assert_eq!(take3(|x,| x, |x,| x, |x,| x), take3(|x,| x, |x,| x, |x,| x));
+                assert_eq!(count(&[1, 2]), 2);
+            }
+        """)
+        self.write_rust_runner()
+        self.commit("Rust slice with closure operands")
+        command = f"{shlex.quote(sys.executable)} run_rust.py {{test}}"
+        gate = json.loads(self.run_tq("slice", "check", 1, "--base", self.base, "--after-green",
+                                      "--json", command=command, code=(0, 1)))
+        self.assertEqual(gate["outcome"], "fail")
+        self.assertTrue(any(reason.startswith("lib.rs:12 self-compare") for reason in gate["reasons"]),
+                        gate["reasons"])
+
+    def test_rust_slice_gate_fails_an_unreadable_expression_assertion(self):
+        # why: The slice gate must not pass a test whose assertion tq could not read.
+        # catches: Leaving a failed assertion reparse out of the gate's reasons.
+        self.write("lib.rs", """
+            fn count(items: &[u8]) -> usize {
+                items.len()
+            }
+            #[test]
+            fn last_item() {
+                // catches: M-031
+                assert_eq!(count(&[1, 2]) 2, 2);
+            }
+        """)
+        self.commit("Rust slice with an unreadable assertion")
+        gate = json.loads(self.run_tq("slice", "check", 1, "--base", self.base, "--json",
+                                      command="true {test}", code=(1,)))
+        self.assertEqual(gate["outcome"], "fail")
+        self.assertTrue(any(reason.startswith("lib.rs:7: Cannot parse") for reason in gate["reasons"]),
+                        gate["reasons"])
+
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_typescript_native_runner_distinguishes_assertion_from_import_error(self):
         check = subprocess.run(["node", "--experimental-strip-types", "--version"], capture_output=True)
