@@ -257,7 +257,7 @@ print(json.dumps({
 
     def test_rust_let_form_advisory_names_each_assertion_and_leaves_other_assertions_alone(self):
         # why: Each unchecked assertion is reported at its own line, and a name that merely starts with `let` is not one.
-        # catches: Reporting once per file, crediting an assertion beside a let form, or matching the `let` prefix.
+        # catches: Combining advisories from different lines or treating `letter()` as a let condition.
         source = self.write("let_forms.rs", '''
             #[test]
             fn t() {
