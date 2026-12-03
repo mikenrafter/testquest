@@ -331,6 +331,762 @@ class LintTests(TqCase):
             if row["rule"] == "removed-absence"
         ]
 
+    def test_lint_since_distinguishes_tracked_and_untracked_ignored_evidence(self):
+        # WHY: ignored generated files can still be shipped if Git tracks them.
+        # catches: M-101 applying ignore rules to tracked evidence, M-102 scanning ignored untracked output
+        # reaches: when three live names are removed from the source, then only the one found solely in untracked output flags
+        self.git("init", "-q")
+        self.write(".gitignore", "dist/\n")
+        self.write(".git/info/exclude", "/private.txt\n")
+        self.write("dist/manifest.txt", "bundled-panel\n")
+        self.write("private.txt", "private-panel\n")
+        self.git("add", "-f", "dist/manifest.txt", "private.txt")
+        live = self.write("panels.txt", "bundled-panel\nprivate-panel\nscratch-panel\n")
+        self.commit("Ship three panel names")
+
+        live.unlink()
+        self.write("dist/build-cache.txt", "scratch-panel\n")
+        self.write("test_panels.py", """
+            from pathlib import Path
+
+            def test_bundled_panel_is_gone():
+                assert "bundled-panel" not in Path("current.txt").read_text()
+
+            def test_private_panel_is_gone():
+                assert "private-panel" not in Path("current.txt").read_text()
+
+            def test_scratch_panel_is_gone():
+                assert "scratch-panel" not in Path("current.txt").read_text()
+        """)
+        self.commit("Remove the original panel list")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 9, "error")])
+
+    def test_lint_since_excludes_changelogs_from_both_evidence_trees(self):
+        # WHY: release notes mention removals and historical names while ordinary Markdown can ship live content.
+        # catches: M-103 counting changelogs in base, M-104 counting changelogs in the working tree, M-105 dropping all Markdown
+        # reaches: when a live name survives only in release notes, then its absence flags while a name in a skill document stays live
+        self.git("init", "-q")
+        self.write("CHANGELOG.md", "historical-panel\n")
+        self.write("HISTORY.rst", "historical-panel\n")
+        live = self.write("panels.txt", "retired-panel\nskill-panel\n")
+        self.commit("Publish the panel list and its history")
+
+        live.unlink()
+        self.write("CHANGELOG.md", "Removed retired-panel\n")
+        self.write("HISTORY.rst", "Removed retired-panel\n")
+        self.write("NEWS.txt", "Removed retired-panel\n")
+        self.write("RELEASE-notes.md", "Removed retired-panel\n")
+        self.write("skills/panel/SKILL.md", "Use skill-panel\n")
+        self.write("test_panels.py", """
+            from pathlib import Path
+
+            def test_historical_panel_is_gone():
+                assert "historical-panel" not in Path("current.txt").read_text()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in Path("current.txt").read_text()
+
+            def test_skill_panel_is_gone():
+                assert "skill-panel" not in Path("current.txt").read_text()
+        """)
+        self.commit("Retire a panel and keep the other in a skill")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 6, "error")])
+
+    def test_lint_since_counts_ignored_base_files_and_new_worktree_evidence(self):
+        # WHY: base evidence is tracked, and working-tree evidence can be new or force-staged.
+        # catches: M-108 searching tracked files only, M-109 applying working-tree ignores to base
+        # reaches: when ignored tracked files lose their unique names, then only names without current evidence flag
+        self.git("init", "-q")
+        self.write(".gitignore", "dist/\n")
+        self.write(".git/info/exclude", "/private.txt\n")
+        self.write("dist/manifest.txt", "legacy-bundle\n")
+        self.write("private.txt", "legacy-private\n")
+        self.git("add", "-f", "dist/manifest.txt", "private.txt")
+        source = self.write("panels.txt", "moved-panel\nstaged-panel\n")
+        self.commit("Ship the original names")
+
+        self.write("dist/manifest.txt", "")
+        self.write("private.txt", "")
+        source.unlink()
+        self.write("new_panels.py", 'PANELS = ("moved-panel",)\n')
+        self.write("dist/new-manifest.txt", "staged-panel\n")
+        self.git("add", "-f", "dist/new-manifest.txt")
+        self.write("test_panels.py", """
+            def test_moved_panel_is_gone():
+                assert "moved-panel" not in render()
+
+            def test_staged_panel_is_gone():
+                assert "staged-panel" not in render()
+
+            def test_legacy_bundle_is_gone():
+                assert "legacy-bundle" not in render()
+
+            def test_legacy_private_is_gone():
+                assert "legacy-private" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [
+            ("test_panels.py", 7, "error"),
+            ("test_panels.py", 10, "error"),
+        ])
+
+    def test_lint_since_recognizes_nested_mixed_case_changelog_names(self):
+        # WHY: packages can keep their own release notes under mixed-case filenames.
+        # catches: M-110 matching only root paths, M-111 matching uppercase names only
+        # reaches: when a removed product name remains in nested release notes, then the notes do not hide the removal
+        self.git("init", "-q")
+        self.write("docs/changelog.md", "old-note-panel\n")
+        source = self.write("panels.txt", "retired-panel\nkeep-doc-panel\n")
+        self.commit("Ship the panel list and its history")
+
+        source.unlink()
+        self.write("docs/changelog.md", "")
+        self.write("packages/ui/ReleaseNotes.md", "Removed retired-panel\n")
+        self.write("skills/guide.md", "Use keep-doc-panel\n")
+        self.write("test_panels.py", """
+            def test_old_note_panel_is_gone():
+                assert "old-note-panel" not in render()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in render()
+
+            def test_keep_doc_panel_is_gone():
+                assert "keep-doc-panel" not in render()
+        """)
+        self.commit("Retire one panel and document the other")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 4, "error")])
+
+    def test_lint_since_keeps_product_code_with_changelog_prefix_as_evidence(self):
+        # WHY: a history module ships behavior while a changelog records past behavior.
+        # catches: M-118 excluding product code by changelog prefix alone
+        # reaches: when product history and its changelog both mention retired names, then only the changelog-only name flags
+        self.git("init", "-q")
+        source = self.write("renderer.py", 'PANELS = ("active-panel", "retired-panel")\n')
+        self.commit("Ship two panels")
+
+        source.unlink()
+        self.write("tq_rules/history.py", 'EVENTS = ("active-panel",)\n')
+        self.write("docs/changelog.md", "Removed retired-panel\n")
+        self.write("test_panels.py", """
+            def test_active_panel_is_gone():
+                assert "active-panel" not in render()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in render()
+        """)
+        self.commit("Keep active history and record the removal")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 4, "error")])
+
+    def test_lint_since_reads_unstaged_contents_of_ignored_tracked_file(self):
+        # WHY: tracked evidence is read from the working tree even when an ignored file has a different index copy.
+        # catches: M-125 replacing the tracked working-tree grep with an index grep
+        self.git("init", "-q")
+        self.write(".gitignore", "dist/\n")
+        manifest = self.write("dist/manifest.txt", "retired-entry\n")
+        self.git("add", "-f", "dist/manifest.txt")
+        source = self.write("entries.txt", "active-entry\n")
+        self.commit("Ship a tracked manifest and entries file")
+
+        source.unlink()
+        manifest.write_text("active-entry\n")
+        self.write("test_entries.py", """
+            def test_active_entry_is_gone():
+                assert "active-entry" not in entries()
+
+            def test_retired_entry_is_gone():
+                assert "retired-entry" not in entries()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_entries.py", 4, "error")])
+
+    def test_lint_since_checks_surviving_text_for_deleted_path_names(self):
+        # WHY: deleting a path need not retire the name it shares with an active flag.
+        # catches: M-106 deciding from path deletion alone
+        # reaches: when two plugin directories disappear, then only the name without surviving text flags
+        self.git("init", "-q")
+        beta = self.write("plugins/beta/plugin.py", "ACTIVE = False\n")
+        old = self.write("plugins/preview/plugin.py", "ACTIVE = True\n")
+        self.write("flags.py", 'FLAGS = {"beta": False}\n')
+        self.commit("Keep two plugins and a beta flag")
+
+        beta.unlink()
+        old.unlink()
+        self.write("test_plugins.py", """
+            from pathlib import Path
+
+            def test_beta_is_gone():
+                assert "beta" not in Path("plugins.txt").read_text()
+
+            def test_preview_is_gone():
+                assert "preview" not in Path("plugins.txt").read_text()
+        """)
+        self.commit("Remove the plugin directories")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_plugins.py", 6, "error")])
+
+    def test_lint_since_excludes_old_path_of_test_renamed_to_test_filename(self):
+        # WHY: a test's old path can look like production evidence before its filename is corrected.
+        # catches: M-107 checking only current test paths against base evidence
+        # reaches: when a tracked check gets a test filename, then its old copy cannot prove a removal
+        self.git("init", "-q")
+        self.write("tests/panel_checks.ts", """
+            import {expect, test} from "vitest";
+
+            test("skips internal markup", () => {
+                expect(render()).not.toContain("internal-panel");
+            });
+        """)
+        live = self.write("panels.txt", "retired-panel\n")
+        self.commit("Keep a panel and its internal markup check")
+
+        self.git("mv", "tests/panel_checks.ts", "tests/panel.test.ts")
+        live.unlink()
+        self.write("test_panels.py", """
+            from pathlib import Path
+
+            def test_internal_panel_is_gone():
+                assert "internal-panel" not in Path("current.txt").read_text()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in Path("current.txt").read_text()
+        """)
+        self.commit("Rename the TypeScript test and remove the retired panel")
+        self.assertIn("R100\ttests/panel_checks.ts\ttests/panel.test.ts",
+                      self.git("diff", "-M", "--name-status", "HEAD^", "HEAD").splitlines())
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 6, "error")])
+
+    def test_lint_since_checks_current_text_for_deleted_file_paths(self):
+        # WHY: a deleted file's path can remain in a redirect map introduced by the same change.
+        # catches: M-112 checking current text only for deleted directories, M-113 checking base text instead of current text
+        # reaches: when two file paths disappear, then only the one without a current reference flags
+        self.git("init", "-q")
+        classic = self.write("assets/classic.css", "body { color: navy; }\n")
+        legacy = self.write("assets/legacy.css", "/* assets/legacy.css */\nbody { color: gray; }\n")
+        self.commit("Ship both stylesheets")
+
+        classic.unlink()
+        legacy.unlink()
+        self.write("redirects.py", 'REDIRECTS = {"assets/classic.css": "assets/modern.css"}\n')
+        self.write("docs/CHANGELOG.md", "Removed assets/legacy.css\n")
+        self.write("test_assets.py", """
+            def test_classic_stylesheet_is_gone():
+                assert "assets/classic.css" not in render()
+
+            def test_legacy_stylesheet_is_gone():
+                assert "assets/legacy.css" not in render()
+        """)
+        self.commit("Remove both stylesheets and redirect the classic path")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_assets.py", 4, "error")])
+
+    def test_lint_since_distinguishes_edited_test_and_product_renames(self):
+        # WHY: edited renames can turn test files into recognized tests while product files still supply base evidence.
+        # catches: M-114 requiring exact renames, M-115 reading only committed renames, M-116 excluding only under tests/, M-117 excluding all rename sources
+        # reaches: when staged edits rename a test and a product file, then only the product file can prove a removal
+        self.git("init", "-q")
+        typescript = """
+            import {expect, test} from "vitest";
+            import {render} from "./panel";
+            import {defaultSettings} from "./settings";
+
+            test("skips internal markup", () => {
+                const panel = render(defaultSettings);
+                expect(panel).not.toContain("internal-panel");
+            });
+        """
+        product = """
+            PANELS = [
+                "today-overview",
+                "account-settings",
+                "billing-information",
+                "recent-activity",
+                "retired-panel",
+                "help-and-support",
+            ]
+        """
+        self.write("src/panel_checks.ts", typescript)
+        self.write("legacy_panels.py", product)
+        self.commit("Ship panels and an internal markup check")
+
+        self.git("mv", "src/panel_checks.ts", "src/panel.test.ts")
+        self.git("mv", "legacy_panels.py", "panels.py")
+        self.write("src/panel.test.ts", typescript.replace("skips internal markup", "hides private markup"))
+        self.write("panels.py", product.replace('    "retired-panel",\n', ""))
+        self.git("add", "src/panel.test.ts", "panels.py")
+        renames = self.git("diff", "--cached", "-M", "--name-status", "HEAD")
+        self.assertRegex(renames, r"(?m)^R0[5-9]\d\tsrc/panel_checks.ts\tsrc/panel.test.ts$")
+        self.assertRegex(renames, r"(?m)^R0[5-9]\d\tlegacy_panels.py\tpanels.py$")
+
+        self.write("test_panels.py", """
+            def test_internal_panel_is_gone():
+                assert "internal-panel" not in render()
+
+            def test_retired_panel_is_gone():
+                assert "retired-panel" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_panels.py", 4, "error")])
+
+    def test_lint_since_excludes_fixture_directories_from_base_and_worktree_evidence(self):
+        # WHY: inlined fixtures and retained fixture copies describe test inputs.
+        # catches: M-119 missing fixtures/, M-120 missing testdata/, M-121 missing __fixtures__/, M-122 excluding fixture directories only at base
+        # reaches: when fixture inputs are inlined and a real product name is removed, then only the product removal flags
+        self.git("init", "-q")
+        payload = self.write("tests/fixtures/payload.txt", "inline-payload")
+        snapshot = self.write("parser/testdata/snapshot.txt", "inline-snapshot")
+        example = self.write("client/__fixtures__/example.txt", "inline-example")
+        product = self.write("sanitizer.py", 'FILTERS = ("retired-filter",)\n')
+        test = self.write("test_sanitizer.py", """
+            def test_payload_cleanup():
+                assert "inline-payload" not in sanitize(load_payload())
+        """)
+        self.commit("Check sanitizer against fixture input")
+
+        payload.unlink()
+        snapshot.unlink()
+        example.unlink()
+        product.unlink()
+        self.write("tests/fixtures/remaining.txt", "retired-filter")
+        test.write_text(test.read_text().replace('load_payload()', '"<tag>inline-payload</tag>"'))
+        self.write("test_inputs.py", """
+            def test_snapshot_cleanup():
+                assert "inline-snapshot" not in sanitize("<tag>inline-snapshot</tag>")
+
+            def test_example_cleanup():
+                assert "inline-example" not in sanitize("<tag>inline-example</tag>")
+
+            def test_retired_filter_is_gone():
+                assert "retired-filter" not in sanitize(current_filters())
+        """)
+        self.commit("Inline the inputs and retire the filter")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_inputs.py", 7, "error")])
+
+    def test_lint_since_excludes_django_tests_and_jest_test_directory_evidence(self):
+        # WHY: a Django test module and a Jest test directory can both use ordinary filenames.
+        # catches: M-123 requiring test_ for Python files, M-124 requiring .test or .spec in __tests__
+        # reaches: when framework-specific test files and product text are removed, then only the product text counts as base evidence
+        self.git("init", "-q")
+        django = self.write("accounts/tests.py", 'SAMPLE = "django-sample"\n')
+        jest = self.write("web/__tests__/checkout.js", 'const sample = "jest-sample";\n')
+        source = self.write("web/checkout.js", 'const filter = "retired-checkout";\n')
+        self.commit("Ship checkout and its framework test inputs")
+
+        django.unlink()
+        jest.unlink()
+        source.unlink()
+        self.write("test_checkout.py", """
+            def test_django_sample_is_gone():
+                assert "django-sample" not in render()
+
+            def test_jest_sample_is_gone():
+                assert "jest-sample" not in render()
+
+            def test_retired_checkout_is_gone():
+                assert "retired-checkout" not in render()
+        """)
+        self.commit("Drop the sample files and retire checkout")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_checkout.py", 7, "error")])
+
+    def test_lint_since_finds_removed_text_with_git_color_always(self):
+        # WHY: Git color escapes can turn a historical pathname into an unrecognizable prefix.
+        # catches: M-126 allowing Git color configuration in the evidence query
+        self.git("init", "-q")
+        self.git("config", "color.ui", "always")
+        self.git("config", "color.grep", "always")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.commit("Ship the banner")
+        product.unlink()
+        self.write("test_renderer.py", """
+            def test_banner_is_gone():
+                assert "retired-banner" not in render()
+
+            def test_never_shipped_banner():
+                assert "never-shipped" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_renderer.py", 1, "error")])
+
+    def test_lint_since_skips_nul_literal_and_still_finds_removed_text(self):
+        # WHY: a parsed NUL cannot be passed to Git as a process argument.
+        # catches: M-127 forwarding NUL literals to the evidence query
+        self.git("init", "-q")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.commit("Ship the banner")
+        product.unlink()
+        self.write("test_renderer.py", r"""
+            def test_skips_nul_marker():
+                assert "marker\x00suffix" not in render()
+
+            def test_banner_is_gone():
+                assert "retired-banner" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_renderer.py", 4, "error")])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_survives_empty_span_after_file_is_truncated(self):
+        # WHY: the file can change between collecting a test span and reading its assertions.
+        # catches: M-128 indexing into an empty column-bounded test span
+        from tq_rules import ast_grep_lint, history, lint
+
+        self.git("init", "-q")
+        product = self.write("markup.txt", "retired-banner\n")
+        self.commit("Ship a banner")
+        product.unlink()
+        truncated = self.write("banner.test.ts", """
+            import {expect, test} from "vitest";
+            test("first removal", () => {
+                expect(render()).not.toContain("retired-banner");
+            });
+            test("truncated removal", () => {
+                expect(render()).not.toContain("retired-banner");
+            });
+        """)
+        stable = self.write("test_banner.py", """
+            def test_banner_is_gone():
+                assert "retired-banner" not in render()
+        """)
+
+        def parse_then_truncate(source, path, **options):
+            parsed = ast_grep_lint.parse(source, path, **options)
+            if path == truncated:
+                path.write_text("\n".join(source.splitlines()[:4]) + "\n")
+            return parsed
+
+        changes = history.ChangedTests(self.repo, "HEAD", parser=parse_then_truncate)
+        try:
+            findings = lint.find([truncated, stable], select=changes, parser=parse_then_truncate).findings
+        except IndexError as error:
+            self.fail(f"Lint raised while rereading a truncated test: {error}")
+        self.assertEqual(
+            [(Path(row["path"]).name, row["line"]) for row in findings if row["rule"] == "removed-absence"],
+            [("banner.test.ts", 2), ("test_banner.py", 1)],
+        )
+
+    def test_lint_since_keeps_rename_and_recreated_path_as_separate_changes(self):
+        # WHY: a renamed test retains its history when a new test takes the old filename.
+        # catches: M-129 treating the renamed destination as a new test after the old path is reused
+        self.git("init", "-q")
+        product = self.write("renderer.py", 'PANELS = ("moved-panel", "new-panel")\n')
+        original = """
+            def test_existing_panel_behavior():
+                assert "moved-panel" not in render()
+        """
+        original += "            # Historical behavior checks moved with this file.\n" * 12
+        self.write("test_panels.py", original)
+        self.commit("Ship the panels and a preexisting behavior test")
+        self.git("mv", "test_panels.py", "test_archived.py")
+        self.write("test_panels.py", """
+            def test_replacement_panel_behavior():
+                assert "new-panel" not in replacement()
+        """)
+        product.unlink()
+        self.commit("Retire the panels, move the old test, and add a new test at its old path")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_panels.py", 1, "error")])
+
+    def test_lint_since_checks_deleted_path_text_outside_selected_tests(self):
+        # WHY: restricting the lint scan to a test file does not restrict the repository evidence search.
+        # catches: M-130 dropping untracked evidence from the deleted-path branch
+        self.git("init", "-q")
+        retained = self.write("assets/classic.css", "body { color: navy; }\n")
+        removed = self.write("assets/legacy.css", "body { color: gray; }\n")
+        self.commit("Ship the classic and legacy stylesheets")
+
+        retained.unlink()
+        removed.unlink()
+        self.write("config/redirects.py", 'REDIRECTS = {"assets/classic.css": "assets/modern.css"}\n')
+        self.write("docs/CHANGELOG.md", "Removed assets/legacy.css\n")
+        self.write("tests/test_assets.py", """
+            def test_classic_stylesheet_is_gone():
+                assert "assets/classic.css" not in render()
+
+            def test_legacy_stylesheet_is_gone():
+                assert "assets/legacy.css" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD", "tests/test_assets.py"),
+                         [("tests/test_assets.py", 4, "error")])
+
+    def test_lint_since_uses_test_directory_boundaries_for_rename_evidence(self):
+        # WHY: a rename into a test directory reclassifies its old copy, while a similarly named product directory still supplies evidence.
+        # catches: M-131 classifying rename destinations by filename alone, M-132 matching substrings of directory names
+        self.git("init", "-q")
+        stable = "region=west\nsource=warehouse\ncategory=hardware\n"
+        self.write("web/input.txt", stable + "sample-catalog\n")
+        product = self.write("web/fixtures_archive/catalog.txt", "retired-catalog")
+        self.commit("Ship a catalog and a sample")
+
+        (self.repo / "web/__fixtures__").mkdir()
+        self.git("mv", "web/input.txt", "web/__fixtures__/input.txt")
+        self.write("web/__fixtures__/input.txt", stable + "updated-sample\n")
+        product.unlink()
+        self.write("test_catalog.py", """
+            def test_sample_catalog_is_gone():
+                assert "sample-catalog" not in render()
+
+            def test_retired_catalog_is_gone():
+                assert "retired-catalog" not in render()
+        """)
+        self.commit("Move the sample into fixtures and retire the catalog")
+        self.assertRegex(self.git("diff", "-M", "--name-status", "HEAD^", "HEAD"),
+                         r"(?m)^R\d+\tweb/input.txt\tweb/__fixtures__/input.txt$")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_catalog.py", 4, "error")])
+
+    def test_lint_since_classifies_root_test_paths_by_exact_components(self):
+        # WHY: root test directories and tests.py are excluded, while similar product paths still supply evidence.
+        # catches: M-133 requiring a parent before test directories or tests.py, M-134 matching directory basenames or case variants, M-135 matching tests.py as a suffix
+        self.git("init", "-q")
+        for filename, literal in [
+            ("fixtures/payload.txt", "root-fixture"),
+            ("testdata/snapshot.txt", "root-testdata"),
+            ("__fixtures__/example.txt", "root-dunder"),
+            ("__tests__/checkout.js", "root-jest"),
+            ("tests.py", "root-django"),
+            ("contests.py", "retired-contest"),
+            ("src/fixtures", "retired-fixture-file"),
+            ("Fixtures/input.txt", "retired-case-variant"),
+        ]:
+            self.write(filename, f'ITEM = "{literal}"\n')
+        self.commit("Record framework and product inputs")
+        for filename in self.git("ls-files").splitlines():
+            (self.repo / filename).unlink()
+        self.write("test_boundaries.py", """
+            def test_fixture():
+                assert "root-fixture" not in render()
+
+            def test_testdata():
+                assert "root-testdata" not in render()
+
+            def test_dunder():
+                assert "root-dunder" not in render()
+
+            def test_jest():
+                assert "root-jest" not in render()
+
+            def test_django():
+                assert "root-django" not in render()
+
+            def test_contest():
+                assert "retired-contest" not in render()
+
+            def test_fixture_file():
+                assert "retired-fixture-file" not in render()
+
+            def test_case_variant():
+                assert "retired-case-variant" not in render()
+        """)
+        self.commit("Drop the inputs")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [
+            ("test_boundaries.py", 16, "error"),
+            ("test_boundaries.py", 19, "error"),
+            ("test_boundaries.py", 22, "error"),
+        ])
+
+    def test_lint_since_excludes_remaining_framework_files_from_current_evidence(self):
+        # WHY: untouched framework test files cannot keep removed product names alive.
+        # catches: M-136 applying the framework test classifier only to base evidence
+        self.git("init", "-q")
+        app = self.write("app.py", 'NAMES = ("retired-django", "retired-jest", "retired-testdata", "retired-dunder")\n')
+        self.write("accounts/tests.py", 'KEEP = "retired-django"\n')
+        self.write("web/__tests__/other.ts", 'const keep = "retired-jest";\n')
+        self.write("parser/testdata/remaining.txt", "retired-testdata\n")
+        self.write("client/__fixtures__/remaining.txt", "retired-dunder\n")
+        self.commit("Record product names and their test copies")
+        app.unlink()
+        self.write("test_removals.py", """
+            def test_django():
+                assert "retired-django" not in render()
+
+            def test_jest():
+                assert "retired-jest" not in render()
+
+            def test_testdata():
+                assert "retired-testdata" not in render()
+
+            def test_dunder():
+                assert "retired-dunder" not in render()
+
+            def test_never_shipped():
+                assert "never-shipped" not in render()
+        """)
+        self.commit("Remove the product names")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [
+            ("test_removals.py", 1, "error"), ("test_removals.py", 4, "error"),
+            ("test_removals.py", 7, "error"), ("test_removals.py", 10, "error"),
+        ])
+
+    def test_lint_since_disables_color_for_base_and_tracked_evidence(self):
+        # WHY: color escapes can hide the type of both historical and tracked current evidence files.
+        # catches: M-137 allowing color on base grep, M-138 allowing color on tracked current grep
+        self.git("init", "-q")
+        self.git("config", "color.ui", "always")
+        self.git("config", "color.grep", "always")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.write("CHANGELOG.md", "historical-banner\n")
+        self.commit("Ship the banner and its changelog")
+        product.unlink()
+        self.write("CHANGELOG.md", "Removed retired-banner\n")
+        self.write("test_renderer.py", """
+            def test_historical_banner():
+                assert "historical-banner" not in render()
+
+            def test_retired_banner():
+                assert "retired-banner" not in render()
+        """)
+        self.commit("Remove the banner and document the change")
+
+        self.assertEqual(self.removed_absence_rows("HEAD^"), [("test_renderer.py", 4, "error")])
+
+    def test_lint_since_skips_whole_nul_literal_without_skipping_other_assertions(self):
+        # WHY: dropping bytes changes the searched literal, and dropping the test hides a real removal.
+        # catches: M-139 truncating at NUL, M-140 stripping NUL, M-141 aborting the full test when a NUL is encountered
+        self.git("init", "-q")
+        product = self.write("renderer.py", 'BANNER = "retired-banner"\n')
+        self.commit("Ship the banner")
+        product.unlink()
+        self.write("test_renderer.py", r"""
+            def test_nul_suffix():
+                assert "retired-banner\x00tail" not in render()
+
+            def test_nul_middle():
+                assert "retired\x00-banner" not in render()
+
+            def test_nul_then_real_removal():
+                assert "marker\x00suffix" not in render()
+                assert "retired-banner" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_renderer.py", 7, "error")])
+
+    @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
+    def test_lint_since_treats_typescript_nul_escape_as_ordinary_text(self):
+        # WHY: a TypeScript escape spelling can occur literally in historical product content.
+        # catches: M-142 skipping or rewriting escape text as though it were a raw NUL
+        self.git("init", "-q")
+        product = self.write("renderer.txt", r"retired\x00banner")
+        self.commit("Ship the literal escape spelling")
+        product.unlink()
+        self.write("renderer.test.ts", r"""
+            import {expect, test} from "vitest";
+
+            test("removes the old escape spelling", () => {
+                expect(render()).not.toContain("retired\x00banner");
+            });
+
+            test("omits the never-shipped escape spelling", () => {
+                expect(render()).not.toContain("never\x00shipped");
+            });
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD", "--engine", "ast-grep"),
+                         [("renderer.test.ts", 3, "error")])
+
+    def test_removed_absence_reads_empty_span_from_nonempty_file(self):
+        # WHY: truncation can remove a later test while earlier text remains readable.
+        # catches: M-143 checking for an empty file instead of an empty span
+        from tq_rules.removed_absence import FileReader
+        from tq_rules.source import Test
+
+        path = self.write("checks.ts", "expect(render()).not.toContain('retired');\n")
+        retained = Test("retained", "retained", 1, 1, 1, span_columns=(0, 16))
+        missing = Test("missing", "missing", 5, 5, 7, span_columns=(0, 10))
+        reader = FileReader(path)
+        self.assertEqual(reader.lines(retained), "expect(render())")
+        try:
+            span = reader.lines(missing)
+        except IndexError as error:
+            self.fail(f"An empty span in a nonempty file raised: {error}")
+        self.assertEqual(span, "")
+
+    def test_lint_since_isolates_edited_rename_and_replacement_hunks(self):
+        # WHY: old-path additions cannot select unchanged lines in the moved test, and moved edits still need linting.
+        # catches: M-144 pooling hunk ranges, M-145 dropping the moved file, M-146 considering only committed replacements
+        for staged in (False, True):
+            with self.subTest(staged=staged):
+                self.repo = self.scratch / f"replacement-{staged}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                product = self.write("renderer.py", 'PANELS = ("moved-panel", "added-panel", "new-panel")\n')
+                original = """
+                    def test_existing_panel_behavior():
+                        assert "moved-panel" not in render()
+
+                    def test_keeps_active_layout():
+                        assert render_header() == "dashboard-header"
+                        assert render_sidebar() == "dashboard-sidebar"
+                        assert render_summary() == "quarterly-summary"
+                        assert render_footer() == "dashboard-footer"
+                """
+                original += "                    # Historical behavior checks moved with this file.\n" * 12
+                self.write("test_panels.py", original)
+                self.commit("Ship the original behavior tests")
+                self.git("mv", "test_panels.py", "test_archived.py")
+                self.write("test_archived.py", original + """
+                    def test_added_in_archive():
+                        assert "added-panel" not in render()
+                """)
+                self.write("test_panels.py", """
+                    def test_replacement_panel():
+                        assert "new-panel" not in replacement()
+                """)
+                self.git("add", "test_archived.py")
+                if staged:
+                    self.git("add", "test_panels.py")
+                product.unlink()
+
+                self.assertEqual(self.removed_absence_rows("HEAD"), [
+                    ("test_archived.py", 22, "error"), ("test_panels.py", 1, "error"),
+                ])
+
+    def test_lint_since_preserves_rename_evidence_when_source_path_is_reused(self):
+        # WHY: adding product code at the old path cannot turn the moved test's base copy into evidence.
+        # catches: M-147 preserving moved provenance only in ChangedTests
+        self.git("init", "-q")
+        test_source = """
+            import {expect, test} from "vitest";
+
+            test("omits internal markup", () => {
+                expect(render()).not.toContain("internal-panel");
+            });
+        """
+        test_source += "            // Markup checks moved with this source file.\n" * 12
+        self.write("src/panel_checks.ts", test_source)
+        product = self.write("renderer.py", 'PANELS = ("retired-panel", "live-panel")\n')
+        self.commit("Ship panels and a test under a non-test filename")
+        self.git("mv", "src/panel_checks.ts", "src/panel.test.ts")
+        self.write("src/panel_checks.ts", """
+            export const productionPanels = new Map([
+                ["live-panel", "service status"],
+                ["news-digest", "latest articles"],
+                ["release-schedule", "upcoming releases"],
+            ]);
+        """)
+        self.git("add", "src/panel_checks.ts")
+        product.unlink()
+        self.write("test_panels.py", """
+            def test_internal_panel():
+                assert "internal-panel" not in render()
+
+            def test_retired_panel():
+                assert "retired-panel" not in render()
+
+            def test_live_panel():
+                assert "live-panel" not in render()
+        """)
+
+        self.assertEqual(self.removed_absence_rows("HEAD"), [("test_panels.py", 4, "error")])
+
     def test_lint_since_flags_absence_of_deleted_file(self):
         # WHY: a removed path is only visible in Git history after deletion.
         # catches: looking for the deleted path only in the working tree

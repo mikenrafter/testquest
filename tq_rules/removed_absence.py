@@ -39,7 +39,15 @@ JS_NAME = re.compile(r"\s*\.\s*([A-Za-z_$][\w$]*)")
 RUST_MACRO = re.compile(r"\b(?:debug_)?assert(_eq|_ne)?!\s*\(")
 RUST_POSITIVE = (".is_empty()", ".is_none()", ".is_err()")
 MIN_LITERAL = 4
-TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py")
+# Changelog-style documents. Known miss, accepted: a doc named newsletter.md also matches.
+CHANGELOG_FILENAME = re.compile(r"(?:changelog|news|history|release)[^.]*(?:\.(?:md|rst|txt|adoc))?", re.IGNORECASE)
+TEST_FILENAME = re.compile(r"test_.*\.py|.*_tests?\.[^.]+|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py|tests\.py")
+TEST_DIRECTORIES = {"fixtures", "testdata", "__fixtures__", "__tests__"}
+
+
+def is_test_path(path):
+    """Test files by name (including Django's tests.py) or by living in a test data or Jest directory."""
+    return bool(TEST_FILENAME.fullmatch(path.name)) or not TEST_DIRECTORIES.isdisjoint(path.parts[:-1])
 
 
 class RemovedNames:
@@ -51,12 +59,15 @@ class RemovedNames:
         self.inspected = {Path(os.path.relpath(path, repository))
                           for path, tests in selected_tests.items() if tests}
         self.base = None
+        self.renamed_to = None
         self.cache = {}
 
     def load(self):
         if self.base is None:
             listing = repo.git(self.repository, "ls-tree", "-r", "--name-only", "-z", self.ref)
             self.base = [os.fsdecode(name) for name in listing.split(b"\0") if name]
+            self.renamed_to = {old: new for old, new, *_ in repo.differences(
+                self.repository, self.ref, renames=True, break_rewrites=True) if old != new}
 
     def __call__(self, literal):
         if literal not in self.cache:
@@ -64,8 +75,9 @@ class RemovedNames:
         return self.cache[literal]
 
     def decide(self, literal):
-        text = literal.replace("\\", "/").strip()
-        if len(text) < MIN_LITERAL or "\n" in text:
+        raw = literal.strip()
+        text = raw.replace("\\", "/")
+        if len(text) < MIN_LITERAL or "\n" in text or "\0" in text:
             return False
         self.load()
         path = text.removeprefix("./").strip("/")
@@ -74,21 +86,29 @@ class RemovedNames:
                      if name == path or name.endswith("/" + path)
                      or name.startswith(path + "/") or f"/{path}/" in name]
             if known:
-                return not any((self.repository / name).exists() for name in known)
-        return self.has_evidence(text, self.ref, prefix=self.ref + ":") and not self.has_evidence(
-            text, "--untracked")
+                return not any((self.repository / name).exists() for name in known) and not (
+                    self.has_evidence(text) or self.has_evidence(text, "--untracked"))
+        # `git grep --untracked` also applies ignore rules to tracked files, so the working
+        # tree takes two searches: tracked files (ignored or not), then untracked unignored ones.
+        # Backslashes are only path separators for the path match above; searched text stays as written.
+        return self.has_evidence(raw, self.ref, prefix=self.ref + ":") and not (
+            self.has_evidence(raw) or self.has_evidence(raw, "--untracked"))
 
-    def is_evidence(self, path):
-        return path not in self.inspected and not TEST_FILENAME.fullmatch(path.name)
+    def is_evidence(self, path, *, base=False):
+        # A base file that became a test (even edited) was never product evidence.
+        if base and is_test_path(self.renamed_to.get(path, path)):
+            return False
+        return (path not in self.inspected and not is_test_path(path)
+                and not CHANGELOG_FILENAME.fullmatch(path.name))
 
-    def has_evidence(self, text, source, *, prefix=""):
+    def has_evidence(self, text, *source, prefix=""):
         try:
-            found = repo.git(self.repository, "grep", "-I", "-l", "-z", "-F", "-e", text, source, "--")
+            found = repo.git(self.repository, "grep", "--no-color", "-I", "-l", "-z", "-F", "-e", text, *source, "--")
         except subprocess.CalledProcessError as error:
             if error.returncode == 1:
                 return False
             raise
-        return any(self.is_evidence(Path(os.fsdecode(name).removeprefix(prefix)))
+        return any(self.is_evidence(Path(os.fsdecode(name).removeprefix(prefix)), base=bool(prefix))
                    for name in found.split(b"\0") if name)
 
 
@@ -422,7 +442,7 @@ class FileReader:
 
     def lines(self, test):
         span = self.text.splitlines()[test.start - 1:test.end]
-        if test.span_columns is not None:
+        if test.span_columns is not None and span:
             first, last = test.span_columns
             span[-1] = span[-1][:last]
             span[0] = span[0][first:]

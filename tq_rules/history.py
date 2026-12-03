@@ -16,6 +16,8 @@ from .source import scan_paths
 
 PHASES = {"red", "green", "white-box", "re-derivation", "hardening", "review-fix", "bug-fix"}
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+FILE_DIFF = re.compile(rb"^(?=diff --git )", re.MULTILINE)
+NEW_PATH = re.compile(rb"^(?:\+\+\+ b/|rename to )(.+)$", re.MULTILINE)
 CLAIM = re.compile(r"\bCLAIM\(([^)]+)\)")
 
 
@@ -75,6 +77,12 @@ def scan_blobs(repository, files, *, require_parse=True, parser=None):
             raise ValueError(f'Unable to inventory {relative}:{row["line"]}: {row["message"]}')
 
 
+def destination(section):
+    """The new path of one file's section of a Git patch, so hunks never pool across files."""
+    found = NEW_PATH.search(section)
+    return Path(os.fsdecode(found[1])) if found else None
+
+
 def overlaps(test, start, count):
     return count > 0 and min(test.line, test.start) < start + count and start <= test.end
 
@@ -89,7 +97,7 @@ class ChangedTests:
         self.untracked = repo.untracked(repository)
         self.changed = {
             new: (old, blob) for old, new, blob, _ in
-            repo.differences(repository, self.ref, renames=True) if source_path(new) or (parser is not None and new.suffix in EXTENDED_LANGUAGES)
+            repo.differences(repository, self.ref, renames=True, break_rewrites=True) if source_path(new) or (parser is not None and new.suffix in EXTENDED_LANGUAGES)
         }
 
     def removed_names(self, selected_tests):
@@ -103,10 +111,12 @@ class ChangedTests:
             return []
         old, blob = self.changed[relative]
         paths = [relative] if old == relative else [old, relative]
-        patch = repo.git(self.repository, "--literal-pathspecs", "diff", "--find-renames", "--no-color",
+        patch = repo.git(self.repository, "--literal-pathspecs", "diff", "--find-renames", "--break-rewrites", "--no-color",
                          "--no-ext-diff", "--no-textconv", "--no-indent-heuristic", "-U0",
                          self.ref, "--", *map(str, paths))
-        hunks = [tuple(int(value or b"1") for value in groups) for groups in HUNK.findall(patch)]
+        hunks = [tuple(int(value or b"1") for value in groups)
+                 for section in FILE_DIFF.split(patch) if destination(section) == relative
+                 for groups in HUNK.findall(section)]
         selected = [test for test in tests if any(overlaps(test, start, count)
                                                  for _, _, start, count in hunks)]
         old_hunks = [(start, count) for start, count, _, _ in hunks if count]

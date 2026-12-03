@@ -88,16 +88,22 @@ def untracked(repository):
             git(repository, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if name}
 
 
-def differences(repository, *refs, renames=False):
-    """Yield old path, new path, and the regular-file blobs on each side, if present."""
+def differences(repository, *refs, renames=False, break_rewrites=False):
+    """Yield old path, new path, and the regular-file blobs on each side, if present.
+
+    `break_rewrites` also pairs a renamed file with a different file recreated at its old path;
+    Git then reports a staged recreation as a copy of the old file plus a modification, so copies read as moves.
+    """
     flags = ("--find-renames",) if renames else ("--no-renames",)
+    if renames and break_rewrites:
+        flags += ("--break-rewrites",)
     fields = iter(git(repository, "diff", "--raw", "-z", "--no-abbrev", *flags, *refs, "--").split(b"\0"))
     for header in fields:
         if not header:
             break
         old_mode, new_mode, old_blob, new_blob, status = header[1:].decode().split()
         old_path = Path(os.fsdecode(next(fields)))
-        new_path = Path(os.fsdecode(next(fields))) if status.startswith("R") else old_path
+        new_path = Path(os.fsdecode(next(fields))) if status.startswith(("R", "C")) else old_path
         yield (old_path, new_path, regular_blob(old_mode, old_blob), regular_blob(new_mode, new_blob))
 
 
