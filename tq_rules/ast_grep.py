@@ -208,56 +208,9 @@ def rust_grammar():
     return RUST_GRAMMAR
 
 
-def statements(parsed):
-    block = parsed.root.find(kind="block")
-    return children(block) if block is not None else []
-
-
-def complete_let(condition):
-    """Whether text is one complete assert2 let condition: `let PATTERN = EXPR`, optionally chained with `&&`.
-
-    An `if` holds the text because the grammar rejects there what only a statement accepts (`let Some(x)`, a type
-    ascription, let-else). A lone `let` whose initializer holds a struct literal fails in an `if` as it does in
-    rustc, so it is also tried as a statement that has an initializer, a pattern and no type or else."""
-    parsed = Syntax.parse("fn tq() { if " + condition + " {} }", "rust")
-    body = statements(parsed)
-    branch = next(iter(children(body[0])), None) if len(body) == 1 else None
-    if (not parsed.errors() and len(children(parsed.root)) == 1 and branch is not None
-            and branch.kind() == "if_expression" and branch.field("alternative") is None
-            and branch.field("consequence").text() == "{}"):
-        return True
-    parsed = Syntax.parse("fn tq() { " + condition + "; }", "rust")
-    body = statements(parsed)
-    declaration = body[0] if len(body) == 1 else None
-    return (not parsed.errors() and declaration is not None and declaration.kind() == "let_declaration"
-            and declaration.field("value") is not None and declaration.field("type") is None
-            and declaration.field("alternative") is None and "&&" not in condition)
-
-
 def starts_with_let(tree):
     tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:-1]
     return bool(tokens) and tokens[0].text() == "let"
-
-
-def let_assertion(name, tree):
-    """assert2's `assert!(let Pat = expr)`, optionally followed by a message, which call arguments cannot hold.
-
-    It holds only for one complete let condition (`complete_let`) and, after a top-level comma, call arguments.
-    std and core assertions take an expression, so their `let` stays unreadable."""
-    if name[-1] not in {"assert", "debug_assert"} or name[0] in {"std", "core"}:
-        return False
-    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:-1]
-    inner = tree.text()[1:-1]
-    cuts = [(len(inner), None)] + [(offset(token) - offset(tree) - 1, following)
-                                   for token, following in zip(tokens, tokens[1:] + [None]) if token.kind() == ","]
-    for cut, following in cuts:
-        # The grammar reads `tq(,)` as no error, so a second comma needs its own check.
-        if (following is not None and following.kind() == ",") or not complete_let(inner[:cut]):
-            continue
-        message = inner[cut + 1:]
-        if not message.strip() or not Syntax.parse("fn tq() { tq(" + message + "); }", "rust").errors():
-            return True
-    return False
 
 
 def plain_operands(tree):
@@ -298,6 +251,7 @@ class Syntax:
     prefix: int = 0
     expansions: dict = field(default_factory=dict)
     macro_errors: list = field(default_factory=list)
+    macro_advisories: list = field(default_factory=list)
 
     @classmethod
     def parse(cls, source, language, *, origin=0, prefix=0):
@@ -342,18 +296,20 @@ class Syntax:
 
     def parse_arguments(self, node):
         tree = macro_tree(node)
-        if tree is None or not children(tree):
+        if tree is None:
             return []
         name = macro_name(node)
+        checked = name and name[-1] in RUST_ASSERTIONS - RUST_PATTERN_ASSERTIONS
+        if checked and starts_with_let(tree):
+            # assert2's `let` form is not Rust call syntax, and tq does not read it. The grammar reads `let` as a name
+            # in call arguments, so a reparse would accept `let = 1`. A bare `let` has only anonymous tokens.
+            self.macro_advisories.append(self.absolute(node))
+            return []
+        if not children(tree):
+            return []
         if name and name[-1] in RUST_ASSERTIONS and name[-1].endswith(("_eq", "_ne")):
             if operands := plain_operands(tree):
                 return Expansion(operands, self)
-        checked = name and name[-1] in RUST_ASSERTIONS - RUST_PATTERN_ASSERTIONS
-        if checked and starts_with_let(tree):
-            # The grammar reads `let` as a name in call arguments, so the reparse below would accept `let = 1`.
-            if not let_assertion(name, tree):
-                self.macro_errors.append(self.absolute(node))
-            return []
         prefix = "fn tq() { tq("
         parsed = Syntax.parse(prefix + tree.text()[1:-1] + "); }", "rust",
                               origin=self.absolute(tree) + 1, prefix=len(prefix))

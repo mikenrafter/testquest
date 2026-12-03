@@ -367,6 +367,12 @@ The ast-grep engine flags a recognized expected-first equality assertion when th
 
 Pass the literal as the expected value and the observed result as the actual value. Use named arguments where the framework supports them.
 
+### `let-form-unchecked`
+
+The ast-grep engine reports a Rust assertion whose condition starts with `let`, such as assert2's `assert!(let Some(x) = value())` or a chain with `&&`. `tq` does not read the let form. The assertion counts as a check, but nothing says that its condition is complete or that it compiles, so the advisory reads `assert2 let-form not checked`.
+
+Run the compiler on the test. Rework the check into a plain `assert!` or `assert_eq!` when `tq` should read its operands.
+
 ## Witness and diagnostic rules
 
 ### `missing-witness`

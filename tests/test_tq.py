@@ -21,6 +21,7 @@ RULES = {
     "guarded-assert",
     "implementation-selector",
     "invalid-suppression",
+    "let-form-unchecked",
     "micro-snapshot",
     "missing-witness",
     "misordered-expected",

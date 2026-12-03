@@ -737,6 +737,11 @@ RULES = {
         "A lint suppression names an unknown rule or lacks a meaningful reason.",
         "Name a supported lint rule and explain the exception in at least three words.",
     ),
+    "let-form-unchecked": Rule(
+        "assert2 let-form not checked",
+        "This advisory diagnostic does not require a suppression.",
+        level="advisory",
+    ),
     "too-deep": Rule(
         "The scan skipped a source file after exceeding parser limits.",
         "This advisory diagnostic does not require a suppression.",

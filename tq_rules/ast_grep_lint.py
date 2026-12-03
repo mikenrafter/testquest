@@ -3677,6 +3677,8 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
         tests.append(test)
         file.incomplete.extend(syntax.macro_errors)
         syntax.macro_errors.clear()
+        test.issues.extend((file.line_at(site), "let-form-unchecked") for site in set(syntax.macro_advisories))
+        syntax.macro_advisories.clear()
     if pending_oracles:
         from .ast_grep_rust_oracles import rust_oracle_issues
 

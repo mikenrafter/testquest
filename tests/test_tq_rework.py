@@ -20,7 +20,7 @@ class ReworkTests(TqCase):
             "unawaited-navigation": ("ts",),
         }
         # The removed-absence examples need a Git base to identify the removal.
-        for rule in sorted(RULES - {"invalid-suppression", "parse-error", "too-deep", "removed-absence"}):
+        for rule in sorted(RULES - {"invalid-suppression", "parse-error", "too-deep", "removed-absence", "let-form-unchecked"}):
             languages = specialized.get(rule, ("py", "rs", "ts"))
             for language in languages:
                 with self.subTest(rule=rule, language=language):
