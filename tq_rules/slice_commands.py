@@ -323,8 +323,11 @@ def slice_check(options):
             reasons.extend(f"{row['path']}:{row['line']}: {row['message']}" for row in errors)
             with chdir(directory):
                 found = lint.find(["."], select=select, parser=parser)
+            # Lint repeats the inventory's errors for the files both read.
+            unread = {(row["path"], row["line"], row["message"]) for row in errors}
             reasons.extend(f"{row['path']}:{row['line']} {row['rule']}: {row['message']}"
-                           for row in found.findings if row["level"] != "advisory")
+                           for row in found.findings if row["level"] != "advisory"
+                           and (row["path"], row["line"], row["message"]) not in unread)
             if not cases:
                 reasons.append("No tests changed since base")
             has_named_witness = any(
