@@ -8,6 +8,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -122,6 +123,15 @@ def replay(base, patch, command, temp, environment, *, build=None, run_test=None
         return "error", f"Test command exited {result.returncode}. {(result.stderr or result.stdout).strip()}"
 
 
+def may_hold_notes(path):
+    """Whether a file tq could not read may hold a `catches:` note. A broken file that a replayed test
+    imports still fails that test's baseline run."""
+    try:
+        return b"catches:" in path.read_bytes()
+    except OSError:
+        return True
+
+
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None):
     repository = repo.root(repository)
     template = shlex.split("python3 -m unittest {test}" if command is None else command)
@@ -145,10 +155,18 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 for comment in comments if (match := NOTE.fullmatch(comment.text))
                 for test in note_owners(path, tests, comment, inventory=inventory)
             ]
-        # A file tq cannot read may hold notes; replaying the rest would report an incomplete run as complete.
+        # A file tq cannot read blocks the run when it may hold a note, which would go unreplayed. Any other
+        # unreadable file, such as a compile-fail fixture, is advisory.
+        blocking = []
         for error in errors:
-            if error["level"] == "error":
-                raise ValueError(f'{error["path"]}:{error["line"]}: {error["message"]}')
+            message = f'{error["path"]}:{error["line"]}: {error["message"].removeprefix("advisory: ")}'
+            if may_hold_notes(base / error["path"]):
+                blocking.append(message)
+            else:
+                print(f"advisory: {message}. It has no `catches:` note, so no replay depends on it.",
+                      file=sys.stderr)
+        if blocking:
+            raise ValueError(blocking[0])
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
             if patch:
                 is_c = path.suffix in C_LANGUAGES

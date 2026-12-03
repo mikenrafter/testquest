@@ -72,6 +72,8 @@ def parts(node):
         elements = children(node)
         if kind == "generic_type":
             return parts(elements[0])
+        if kind == "scoped_identifier" and len(elements) == 1:
+            return parts(elements[0])  # A global path, `::std`.
         if len(elements) == 2:
             base, name = map(parts, elements)
             if base and name:
@@ -123,23 +125,79 @@ def syntax_errors(root, *, missing=False):
     return sorted(errors)
 
 
-# Error recovery's zero-width tokens that tq reports in Rust: an unclosed delimiter, and a missing name such
-# as the binding in `|mut,|`. Valid Rust has other zero-width leaves: raw string content (`r""`), the
-# parameter of empty generics (`<>`) and a doc comment that ends the file.
-RUST_MISSING = {")", "]", "}", "identifier"}
+# The grammar requires one type in each of these, so valid Rust with none gets a zero-width type: `f<>()`,
+# `Vec::<>`, `where T:` and the unit type in `where (): Trait`.
+EMPTY_TYPE_LISTS = {"type_parameters": ["<", ">"], "type_arguments": ["<", ">"], "tuple_type": ["(", ")"],
+                    "trait_bounds": [":"]}
+
+
+def holds_only_zero_width(node):
+    """Whether a type list holds its delimiters and one zero-width type, and nothing else."""
+    tokens = [child for child in node.children() if child.kind() not in COMMENTS]
+    delimiters = EMPTY_TYPE_LISTS.get(node.kind())
+    return (delimiters is not None and len(tokens) == len(delimiters) + 1
+            and [token.kind() for token in tokens if token.text()] == delimiters)
+
+
+def valid_zero_width(leaf, end):
+    """Valid Rust has few zero-width leaves: raw string content (`r""`), the type in an empty type list
+    (`EMPTY_TYPE_LISTS`), and a line doc comment that ends the file. Error recovery inserts every other one,
+    such as the type in `&,` or `<,>`, or the semicolon in `let _ = 1 }`."""
+    parent = leaf.parent()
+    kind = leaf.kind()
+    if kind == "string_content":
+        return parent.kind() == "raw_string_literal"
+    if kind == "doc_comment":
+        return parent.kind() == "line_comment" and leaf.range().end.index == end
+    if kind != "type_identifier":
+        return False
+    if parent.kind() == "type_parameter":
+        parent = parent.parent() if not parent.text() else None
+        return parent is not None and parent.kind() == "type_parameters" and holds_only_zero_width(parent)
+    return parent.kind() != "type_parameters" and holds_only_zero_width(parent)
+
+
+# The grammar lexes these as identifiers in expressions, so `tq(let = foo())` parses with no error.
+RUST_KEYWORDS = {
+    "as", "async", "await", "break", "const", "continue", "dyn", "else", "enum", "extern", "false", "fn", "for",
+    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct",
+    "trait", "true", "type", "unsafe", "use", "where", "while",
+}
+
+
+def keyword_identifier(leaf):
+    """A strict keyword read as a name. A lifetime or label names itself (`'static`), `#[unsafe(no_mangle)]`
+    wraps an attribute, and in a macro's token tree or a `macro_rules!` pattern every word is a token."""
+    parent = leaf.parent()
+    return (leaf.kind() == "identifier" and leaf.text() in RUST_KEYWORDS
+            and parent.kind() not in {"lifetime", "label"}
+            and not (parent.kind() == "attribute" and leaf.text() == "unsafe" and parent.field("arguments"))
+            and not any(ancestor.kind().startswith("token_") for ancestor in leaf.ancestors()))
 
 
 def rust_syntax_errors(root):
     errors = {line(node) for node in query(root, "ERROR")
               if not any(parent.kind() in {"string_literal", "raw_string_literal"} for parent in node.ancestors())}
+    end = root.range().end.index
     pending = [root]
     while pending:
         for node in pending.pop().children():
             if not node.is_leaf():
                 pending.append(node)
-            elif not node.text() and node.kind() in RUST_MISSING:
+            elif (not node.text() and not valid_zero_width(node, end)) or keyword_identifier(node):
                 errors.add(line(node))
     return sorted(errors)
+
+
+# tq reads closures by node kind and field, so the grammar must build this tree, not only parse cleanly. The
+# stock grammar parses the call below with no error as one closure whose parameters are an or-pattern.
+SMOKE_CALL = "foo(|a,| a, |b,| assert_eq!(b, b), |c| c)"
+SMOKE_CLOSURES = [("closure_expression", "closure_parameters", body) for body in ("a", "assert_eq!(b, b)", "c")]
+
+
+def closure_shape(node):
+    parameters, body = node.field("parameters"), node.field("body")
+    return node.kind(), parameters and parameters.kind(), body and body.text()
 
 
 @cache
@@ -161,17 +219,35 @@ def rust_grammar():
         }})
     except Exception as error:
         raise ValueError(f"Cannot register the Rust grammar at {library}: {error}") from error
-    # The stock grammar loads too, and misreads trailing-comma closures without a syntax error.
-    if rust_syntax_errors(SgRoot("fn f() { let _ = |x,| x; }", RUST_GRAMMAR).root()):
-        raise ValueError(f"The wrong Rust grammar is loaded: {library} cannot parse `|x,| x`. "
-                         "TQ_RUST_GRAMMAR must point to tq's tree-sitter-rust parser")
+    root = SgRoot(f"fn f() {{ {SMOKE_CALL}; }}", RUST_GRAMMAR).root()
+    arguments = root.find(kind="arguments")
+    shape = [closure_shape(node) for node in children(arguments)] if arguments is not None else []
+    if rust_syntax_errors(root) or shape != SMOKE_CLOSURES:
+        raise ValueError(f"The wrong Rust grammar is loaded: {library} does not read `{SMOKE_CALL}` "
+                         "as three closures. TQ_RUST_GRAMMAR must point to tq's tree-sitter-rust parser")
     return RUST_GRAMMAR
 
 
 def let_assertion(name, tree):
-    """assert2's `assert!(let Pat = expr)`, whose pattern operand call arguments cannot hold."""
-    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:]
-    return name[-1] in {"assert", "debug_assert"} and bool(tokens) and tokens[0].text() == "let"
+    """assert2's `assert!(let Pat = expr)`, optionally followed by a message, which call arguments cannot hold.
+
+    It holds only when the operands read as one `let` statement and, after a top-level comma, call
+    arguments. std and core assertions take an expression, so their `let` stays unreadable."""
+    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:-1]
+    if (name[-1] not in {"assert", "debug_assert"} or name[0] in {"std", "core"}
+            or not tokens or tokens[0].text() != "let"):
+        return False
+    inner = tree.text()[1:-1]
+    cuts = [len(inner)] + [offset(token) - offset(tree) - 1 for token in tokens if token.kind() == ","]
+    for cut in cuts:
+        statement = Syntax.parse("fn tq() { " + inner[:cut] + "; }", "rust")
+        block = statement.root.find(kind="block")
+        if statement.errors() or [node.kind() for node in children(block)] != ["let_declaration"]:
+            continue
+        message = inner[cut + 1:]
+        if not message.strip() or not Syntax.parse("fn tq() { tq(" + message + "); }", "rust").errors():
+            return True
+    return False
 
 
 def plain_operands(tree):
