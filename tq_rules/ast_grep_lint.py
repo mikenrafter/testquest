@@ -14,7 +14,8 @@ from .ast_grep import (
     Expansion,
     CALLS, COMMENTS, FUNCTIONS, MEMBERS, NAMES, RUST_ASSERTIONS, SCOPES, Call, Syntax,
     attribute_name, attributes, children, line, location, macro_name, macro_tree, namespace,
-    offset, opposite, parts, query, rust_imports, shape, split_operands, syntax_errors, unwrap,
+    offset, opposite, parts, query, rust_closure_misparses, rust_imports, shape, split_operands,
+    syntax_errors, unwrap,
 )
 from .source import Test, project_root
 
@@ -3547,6 +3548,7 @@ def rust_syntax_errors(root):
             if node.kind() in {")", "]", "}"}:
                 errors.add(line(node))
         else:
+            errors.update(rust_closure_misparses(node))
             pending.extend(node.children())
     return sorted(errors)
 

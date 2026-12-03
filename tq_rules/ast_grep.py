@@ -105,21 +105,35 @@ def macro_name(node):
 
 def syntax_errors(root, *, missing=False):
     errors = {line(node) for node in query(root, "ERROR")}
-    if missing:
-        pending = [root]
-        while pending:
-            for child in pending.pop().children():
-                if child.is_leaf() and not child.text() and child.kind() != "block":
-                    errors.add(line(child))
-                elif not child.is_leaf():
-                    pending.append(child)
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        errors.update(rust_closure_misparses(node))
+        for child in node.children():
+            if missing and child.is_leaf() and not child.text() and child.kind() != "block":
+                errors.add(line(child))
+            elif not child.is_leaf():
+                pending.append(child)
     return sorted(errors)
+
+
+def rust_closure_misparses(node):
+    """Yield lines where a Rust closure parameter list swallowed the code after it.
+
+    Rust forbids top-level or-patterns in closure parameters. The bundled grammar
+    accepts them, so a trailing comma can turn later code into parameters without
+    an ERROR node."""
+    if node.kind() != "closure_parameters":
+        return
+    for child in node.children():
+        pattern = child.field("pattern") if child.kind() == "parameter" else child
+        if pattern is not None and pattern.kind() == "or_pattern":
+            yield line(pattern)
 
 
 def rust_closure_comma_candidates(root):
     """Yield comma and pipe pairs that could end closure parameters."""
     pending = [root]
-    previous = None
     comma = None
     previous_pipe = -1
     while pending:
@@ -147,10 +161,8 @@ def rust_closure_comma_candidates(root):
                     yield offset(comma), pipe
             previous_pipe = pipe
         comma = None
-        if (kind == "," and previous not in {",", "|", "||"}
-                and node.parent().kind() in {"ERROR", "closure_parameters"}):
+        if kind == "," and node.parent().kind() in {"ERROR", "closure_parameters"}:
             comma = node
-        previous = kind
 
 
 def rust_root(source, root):
@@ -159,28 +171,32 @@ def rust_root(source, root):
                for node in query(root, "ERROR", "closure_parameters")
                for child in node.children()):
         return root
-    candidates = dict(rust_closure_comma_candidates(root))
-    # Pad the parser input to keep source coordinates. Confirm each comma against
-    # the new tree because a comma can also precede the opening pipe of a closure.
-    while candidates:
-        padded = list(source)
-        for comma in candidates:
-            padded[comma] = " "
-        parsed = SgRoot("".join(padded), "rust").root()
-        confirmed = {}
-        commas_by_pipe = {pipe: comma for comma, pipe in candidates.items()}
-        for params in query(parsed, "closure_parameters"):
-            tokens = [token for token in params.children() if token.kind() not in COMMENTS]
-            if len(tokens) < 3:
-                continue
-            last_param, pipe = tokens[-2:]
-            if (pipe.text() == "|" and (comma := commas_by_pipe.get(offset(pipe))) is not None
-                    and last_param.is_named() and last_param.range().end.index <= comma
-                    and not syntax_errors(params, missing=True)):
-                confirmed[comma] = offset(pipe)
-        if confirmed == candidates:
-            return parsed
-        candidates = confirmed
+    padded = list(source)
+    # Pad the parser input to keep source coordinates. Each round confirms commas
+    # against the new tree, because a comma can also precede the opening pipe of a
+    # closure, then rescans it, because a repair can expose the next closure.
+    while candidates := dict(rust_closure_comma_candidates(root)):
+        while candidates:
+            trial = padded.copy()
+            for comma in candidates:
+                trial[comma] = " "
+            parsed = SgRoot("".join(trial), "rust").root()
+            confirmed = {}
+            commas_by_pipe = {pipe: comma for comma, pipe in candidates.items()}
+            for params in query(parsed, "closure_parameters"):
+                *_, last_param, pipe = [token for token in params.children()
+                                        if token.kind() not in COMMENTS]
+                if (pipe.text() == "|" and (comma := commas_by_pipe.get(offset(pipe))) is not None
+                        and (last_param.is_named() or last_param.kind() == "_")
+                        and not syntax_errors(params, missing=True)):
+                    confirmed[comma] = offset(pipe)
+            if confirmed == candidates:
+                break
+            candidates = confirmed
+        if not candidates:
+            break
+        padded = trial
+        root = parsed
     return root
 
 
