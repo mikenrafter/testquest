@@ -40,13 +40,17 @@ Flake input:
 }
 ```
 
-Without Nix (requires Python 3.11.4 or later and `git`):
+Without Nix, use Python 3.11.4 or later, `git`, and `ast-grep-py`.
 
 ```sh
 git clone https://github.com/mikenrafter/testquest.git
-alias tq='python3 -I "$PWD/testquest/tq"' # use tq as below
+python3 -m venv testquest/.venv
+testquest/.venv/bin/python -m pip install ast-grep-py
+alias tq="\"$PWD/testquest/.venv/bin/python\" -I \"$PWD/testquest/tq\""
 tq --help
 ```
+
+Without `ast-grep-py`, Python-only repositories still work under the default engine, while Rust analysis fails: `tq lint` and `tq witness` report gating errors, and `tq catches`, `tq risk`, `tq log lint`, `tq log record`, and `tq log kill` stop with an error. Commands run with `--engine ast-grep`, as well as `tq slice check`, `tq mutants check`, and `tq revert-check`, require `ast-grep-py` at startup.
 
 ## Usage
 

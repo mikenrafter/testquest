@@ -13,7 +13,7 @@ from pathlib import Path
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "tq" / "rust_golden" / "legacy_0cd97c3.json"
 ROOT_CHECKOUT = Path(__file__).resolve().parent.parent
 PLACEMENT = "tests/case.rs"
-LABELS = ("lost", "gained")
+LABELS = ("lost", "gained", "intentional")
 
 
 def load_golden():
@@ -61,10 +61,13 @@ def unexplained(diffs, labels):
         label = table.get((case, rule, line))
         if label is None:
             bad.append(f"unlabelled {direction}: {case} {rule} line {line}")
-        elif label not in LABELS and not (label.startswith("intentional: ") and label[13:].strip()):
-            bad.append(f"label {label!r} is not lost, gained or 'intentional: <reason>': {case} {rule} line {line}")
-        elif label in LABELS and label != direction:
-            bad.append(f"label {label} but row is {direction}: {case} {rule} line {line}")
+            continue
+        kind, _, reason = label.partition(": ")
+        if kind not in LABELS or not reason.strip():
+            bad.append(f"label {label!r} needs a lost, gained or intentional prefix followed by ': <reason>': "
+                       f"{case} {rule} line {line}")
+        elif kind != "intentional" and kind != direction:
+            bad.append(f"label {kind} but row is {direction}: {case} {rule} line {line}")
     seen = {(case, rule, line) for case, rule, line, _ in diffs}
     bad += [f"stale label {label!r}: {key[0]} {key[1]} line {key[2]}" for key, label in table.items()
             if key not in seen]

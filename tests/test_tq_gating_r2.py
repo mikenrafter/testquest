@@ -293,8 +293,8 @@ class GatingRoundTwo(TqCase):
             fn clone_eq() {
                 let actual = read();
                 let copy = actual.clone();
-                assert_eq!(&actual, &copy); // flag clone
-                assert_eq!(&actual, &actual.clone()); // flag inline
+                assert_eq!(&actual, &copy);
+                assert_eq!(&actual, &actual.clone());
                 let alias = &actual;
                 assert_eq!(alias.name, actual.name); // flag field
             }
@@ -318,4 +318,4 @@ class GatingRoundTwo(TqCase):
             fn repeatable() {
                 assert_eq!(key("left"), key("left"));
             }
-            """, "self-compare", ("// flag clone", "// flag inline", "// flag field", "// flag call"), "checks.rs")
+            """, "self-compare", ("// flag field", "// flag call"), "checks.rs")

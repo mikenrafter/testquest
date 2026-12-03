@@ -104,7 +104,7 @@ Flags a test that reads the text of a product source file, or parses it into a s
 
 A read counts when the path is a literal (or a constant of the same test) naming code or markup, such as `.py`, `.ts`, `.rs`, `.html`, `.css`, `.sql` or `.sh`, and an assertion uses the value that was read or a syntax tree built from it. A read the assertions never use does not flag. These do not flag: a file the test writes itself, a file under `fixtures/`, `testdata/` or `__fixtures__/`, data such as JSON, YAML, CSV, TXT or images, and a path the test cannot resolve, such as a parameter or a helper's return value. The one helper that is followed is a Rust function in test code of the same file (under a test `cfg` or a test attribute, or in a test file under the path rules above, judged from the repository root) whose body reads product source: a test that asserts on its result reads source. A product function that embeds a file with `include_str!` is behaviour, not a helper. A read at module scope or in `setUpClass` that a test asserts on is not followed. The finding sits on the test's header line, where `# tq: allow source-reading REASON` goes.
 
-**Rust.** Rust findings gate like the others. Rust is read with regular expressions, not a parser, so expect more false positives there than in Python or TypeScript; mark an intended read with the allow comment.
+`tq` parses Rust, TypeScript, and JavaScript with ast-grep (`ast-grep-py`) and its Tree-sitter parsers.
 
 Bad:
 
@@ -219,7 +219,7 @@ def test_parse_port():
     assert port == 8080
 ```
 
-**Exemptions.** Suppress with `# tq: allow self-compare REASON` when the stated property is reflexivity or repeatability and both operands are evaluated independently (for example, checking a `Clone` or `PartialEq` derive).
+**Exemptions.** Exempt when a Rust equality assertion compares a copy (`.clone()`, `.to_owned()`, `.to_vec()`, or `Clone::clone`) to its original, whether inline or through local bindings. `assert_eq!(value.clone(), value.clone())` still flags. Suppress with `# tq: allow self-compare REASON` when the stated property is reflexivity or repeatability and both operands are evaluated independently (for example, checking a `PartialEq` derive).
 
 ## Advisory rules
 

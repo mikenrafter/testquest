@@ -519,7 +519,7 @@ class GatingRules(TqCase):
                 let actual = read();
                 let expected = actual.clone();
                 let alias = expected;
-                assert_eq!(alias, actual); // flag here
+                assert_eq!(alias, actual);
                 assert!(actual.name == actual.name); // flag here
                 assert_ne!(actual.name, actual.label);
             }
@@ -561,3 +561,48 @@ class GatingRules(TqCase):
                 assert_eq!(value, value); // Identical value, flag here
             }
             """, "self-compare")
+
+    def test_rust_clone_equality_uses_the_compared_values(self):
+        # WHY: clone equality checks the copy operation only when one operand is a copy of the other.
+        # catches: using the test name, overlooking swapped operands or bindings, or exempting two clones.
+        path = self.write("checks.rs", """
+            #[test]
+            fn clone_equal() {
+                let value = build();
+                let alias = &value;
+                assert_eq!(alias, &value);
+            }
+
+            #[test]
+            fn direct() {
+                let value = build();
+                assert_eq!(value.clone(), value);
+                assert_eq!(value, value.clone());
+            }
+
+            #[test]
+            fn borrowed_snapshot() {
+                let value = build();
+                let snapshot = value.clone();
+                let alias = &snapshot;
+                assert!(alias == &value);
+            }
+
+            #[test]
+            fn trait_call() {
+                let value = build();
+                let copy = Clone::clone(&value);
+                assert!(value == copy);
+            }
+
+            #[test]
+            fn clone_equality() {
+                let value = build();
+                assert_eq!(value.clone(), value.clone());
+            }
+            """)
+        rows = self.findings("lint", path.name)
+        self.assertEqual(
+            [(line, rule) for _, line, rule, _ in rows if rule in {"self-compare", "self-derived-expected"}],
+            [(5, "self-compare"), (33, "self-compare")],
+        )
