@@ -412,8 +412,9 @@ class SliceTools(TqCase):
         gate = json.loads(self.run_tq("slice", "check", 1, "--base", self.base, "--json",
                                       command="true {test}", code=(1,)))
         self.assertEqual(gate["outcome"], "fail")
-        self.assertTrue(any(reason.startswith("lib.rs:7: Cannot parse") for reason in gate["reasons"]),
-                        gate["reasons"])
+        unread = [reason for reason in gate["reasons"] if "cannot read the assertion's arguments" in reason]
+        self.assertEqual(len(unread), 1, gate["reasons"])
+        self.assertTrue(unread[0].startswith("lib.rs:7: Cannot parse"), gate["reasons"])
 
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_typescript_native_runner_distinguishes_assertion_from_import_error(self):
