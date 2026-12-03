@@ -2490,6 +2490,33 @@ class CatchesTests(TqCase):
         self.assertEqual(self.git("status", "--porcelain=v1"), before)
         self.assertEqual((self.repo / "untracked.txt").read_text(), "untracked working file")
 
+    def test_an_unreadable_file_without_notes_is_advisory(self):
+        # why: A committed compile-fail fixture holds no note, so it cannot hide a replay.
+        # catches: Refusing every replay because some unrelated file in the snapshot fails to parse.
+        label = self.fixture_with_fault()
+        self.write("fixtures/bad.py", "def broken(\n")
+        self.commit("Add a compile-fail fixture")
+        result = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "tq"), "catches", "--repo", self.repo, "--json", "--cmd",
+             f"{shlex.quote(sys.executable)} -m unittest {{test}}"],
+            cwd=self.scratch, env=self.replay_env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.check_replay(json.loads(result.stdout), label, "red")
+        self.assertIn("advisory: fixtures/bad.py:1: Cannot parse", result.stderr)
+
+    def test_an_unreadable_file_that_may_hold_a_note_still_refuses(self):
+        # why: A note in a file tq cannot read is never replayed, so the run would look complete.
+        # catches: Treating every unreadable file as advisory once unrelated fixtures stop blocking.
+        self.fixture_with_fault()
+        self.write("test_broken.py", "def test_x(:\n    # catches: lost [patch: byte.patch]\n    pass\n")
+        self.commit("Add an unreadable noted test")
+        result = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "tq"), "catches", "--repo", self.repo, "--json", "--cmd",
+             f"{shlex.quote(sys.executable)} -m unittest {{test}}"],
+            cwd=self.scratch, env=self.replay_env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("test_broken.py:1: Cannot parse", result.stderr)
+
     def test_defaults_to_head_and_worktree_uses_tracked_dirty_bytes(self):
         # WHY: the same contextual patch exists only against the locally edited tracked file.
         # catches: always archiving HEAD or applying the patch to the live dirty checkout

@@ -232,14 +232,34 @@ print(json.dumps({
                 assert!(let Some(x) = foo());
                 debug_assert!(let Ok(_) = foo());
                 assert2::assert!(let [a, ..] = items());
+                assert!(let Some(x) = foo(), "no value from {}", "foo");
                 assert!(letter() == letter());
             }
         ''')
-        self.assertEqual(self.lint_rows(source.name), [(7, "self-compare")])
-        for form in ("prop_assert!(let Some(x) = foo());", "assert!(let_ready() 1);"):
+        self.assertEqual(self.lint_rows(source.name), [(8, "self-compare")])
+        for form in ("prop_assert!(let Some(x) = foo());", "assert!(let_ready() 1);",
+                     "assert!(let Some(x) = );", "assert!(let Some(x) foo());", "debug_assert!(let = foo());",
+                     "assert!(let Some(x) = foo() 1);",
+                     "std::assert!(let Some(x) = foo());", "core::debug_assert!(let Some(x) = foo());",
+                     "::std::assert!(let Some(x) = foo());"):
             with self.subTest(form=form):
                 source = self.write("let_gated.rs", f"#[test]\nfn t() {{\n    {form}\n}}\n")
                 self.assertEqual(self.lint_rows(source.name), [(3, "parse-error")])
+
+    def test_rust_recovered_zero_width_leaves_are_parse_errors(self):
+        # why: Error recovery fills a missing type or semicolon with a zero-width leaf and leaves no ERROR node.
+        # catches: Accepting a zero-width leaf by its kind instead of by the valid context it sits in.
+        statements = ("assert!(accepts(|x: &,| true));", "assert!(ready::<,>());", "assert!({ let _ = 1 });",
+                      "assert!(ready::<u8,>() && size::<Vec<,>>() > 0);", "let r: & = &1;",
+                      "let v: Vec<,> = Vec::new();", "let _ = 1")
+        for statement in statements:
+            with self.subTest(statement=statement):
+                source = self.write("recovered.rs", f"#[test]\nfn t() {{\n    assert!(ready());\n    {statement}\n}}\n")
+                self.assertEqual(self.lint_rows(source.name), [(4, "parse-error")])
+        for item in ("struct S<,>;", "fn g(x: &) {}", "fn g() -> & { &1 }", "fn g<,>() {}", "impl S<,> {}"):
+            with self.subTest(item=item):
+                source = self.write("recovered.rs", f"{item}\n#[test]\nfn t() {{\n    assert!(ready());\n}}\n")
+                self.assertEqual(self.lint_rows(source.name), [(1, "parse-error")])
 
     def test_rust_empty_raw_strings_in_assertions_are_readable(self):
         # why: A raw string's empty content is a zero-width leaf in valid Rust.
@@ -283,14 +303,19 @@ print(repr(parse_error(source, path, syntax_tree(source, path))))
                 f::<>();
                 let v = Vec::<>::new();
                 assert_eq!(Vec::<>::new().len(), 0);
+                let w: Vec<> = Vec::new();
+                assert!(S::<> {}.ok() && f::<>() == ());
                 assert_eq!(v, v);
             }
+            trait T<> {}
+            enum E<> {}
+            fn g<>() where {}
         ''')
         outer = self.repo / "outer.rs"
         outer.write_text("#[test]\nfn t() { assert!(ready()); }\n///")
         inner = self.repo / "inner.rs"
         inner.write_text("//!")
-        self.assertEqual(self.lint_rows(generics.name, outer.name, inner.name), [(9, "self-compare")])
+        self.assertEqual(self.lint_rows(generics.name, outer.name, inner.name), [(11, "self-compare")])
 
     def test_common_rules_and_suppression(self):
         # WHY: an empty iterator and an independently demonstrated recorder differ.

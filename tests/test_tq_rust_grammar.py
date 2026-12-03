@@ -100,6 +100,34 @@ class RustGrammarFailsClosed(TqCase):
         self.write("bad.rs", SELF_COMPARE)
         self.assertEqual([row[:3] for row in self.since_rows("ast-grep")], [("bad.rs", 3, "self-compare")])
 
+    def test_catches_reports_an_unrelated_unreadable_rust_file_as_advisory(self):
+        # why: A compile-fail fixture holds no note, so it cannot hide a replay; a noted file still refuses.
+        # catches: Refusing every replay because an unrelated committed fixture fails to parse.
+        self.git("init", "-q")
+        self.write("n.rs", NOTED)
+        self.write("n.patch", PATCH)
+        self.write("fixtures/bad.rs", "fn broken( {\n")
+        self.commit("note and fixture")
+        result = subprocess.run([sys.executable, "-I", str(ROOT / "tq"), "catches", "--json", "--cmd", "true {test}"],
+                                cwd=self.repo, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual([(row["path"], row["status"]) for row in json.loads(result.stdout)], [("n.rs", "green")])
+        self.assertIn("advisory: fixtures/bad.rs:1: Cannot parse", result.stderr)
+
+    @unittest.skipUnless(os.environ.get("TQ_RUST_GRAMMAR"), "TQ_RUST_GRAMMAR is unset")
+    def test_a_grammar_with_renamed_node_kinds_is_a_loud_parse_error(self):
+        # why: tq reads closures by node kind; a grammar that parses cleanly under other names reads nothing.
+        # catches: Checking only that the smoke parse has no syntax error, not the tree it builds.
+        library = open(os.environ["TQ_RUST_GRAMMAR"], "rb").read()
+        self.assertEqual(library.count(b"closure_expression\0"), 1)
+        renamed = self.scratch / "renamed-parser.so"
+        renamed.write_bytes(library.replace(b"closure_expression\0", b"closure_invocation\0"))
+        path = self.write("ok.rs", "#[test]\nfn t() {\n    assert!(ready());\n}\n")
+        result = self.tq("lint", "--engine", "ast-grep", "--json", path.name, code=(1,), env=grammar_env(str(renamed)))
+        rows = json.loads(result)["findings"]
+        self.assertEqual([(row["line"], row["rule"]) for row in rows], [(1, "parse-error")])
+        self.assertIn("wrong Rust grammar", rows[0]["message"])
+
     @unittest.skipUnless(UNPATCHED, "TQ_TEST_UNPATCHED_RUST_GRAMMAR is unset")
     def test_an_unpatched_grammar_is_a_loud_parse_error(self):
         # why: The stock grammar misreads `|a,| a, |b,| ...` as an or-pattern with no syntax error.
