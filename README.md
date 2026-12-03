@@ -173,6 +173,7 @@ Gating rules (`error`) exit 1; advisory rules (`advisory`) print without failing
 | `const-truth` | error | Assertion predicate that is always true |
 | `guarded-assert` | error | Every check is conditional and can be skipped |
 | `no-assert` | error | Test has no check verifying the outcome |
+| `removed-absence` | error | Every check asserts that something the change removed is gone (with `--since` or `slice check`) |
 | `self-compare` | error | Assertion compares the same expression on both sides |
 | `nondistinguishing-literal` | advisory | Fixture or assertion can let broken code pass |
 | `self-derived-expected` | advisory | Expected value reuses production code under test |

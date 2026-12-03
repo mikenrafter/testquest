@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from itertools import groupby
 import re
 
+from . import removed_absence
 from .rules import RULES, fix_for
 from .source import CollectionControls, finding, scan_paths
 
@@ -392,6 +393,12 @@ def find(paths, *, select=None, owners=None, parser=None):
     if select is not None:
         rows.clear()
     controls.finish()
+    removed_names = getattr(select, "removed_names", None)
+    selected_tests = {}
+    removed = None
+    if removed_names is not None:
+        selected_tests = {path: select(path, tests) for path, tests, _ in files if tests}
+        removed = removed_names(selected_tests)
     for path, tests, comments in files:
         issues = {issue for test in tests for issue in test.issues}
         issues.update((test.line, "guarded-assert") for test in tests if test.guarded)
@@ -400,6 +407,12 @@ def find(paths, *, select=None, owners=None, parser=None):
             if test.issue_messages:
                 for issue, message in test.issue_messages.items():
                     messages.setdefault(issue, []).append(message)
+        selected = selected_tests.get(path)
+        if removed is not None and selected:
+            for test, gone in removed_absence.hits(removed, path, selected):
+                issues.add((test.line, "removed-absence"))
+                messages.setdefault((test.line, "removed-absence"), []).append(
+                    f"{test.name} only asserts that `{gone}` is gone; assert the replacement's behaviour instead.")
         file_rows = []
         for line, name in sorted(issues):
             rule = RULES[name]
@@ -411,7 +424,8 @@ def find(paths, *, select=None, owners=None, parser=None):
         if select is None:
             rows.extend(file_rows)
         elif file_rows:
-            selected = select(path, tests)
+            if selected is None:
+                selected = select(path, tests)
             for row in file_rows:
                 owner = next((test for test in selected
                               if test.line == row["line"] or test.start <= row["line"] <= test.end), None)

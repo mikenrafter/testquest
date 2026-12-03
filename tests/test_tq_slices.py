@@ -66,6 +66,51 @@ class SliceTools(TqCase):
         self.assertEqual([(row["event"], row["mutant"], row["outcome"]) for row in self.events()],
                          [("mutant", "M-012", "killed")])
 
+    def check_renderer_slice(self, assertion, *, code):
+        legacy = self.write("classic.html", "<marquee>Offers</marquee>")
+        self.commit("Keep the classic renderer")
+        base = self.git("rev-parse", "HEAD").strip()
+        legacy.unlink()
+        self.write("renderer.py", 'def render(title):\n    return ""\n')
+        self.write("test_renderer.py", f"""
+            from pathlib import Path
+            import unittest
+
+            from renderer import render
+
+            class RendererTest(unittest.TestCase):
+                # catches: M-041
+                def test_renderer_contract(self):
+                    # reaches: when the Offers panel is requested, then the heading is rendered
+                    {assertion}
+        """)
+        self.commit("Delete the classic renderer and test the transition")
+        return json.loads(self.run_tq(
+            "slice", "check", 1, "--feature", "renderer", "--base", base, "--json", code=code,
+        ))
+
+    def test_slice_names_the_deleted_file_absence_test(self):
+        # WHY: the red gate must diagnose the missing replacement oracle.
+        # catches: resolving the slice base for test selection but losing it during lint
+        gate = self.check_renderer_slice('self.assertFalse(Path("classic.html").exists())', code=(1,))
+        self.assertEqual(gate["outcome"], "fail")
+        self.assertEqual([run["outcome"] for run in gate["tests"]], ["pass"], gate)
+        self.assertEqual(
+            len([reason for reason in gate["reasons"]
+                 if "removed-absence" in reason and "test_renderer_contract" in reason]),
+            1,
+            gate["reasons"],
+        )
+
+    def test_slice_accepts_replacement_output_assertion(self):
+        # WHY: testing the replacement's output belongs in the same deletion slice.
+        # catches: rejecting every test in a slice that deletes a file
+        gate = self.check_renderer_slice(
+            'self.assertEqual(render("Offers"), "<h1>Offers</h1>")', code=(0, 1),
+        )
+        self.assertEqual([run["outcome"] for run in gate["tests"]], ["assertion"], gate)
+        self.assertEqual((gate["outcome"], gate["reasons"]), ("pass", []))
+
     def test_slice_accepts_witness_names_from_unchanged_files(self):
         # why: A witness can already exist outside the files changed by this slice.
         # catches: requiring sentence syntax or searching only changed files.
