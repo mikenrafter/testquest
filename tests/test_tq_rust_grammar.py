@@ -2,9 +2,11 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import unittest
 
-from test_tq import TqCase
+from test_tq import ROOT, TqCase
 
 HAS_AST_GREP = importlib.util.find_spec("ast_grep_py") is not None
 # The nixpkgs tree-sitter-rust without tq's closure patch. The Nix check phase sets it.
@@ -29,6 +31,12 @@ class RustGrammarFailsClosed(TqCase):
         self.write("init.txt", "hi\n")
         self.commit("init")
         return self.write(name, source)
+
+    def refused_catches(self, env=None):
+        result = subprocess.run([sys.executable, "-I", str(ROOT / "tq"), "catches", "--cmd", "true {test}"],
+                                cwd=self.repo, env=env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        return result.stderr
 
     def since_rows(self, engine, env=None):
         result = self.tq("lint", "--engine", engine, "--since", "HEAD", "--json", code=(0, 1), env=env)
@@ -60,7 +68,7 @@ class RustGrammarFailsClosed(TqCase):
         self.write("n.rs", NOTED)
         self.write("n.patch", PATCH)
         self.commit("note")
-        self.tq("catches", "--cmd", "true {test}", code=(2,), env=grammar_env(None))
+        self.assertIn("n.rs:1: Cannot parse: Rust requires TQ_RUST_GRAMMAR", self.refused_catches(grammar_env(None)))
 
     def test_lint_since_reports_an_unreadable_assertion(self):
         # why: An assertion tq cannot read gates plain lint; --since dropped the same parse-error.
@@ -81,7 +89,7 @@ class RustGrammarFailsClosed(TqCase):
         self.write("n.rs", NOTED.replace("assert_eq!(f(), 1);", "assert_eq!(f(), 1);\n    assert_eq!(f() 1, 1);"))
         self.write("n.patch", PATCH)
         self.commit("note")
-        self.tq("catches", "--cmd", "true {test}", code=(2,))
+        self.assertIn("n.rs:5: Cannot parse: cannot read the assertion's arguments", self.refused_catches())
 
     def test_lint_since_keeps_errors_in_unchanged_files_out_of_scope(self):
         # why: --since reports on changed files only; a broken file nobody touched is not this change's finding.
