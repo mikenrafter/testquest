@@ -100,6 +100,10 @@ class ChangedTests:
             repo.differences(repository, self.ref, renames=True, break_rewrites=True) if source_path(new) or (parser is not None and new.suffix in EXTENDED_LANGUAGES)
         }
 
+    def includes_path(self, path):
+        relative = Path(os.path.relpath(path, self.repository))
+        return relative in self.changed or relative in self.untracked
+
     def removed_names(self, selected_tests):
         return RemovedNames(self.repository, self.ref, selected_tests)
 

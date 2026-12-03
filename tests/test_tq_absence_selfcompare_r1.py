@@ -189,6 +189,140 @@ class GatingRules(TqCase):
             }
             """, "absence-no-control")
 
+    def test_rust_callback_writes_need_an_outside_observation(self):
+        self.check_rows("checks.rs", """
+            #[test]
+            fn unchecked_count() {
+                let mut calls = 0usize;
+                let response = dispatch(|bytes| { // flag here
+                    calls += bytes;
+                });
+                assert!(response.accepted());
+            }
+
+            #[test]
+            fn checked_log() {
+                let log = RefCell::new(Vec::new());
+                let response = dispatch(|bytes| {
+                    log.borrow_mut().push(bytes);
+                });
+                assert!(response.accepted());
+                assert_eq!(log.borrow().as_slice(), &[4]);
+            }
+
+            #[test]
+            fn local_count() {
+                let calls = 4usize;
+                let response = dispatch(|mut calls| {
+                    calls += 1;
+                    calls
+                });
+                assert!(response.accepted());
+            }
+            """, "absence-no-control")
+
+    def test_rust_callback_recorders_respect_closure_scope(self):
+        self.check_rows("checks.rs", """
+            #[test]
+            fn sums_rows() {
+                let rows = vec![vec![1, 2], vec![3, 4]];
+                let sums: Vec<i32> = rows.iter().map(|row| {
+                    let mut total = 0;
+                    for &x in row {
+                        total += x;
+                    }
+                    total
+                }).collect();
+                assert_eq!(sums, vec![3, 7]);
+            }
+
+            #[test]
+            fn filters_with_local_flag() {
+                let items = vec![1, 2, 3];
+                let out: Vec<_> = items.into_iter().filter(|&x| {
+                    let mut keep = false;
+                    if x > 1 {
+                        keep = true;
+                    }
+                    keep
+                }).collect();
+                assert_eq!(out, vec![2, 3]);
+            }
+
+            #[test]
+            fn local_vec_in_closure() {
+                let groups = vec![vec![1, 2]];
+                let out: Vec<Vec<i32>> = groups.into_iter().map(|g| {
+                    let mut acc = Vec::new();
+                    for x in g {
+                        acc.push(x * 2);
+                    }
+                    acc
+                }).collect();
+                assert_eq!(out, vec![vec![2, 4]]);
+            }
+
+            #[test]
+            fn shadowed_param_zero() {
+                let calls = 0usize;
+                let response = dispatch(|mut calls| {
+                    calls += 1;
+                    calls
+                });
+                assert!(response.accepted());
+            }
+
+            #[test]
+            fn unread_vec_multiline() {
+                let mut calls = Vec::new();
+                let ok = reject(|| { // flag here
+                    calls.push(true);
+                });
+                assert!(ok);
+            }
+            """, "absence-no-control")
+
+    def test_rust_nested_callbacks_respect_the_recorders_declaring_block(self):
+        self.check_rows("nested.rs", """
+            #[test]
+            fn unchecked_scope_callback() {
+                std::thread::scope(|scope| {
+                    let mut calls = 0;
+                    run(|| calls += 1); // flag here
+                    assert!(scope.ok());
+                });
+            }
+
+            #[test]
+            fn observed_callback_result() {
+                let counts: Vec<_> = rows.iter().map(|row| {
+                    let mut calls = 0;
+                    row.run(|| calls += 1);
+                    calls
+                }).collect();
+                assert_eq!(counts, vec![1]);
+            }
+
+            #[test]
+            fn observed_callback_local() {
+                with_server(|server| {
+                    let mut calls = 0;
+                    server.run(|| calls += 1);
+                    let observed = calls;
+                    assert_eq!(observed, 1);
+                });
+            }
+
+            #[test]
+            fn async_is_not_a_callback() {
+                with_server(|server| {
+                    let mut calls = 0;
+                    let work = async move { calls += 1; };
+                    assert!(server.start(work));
+                });
+            }
+            """, "absence-no-control")
+
     def test_python_self_compare(self):
         # WHY: aliases add no independent expected value, while deliberate repeat calls can.
         # catches: resolving distinct calls as aliases or ignoring rebinding and field writes

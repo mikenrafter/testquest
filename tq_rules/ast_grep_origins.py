@@ -350,9 +350,11 @@ class ReachingFacts:
                 self.invalidate(receiver, paths)
         for argument in args:
             if node.kind() == "macro_invocation":
-                for borrow in query(argument, "reference_expression"):
-                    if any(child.kind() == "mutable_specifier" for child in children(borrow)):
-                        self.invalidate(borrow.field("value"), paths)
+                for expression in query(argument, "call_expression", "reference_expression"):
+                    if expression.kind() == "call_expression":
+                        self.record_call(expression, paths)
+                    elif any(child.kind() == "mutable_specifier" for child in children(expression)):
+                        self.invalidate(expression.field("value"), paths)
             argument = unwrap(argument)
             if argument is not None and argument.kind() == "reference_expression":
                 elements = children(argument)

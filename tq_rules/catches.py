@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import repo
 from .ast_grep_languages import C_LANGUAGES
-from .source import note_owners, scan_paths
+from .source import RUST_PARSER_UNAVAILABLE, note_owners, scan_paths
 
 
 NOTE = re.compile(r"catches:\s*(.+?)(?:\s+\[patch:\s*([^\]]+)\])?$")
@@ -137,13 +137,17 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         environment["GIT_CEILING_DIRECTORIES"] = str(base.parent)
         base.mkdir()
         snapshot(repository, base, worktree, revision)
+        errors = []
         with chdir(base):
             notes = [
                 (path, comment.line, test.identifier, *match.groups(), test.qualified, test.body_hash)
-                for path, tests, comments in scan_paths([Path(".")], [], inventory=inventory, parser=parser)
+                for path, tests, comments in scan_paths([Path(".")], errors, inventory=inventory, parser=parser)
                 for comment in comments if (match := NOTE.fullmatch(comment.text))
                 for test in note_owners(path, tests, comment, inventory=inventory)
             ]
+        for error in errors:
+            if error["message"] == RUST_PARSER_UNAVAILABLE:
+                raise ValueError(f'{error["path"]}: {error["message"]}')
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
             if patch:
                 is_c = path.suffix in C_LANGUAGES

@@ -1,0 +1,23 @@
+{
+  "ast_grep_c": 1,
+  "ast_grep_c_checks": 1,
+  "ast_grep_dart_flow": 5,
+  "ast_grep_dart_imports": 2,
+  "ast_grep_jvm": 1,
+  "ast_grep_jvm_checks": 2,
+  "ast_grep_jvm_flow": 1,
+  "ast_grep_micro": 5,
+  "ast_grep_ts_flow": 6,
+  "ast_grep_ts_imports": 3,
+  "ast_grep_ts_ui": 6,
+  "catches": 1,
+  "history": 7,
+  "lint": 15,
+  "pinned_mutants": 13,
+  "risk": 2,
+  "rust": 16,
+  "rust_guard": 1,
+  "slice_commands": 7,
+  "test_runner": 9,
+  "witness": 1
+}

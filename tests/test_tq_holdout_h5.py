@@ -62,6 +62,10 @@ class HoldoutH5Tests(unittest.TestCase):
         self.assertIn("self-compare", by_test.get("real_self_eq", set()))
         self.assertIn("absence-no-control", by_test.get("real_absence_only", set()))
 
+    def test_rust_snapshot_before_pop_is_an_independent_expected_value(self):
+        by_test = self._rust_hits_by_test(FIXTURES / "rust_h5.rs")
+        self.assertNotIn("self-derived-expected", by_test["snapshot_mutated_through_assert"])
+
     def test_rust_cross_file_crate_common_helper(self):
         crate = FIXTURES / "rust_crate"
         by_test = self._rust_hits_by_test(crate)
