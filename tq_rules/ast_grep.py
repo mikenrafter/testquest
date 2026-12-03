@@ -72,8 +72,6 @@ def parts(node):
         elements = children(node)
         if kind == "generic_type":
             return parts(elements[0])
-        if kind == "scoped_identifier" and len(elements) == 1:
-            return parts(elements[0])  # A global path, `::std`.
         if len(elements) == 2:
             base, name = map(parts, elements)
             if base and name:
@@ -157,24 +155,6 @@ def valid_zero_width(leaf, end):
     return parent.kind() != "type_parameters" and holds_only_zero_width(parent)
 
 
-# The grammar lexes these as identifiers in expressions, so `tq(let = foo())` parses with no error.
-RUST_KEYWORDS = {
-    "as", "async", "await", "break", "const", "continue", "dyn", "else", "enum", "extern", "false", "fn", "for",
-    "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct",
-    "trait", "true", "type", "unsafe", "use", "where", "while",
-}
-
-
-def keyword_identifier(leaf):
-    """A strict keyword read as a name. A lifetime or label names itself (`'static`), `#[unsafe(no_mangle)]`
-    wraps an attribute, and in a macro's token tree or a `macro_rules!` pattern every word is a token."""
-    parent = leaf.parent()
-    return (leaf.kind() == "identifier" and leaf.text() in RUST_KEYWORDS
-            and parent.kind() not in {"lifetime", "label"}
-            and not (parent.kind() == "attribute" and leaf.text() == "unsafe" and parent.field("arguments"))
-            and not any(ancestor.kind().startswith("token_") for ancestor in leaf.ancestors()))
-
-
 def rust_syntax_errors(root):
     errors = {line(node) for node in query(root, "ERROR")
               if not any(parent.kind() in {"string_literal", "raw_string_literal"} for parent in node.ancestors())}
@@ -184,7 +164,7 @@ def rust_syntax_errors(root):
         for node in pending.pop().children():
             if not node.is_leaf():
                 pending.append(node)
-            elif (not node.text() and not valid_zero_width(node, end)) or keyword_identifier(node):
+            elif not node.text() and not valid_zero_width(node, end):
                 errors.add(line(node))
     return sorted(errors)
 
@@ -228,21 +208,51 @@ def rust_grammar():
     return RUST_GRAMMAR
 
 
+def statements(parsed):
+    block = parsed.root.find(kind="block")
+    return children(block) if block is not None else []
+
+
+def complete_let(condition):
+    """Whether text is one complete assert2 let condition: `let PATTERN = EXPR`, optionally chained with `&&`.
+
+    An `if` holds the text because the grammar rejects there what only a statement accepts (`let Some(x)`, a type
+    ascription, let-else). A lone `let` whose initializer holds a struct literal fails in an `if` as it does in
+    rustc, so it is also tried as a statement that has an initializer, a pattern and no type or else."""
+    parsed = Syntax.parse("fn tq() { if " + condition + " {} }", "rust")
+    body = statements(parsed)
+    branch = next(iter(children(body[0])), None) if len(body) == 1 else None
+    if (not parsed.errors() and len(children(parsed.root)) == 1 and branch is not None
+            and branch.kind() == "if_expression" and branch.field("alternative") is None
+            and branch.field("consequence").text() == "{}"):
+        return True
+    parsed = Syntax.parse("fn tq() { " + condition + "; }", "rust")
+    body = statements(parsed)
+    declaration = body[0] if len(body) == 1 else None
+    return (not parsed.errors() and declaration is not None and declaration.kind() == "let_declaration"
+            and declaration.field("value") is not None and declaration.field("type") is None
+            and declaration.field("alternative") is None and "&&" not in condition)
+
+
+def starts_with_let(tree):
+    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:-1]
+    return bool(tokens) and tokens[0].text() == "let"
+
+
 def let_assertion(name, tree):
     """assert2's `assert!(let Pat = expr)`, optionally followed by a message, which call arguments cannot hold.
 
-    It holds only when the operands read as one `let` statement and, after a top-level comma, call
-    arguments. std and core assertions take an expression, so their `let` stays unreadable."""
-    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:-1]
-    if (name[-1] not in {"assert", "debug_assert"} or name[0] in {"std", "core"}
-            or not tokens or tokens[0].text() != "let"):
+    It holds only for one complete let condition (`complete_let`) and, after a top-level comma, call arguments.
+    std and core assertions take an expression, so their `let` stays unreadable."""
+    if name[-1] not in {"assert", "debug_assert"} or name[0] in {"std", "core"}:
         return False
+    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:-1]
     inner = tree.text()[1:-1]
-    cuts = [len(inner)] + [offset(token) - offset(tree) - 1 for token in tokens if token.kind() == ","]
-    for cut in cuts:
-        statement = Syntax.parse("fn tq() { " + inner[:cut] + "; }", "rust")
-        block = statement.root.find(kind="block")
-        if statement.errors() or [node.kind() for node in children(block)] != ["let_declaration"]:
+    cuts = [(len(inner), None)] + [(offset(token) - offset(tree) - 1, following)
+                                   for token, following in zip(tokens, tokens[1:] + [None]) if token.kind() == ","]
+    for cut, following in cuts:
+        # The grammar reads `tq(,)` as no error, so a second comma needs its own check.
+        if (following is not None and following.kind() == ",") or not complete_let(inner[:cut]):
             continue
         message = inner[cut + 1:]
         if not message.strip() or not Syntax.parse("fn tq() { tq(" + message + "); }", "rust").errors():
@@ -338,13 +348,19 @@ class Syntax:
         if name and name[-1] in RUST_ASSERTIONS and name[-1].endswith(("_eq", "_ne")):
             if operands := plain_operands(tree):
                 return Expansion(operands, self)
+        checked = name and name[-1] in RUST_ASSERTIONS - RUST_PATTERN_ASSERTIONS
+        if checked and starts_with_let(tree):
+            # The grammar reads `let` as a name in call arguments, so the reparse below would accept `let = 1`.
+            if not let_assertion(name, tree):
+                self.macro_errors.append(self.absolute(node))
+            return []
         prefix = "fn tq() { tq("
         parsed = Syntax.parse(prefix + tree.text()[1:-1] + "); }", "rust",
                               origin=self.absolute(tree) + 1, prefix=len(prefix))
         arguments = parsed.root.find(kind="arguments")
         if arguments is not None and not parsed.errors():
             return Expansion(children(arguments), parsed)
-        if name and name[-1] in RUST_ASSERTIONS - RUST_PATTERN_ASSERTIONS and not let_assertion(name, tree):
+        if checked:
             self.macro_errors.append(self.absolute(node))
         return []
 

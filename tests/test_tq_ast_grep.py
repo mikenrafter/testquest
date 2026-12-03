@@ -253,7 +253,8 @@ print(json.dumps({
                      "assert2::assert!(let Some(x) = Some(1) else { return; });",
                      "assert2::assert!(let Some(x) = Some(1), ,);",
                      "assert2::assert!(let Some(x) = Some(1) && let Some(y));",
-                     "assert2::assert!(let Some(x) = Some(1) {} if true);"):
+                     "assert2::assert!(let Some(x) = Some(1) {} if true);",
+                     "assert2::assert!(let Some(x) = Some(1) {} else);"):
             with self.subTest(form=form):
                 source = self.write("let_gated.rs", f"#[test]\nfn t() {{\n    {form}\n}}\n")
                 self.assertEqual(self.lint_rows(source.name), [(3, "parse-error")])
