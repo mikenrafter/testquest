@@ -2599,6 +2599,102 @@
      18
     ]
    ]
+  },
+  "p1/mut_ref": {
+   "origin": "p1-repros/s8_mut_ref_read_and_check_flagged.sh",
+   "also": [],
+   "source": "fn check_and_drain(log: &mut Vec<i32>) {\n    log.sort();\n    assert_eq!(log, &[1, 2]);\n}\n\n#[test]\nfn mem_take_then_assert() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    let taken = std::mem::take(&mut log);\n    assert_eq!(taken, vec![1]);\n}\n\n#[test]\nfn mem_take_in_assert_eq() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert_eq!(std::mem::take(&mut log), vec![1]);\n}\n\n#[test]\nfn mem_replace_in_assert_eq() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert_eq!(std::mem::replace(&mut log, Vec::new()), vec![1]);\n}\n\n#[test]\nfn helper_sorts_and_asserts_mut_ref() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    check_and_drain(&mut log);\n}\n\n#[test]\nfn mem_take_counter_in_assert_eq() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert_eq!(std::mem::take(&mut calls), 1);\n}\n\n#[test]\nfn mem_take_inside_writing_callback_check() {\n    let mut log = Vec::new();\n    run(|x| {\n        log.push(x);\n        assert_eq!(std::mem::take(&mut log).len(), 1);\n    });\n}\n\nfn check_bound(n: i32) {\n    assert!(n <= 3);\n}\n\n#[test]\nfn helper_checks_counter_inside_callback() {\n    let mut calls = 0;\n    run(|| {\n        calls += 1;\n        check_bound(calls);\n    });\n    assert!(done());\n}\n\n#[test]\nfn helper_checks_mut_ref_inside_callback() {\n    let mut log = Vec::new();\n    run(|x| {\n        log.push(x);\n        check_and_drain(&mut log);\n    });\n    assert!(done());\n}\n",
+   "rows": []
+  },
+  "p1/macro_tokens": {
+   "origin": "p1-repros/s9_non_expansion_macro_reads_dropped.sh",
+   "also": [],
+   "source": "#[test]\nfn matches_with_guard_in_assert() {\n    let mut calls = 0;\n    run(|| calls += 1);\n    assert!(matches!(calls, n if n > 0));\n}\n\n#[test]\nfn matches_struct_rest_in_assert() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert!(matches!(log.first(), Some(Item { id: 1, .. })));\n}\n\n#[test]\nfn assert_matches_struct_rest() {\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    assert_matches!(log.first(), Some(Item { id: 1, .. }));\n}\n\n#[test]\nfn imported_json_macro_reads_recorder() {\n    use serde_json::json;\n    let mut log = Vec::new();\n    run(|x| log.push(x));\n    let payload = json!({ \"events\": log });\n    assert!(verify(payload));\n}\n\n#[test]\nfn matches_struct_rest_inside_callback_check() {\n    let mut log = Vec::new();\n    run(|x| {\n        log.push(x);\n        assert!(matches!(log.last(), Some(Item { ok: true, .. })));\n    });\n}\n",
+   "rows": []
+  },
+  "p1/corpus/asset-audio": {
+   "origin": "polara-port game/src/assets.rs:1387 and game/src/audio.rs:444",
+   "also": [],
+   "source": "#[test]\nfn checks_every_image() {\n    let (mut checked, mut wrong) = (0, Vec::new());\n    for file in images() {\n        let want = decode_original(&file);\n        let got = decode_export(&file);\n        if got.size() != want.size() || got.pixels() != want.pixels() {\n            wrong.push(file);\n        }\n        checked += 1;\n    }\n    assert!(checked >= 51);\n    assert!(wrong.is_empty());\n}\n\n#[test]\nfn checks_audio_pieces() {\n    let (mut checked, mut wrong) = (0, Vec::new());\n    for directory in directories() {\n        for file in audio_files(directory) {\n            let want = original_samples(&file);\n            let got = exported_samples(&file);\n            let exact = got == want;\n            let tail = got > want && got - want < 1024;\n            if !(exact || tail) {\n                wrong.push(file);\n            }\n            checked += 1;\n        }\n    }\n    assert!(wrong.is_empty());\n    assert!(checked >= 90);\n}\n",
+   "rows": []
+  },
+  "p1/corpus/hud": {
+   "origin": "polara-port game/src/boss/hud.rs:243",
+   "also": [],
+   "source": "pub fn draws(health: u16) -> Vec<Draw> {\n    if health == 0 { return Vec::new(); }\n    vec![Draw::Target]\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn parts(draws: &[Draw]) -> Vec<Part> {\n        draws.iter().map(|draw| draw.part()).collect()\n    }\n\n    #[test]\n    fn living_target_has_a_part() {\n        for health in [31, 63] {\n            assert_eq!(parts(&draws(health)), vec![Part::Label]);\n        }\n    }\n\n    #[test]\n    fn defeat_removes_the_target() {\n        assert!(draws(0).is_empty());\n    }\n}\n",
+   "rows": []
+  },
+  "p1/corpus/format-capture": {
+   "origin": "polara-port game/src/play/bot_table.rs:105",
+   "also": [],
+   "source": "#[test]\n#[ignore = \"diagnostic tool\"]\nfn print_run_counts() {\n    let (mut hits, mut misses) = (0u32, 0u32);\n    let outcome = run(|event| {\n        if event.is_hit() { hits += 1; } else { misses += 1; }\n    });\n    println!(\"{outcome},{hits},{misses}\");\n}\n",
+   "rows": []
+  },
+  "p1/corpus/diff-core-empty": {
+   "origin": "diff-core crates/diffcore-core/src/entrypoint.rs:3478",
+   "also": [],
+   "source": "pub fn detect_entrypoints(files: &[ParsedFile]) -> Vec<Entrypoint> {\n    let mut entrypoints = Vec::new();\n    for file in files {\n        detect_file_entrypoints(file, &mut entrypoints);\n    }\n    // Deduplicate by (file, symbol) pair\n    entrypoints.sort_by(|a, b| (&a.file, &a.symbol).cmp(&(&b.file, &b.symbol)));\n    entrypoints.dedup_by(|a, b| a.file == b.file && a.symbol == b.symbol);\n    entrypoints\n}\n\n/// Detect all entrypoints from IR files (declarative query engine / IR path).\n///\n/// Converts IR files to ParsedFile and delegates to the existing detection logic.\n/// The entrypoint detection heuristics operate on the same fields available in both\n/// representations, so results are identical.\npub fn detect_entrypoints_ir(files: &[IrFile]) -> Vec<Entrypoint> {\n    let parsed: Vec<ParsedFile> = files.iter().map(|f| f.to_parsed_file()).collect();\n    detect_entrypoints(&parsed)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    mod ir_parity {\n        use super::*;\n        #[test]\n        fn test_ir_parity_empty() {\n            let from_parsed = detect_entrypoints(&[]);\n            let from_ir = detect_entrypoints_ir(&[]);\n            assert_eq!(from_parsed.len(), from_ir.len());\n            assert!(from_ir.is_empty());\n        }\n    }\n}\n",
+   "rows": []
+  },
+  "p1/corpus/callback-state": {
+   "origin": "polara-port game/src/play/bot_table.rs:105, callback state remaining after format capture fix",
+   "also": [],
+   "source": "#[test]\n#[ignore = \"diagnostic tool\"]\nfn print_count_across_steps() {\n    let (mut previous, mut active) = (0u32, false);\n    let (mut hits, mut misses) = (0, 0);\n    run(|event| {\n        if active && event.value() > previous {\n            hits += 1;\n        } else {\n            misses += 1;\n        }\n        (previous, active) = (event.value(), event.is_active());\n    });\n    println!(\"{hits},{misses}\");\n}\n",
+   "rows": []
+  },
+  "p2/read-before-overwrite": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn destructured_state_is_clean() {\n    let (mut previous, mut seen) = (0u32, false);\n    let mut hits = 0;\n    run(|event| {\n        if seen && event.value() > previous { hits += 1; }\n        (previous, seen) = (event.value(), true);\n    });\n    assert_eq!(hits, 2);\n}\n\n#[test]\nfn plain_state_assignment() {\n    let mut previous = 0u32;\n    let mut hits = 0;\n    run(|event| {\n        if event.value() > previous { hits += 1; }\n        previous = event.value();\n    });\n    assert_eq!(hits, 2);\n}\n\n#[test]\nfn two_plain_state_assignments() {\n    let mut previous = 0u32;\n    let mut seen = false;\n    let mut hits = 0;\n    run(|event| {\n        if seen && event.value() > previous { hits += 1; }\n        previous = event.value();\n        seen = true;\n    });\n    assert_eq!(hits, 2);\n}\n\n",
+   "rows": []
+  },
+  "p2/read-before-update": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn compound_state_after_read() {\n    let mut total = 0;\n    let mut hits = 0;\n    run(|event| {\n        if total > 10 { hits += 1; }\n        total += event.value();\n    });\n    assert_eq!(hits, 2);\n}\n\n#[test]\nfn guarded_push() {\n    let mut log = Vec::new();\n    run(|x| {\n        if log.len() < 3 {\n            log.push(x);\n        }\n    });\n    assert!(done());\n}\n",
+   "rows": []
+  },
+  "p2/read-after-write": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn read_after_plain_write() {\n    let mut last = 0u32;\n    run(|v| {\n        last = v;\n        use_it(last);\n    });\n    assert!(done());\n}\n\n#[test]\nfn read_after_destructured_write() {\n    let (mut a, mut b) = (0u32, 0u32);\n    run(|v| {\n        (a, b) = (v, 1);\n        use_it(a, b);\n    });\n    assert!(done());\n}\n",
+   "rows": []
+  },
+  "p2/bare-writes": {
+   "origin": "p2-repros/s10_plain_state_assignment_flagged.sh and S10 controls",
+   "also": [],
+   "source": "#[test]\nfn bare_counter() {\n    let mut calls = 0;\n    run(|| calls += 1); // flag here\n    assert!(done());\n}\n\n#[test]\nfn bare_push() {\n    let mut log = Vec::new();\n    run(|x| log.push(x)); // flag here\n    assert!(done());\n}\n\n#[test]\nfn bare_mutable_borrow() {\n    let mut log = Vec::new();\n    run(|x| collect(&mut log, x)); // flag here\n    assert!(done());\n}\n\n#[test]\nfn bare_nested_counter() {\n    let mut calls = 0;\n    outer(|| inner(|| calls += 1)); // flag here\n    assert!(done());\n}\n\n#[test]\nfn consumed_mutable_borrow_is_one_statement() {\n    let mut log = Vec::new();\n    run(|x| append(&mut log, x).unwrap()); // flag here\n    assert!(done());\n}\n\n#[test]\nfn read_on_assignment_rhs_is_one_statement() {\n    let mut calls = 0;\n    run(|| calls = calls + 1); // flag here\n    assert!(done());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     4
+    ],
+    [
+     "absence-no-control",
+     11
+    ],
+    [
+     "absence-no-control",
+     25
+    ]
+   ]
+  },
+  "p3/expression-level-state": {
+   "origin": "p3-repros/s11_expression_level_state_flagged.sh",
+   "also": [],
+   "source": "#[test]\nfn match_guard_reads_state() {\n    let mut started = false;\n    let mut sum = 0;\n    run(|event| match event {\n        Event::Start => started = true,\n        Event::Data(v) if started => sum += v,\n        _ => {}\n    });\n    assert_eq!(sum, 3);\n}\n\n#[test]\nfn match_arm_unbraced_reads_state() {\n    let mut ticks = 0;\n    let mut late = 0;\n    run(|event| match event {\n        Event::Tick => ticks += 1,\n        Event::Done => late += u32::from(ticks > 3),\n    });\n    assert_eq!(late, 0);\n}\n\n#[test]\nfn nested_closure_reads_state() {\n    let mut previous = 0u32;\n    let mut hits = 0;\n    run(|event| {\n        if event.values().iter().any(|v| *v > previous) { hits += 1; }\n        previous = event.value();\n    });\n    assert_eq!(hits, 2);\n}\n\n#[test]\nfn nested_closure_filter_reads_state() {\n    let mut seen = Vec::new();\n    let mut fresh = 0;\n    run(|batch| {\n        fresh += batch.iter().filter(|id| !seen.contains(*id)).count();\n        seen.extend(batch);\n    });\n    assert_eq!(fresh, 2);\n}\n",
+   "rows": []
+  },
+  "p3/read-in-logging-statement": {
+   "origin": "p3-repros/work/cases/b_still_flag.rs:41",
+   "also": [],
+   "source": "#[test]\nfn write_then_log_line() {\n    let mut calls = 0;\n    run(|| {\n        calls += 1;\n        println!(\"call {calls}\");\n    });\n    assert!(done());\n}\n",
+   "rows": [
+    [
+     "absence-no-control",
+     5
+    ]
+   ]
   }
  },
  "labels": [
@@ -2901,6 +2997,42 @@
    "rule": "parse-error",
    "line": 2,
    "label": "intentional: the unclosed-file parse-error row anchors on `fn broken` instead of its attribute; test_tq_fix1 pins the row by file, not line"
+  },
+  {
+   "case": "p1/corpus/diff-core-empty",
+   "rule": "absence-no-control",
+   "line": 32,
+   "label": "intentional: the nested glob imports resolve the detector, whose only check compares two empty results and never witnesses a nonempty result"
+  },
+  {
+   "case": "r3/probe_fixture",
+   "rule": "absence-no-control",
+   "line": 206,
+   "label": "intentional: an implicit format capture reads the recorder in the assertion"
+  },
+  {
+   "case": "p2/bare-writes",
+   "rule": "absence-no-control",
+   "line": 18,
+   "label": "intentional: the void mutable producer writes the recorder without any observation"
+  },
+  {
+   "case": "p2/bare-writes",
+   "rule": "absence-no-control",
+   "line": 32,
+   "label": "intentional: consuming the mutable producer's return value inside the writing statement supplies no separate read of the recorder"
+  },
+  {
+   "case": "p2/bare-writes",
+   "rule": "absence-no-control",
+   "line": 39,
+   "label": "intentional: reading the assignment's own right side is part of the update and supplies no separate observation"
+  },
+  {
+   "case": "p3/read-in-logging-statement",
+   "rule": "absence-no-control",
+   "line": 5,
+   "label": "intentional: a print inside the callback reads the recorder in another statement; agreed carried-state rule (p2-argue.txt)"
   }
  ]
 }

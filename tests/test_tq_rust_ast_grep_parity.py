@@ -60,6 +60,10 @@ PARITY = {
         "test_rust_sibling_increment_is_not_a_read",
         "test_rust_check_inside_the_writing_callback_observes_the_recorder",
         "test_rust_read_outside_the_writing_callback_counts_without_a_check",
+        "test_rust_mutable_arguments_can_observe_callback_recorders",
+        "test_rust_macro_tokens_can_observe_callback_recorders",
+        "test_rust_callback_state_is_read_in_another_statement",
+        "test_rust_callback_writes_still_need_a_separate_read",
     ],
     # const-truth and parse-error: suffixed literals, an unclosed file.
     "test_tq_fix1.ParseErrors": [
