@@ -135,9 +135,7 @@ def syntax_tree(source, path):
 
 
 def parse_error(source, path, tree):
-    from .ast_grep import syntax_errors
-
-    lines = syntax_errors(tree.root, missing=True)
+    lines = tree.errors()
     if lines:
         return f"{path}:{lines[0]}: syntax error"
     if path.suffix == ".py":
@@ -522,13 +520,10 @@ def classify_swap(path, source, updated, updated_tree=None):
         trivial = changes and all(kind == "delete" and all(SIMPLE_CALL.fullmatch(line)
                           for line in before[start:stop]) for kind, start, stop, _, _ in changes)
     else:
-        from .ast_grep import syntax_errors
-
         try:
             before = syntax_tree(source, path)
             after = updated_tree if updated_tree is not None else syntax_tree(updated, path)
-            if syntax_errors(before.root, missing=True) or (
-                    updated_tree is None and syntax_errors(after.root, missing=True)):
+            if before.errors() or (updated_tree is None and after.errors()):
                 return "unknown"
             trivial = compare_edits(before.root, after.root, before.language) is Edit.TRIVIAL
         except RecursionError:

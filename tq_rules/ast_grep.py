@@ -123,6 +123,25 @@ def syntax_errors(root, *, missing=False):
     return sorted(errors)
 
 
+# Error recovery's zero-width tokens that tq reports in Rust: an unclosed delimiter, and a missing name such
+# as the binding in `|mut,|`. Valid Rust has other zero-width leaves: raw string content (`r""`), the
+# parameter of empty generics (`<>`) and a doc comment that ends the file.
+RUST_MISSING = {")", "]", "}", "identifier"}
+
+
+def rust_syntax_errors(root):
+    errors = {line(node) for node in query(root, "ERROR")
+              if not any(parent.kind() in {"string_literal", "raw_string_literal"} for parent in node.ancestors())}
+    pending = [root]
+    while pending:
+        for node in pending.pop().children():
+            if not node.is_leaf():
+                pending.append(node)
+            elif not node.text() and node.kind() in RUST_MISSING:
+                errors.add(line(node))
+    return sorted(errors)
+
+
 @cache
 def rust_grammar():
     """Register tq's tree-sitter-rust, which accepts a trailing comma in closure parameters.
@@ -142,7 +161,17 @@ def rust_grammar():
         }})
     except Exception as error:
         raise ValueError(f"Cannot register the Rust grammar at {library}: {error}") from error
+    # The stock grammar loads too, and misreads trailing-comma closures without a syntax error.
+    if rust_syntax_errors(SgRoot("fn f() { let _ = |x,| x; }", RUST_GRAMMAR).root()):
+        raise ValueError(f"The wrong Rust grammar is loaded: {library} cannot parse `|x,| x`. "
+                         "TQ_RUST_GRAMMAR must point to tq's tree-sitter-rust parser")
     return RUST_GRAMMAR
+
+
+def let_assertion(name, tree):
+    """assert2's `assert!(let Pat = expr)`, whose pattern operand call arguments cannot hold."""
+    tokens = [child for child in tree.children() if child.kind() not in COMMENTS][1:]
+    return name[-1] in {"assert", "debug_assert"} and bool(tokens) and tokens[0].text() == "let"
 
 
 def plain_operands(tree):
@@ -189,6 +218,10 @@ class Syntax:
         root = SgRoot(source, rust_grammar() if language == "rust" else language).root()
         return cls(root, source, language, origin, prefix)
 
+    def errors(self):
+        """Lines with a syntax error, including tokens that error recovery inserted."""
+        return rust_syntax_errors(self.root) if self.language == "rust" else syntax_errors(self.root, missing=True)
+
     def absolute(self, node):
         return self.origin + offset(node) - self.prefix
 
@@ -233,9 +266,9 @@ class Syntax:
         parsed = Syntax.parse(prefix + tree.text()[1:-1] + "); }", "rust",
                               origin=self.absolute(tree) + 1, prefix=len(prefix))
         arguments = parsed.root.find(kind="arguments")
-        if arguments is not None and not syntax_errors(parsed.root, missing=True):
+        if arguments is not None and not parsed.errors():
             return Expansion(children(arguments), parsed)
-        if name and name[-1] in RUST_ASSERTIONS - RUST_PATTERN_ASSERTIONS:
+        if name and name[-1] in RUST_ASSERTIONS - RUST_PATTERN_ASSERTIONS and not let_assertion(name, tree):
             self.macro_errors.append(self.absolute(node))
         return []
 
@@ -264,7 +297,7 @@ class Syntax:
             args = call.root.find(kind="arguments")
             entries = children(args) if args is not None else []
             strategies = {}
-            if len(entries) % 2 == 0 and not syntax_errors(call.root, missing=True):
+            if len(entries) % 2 == 0 and not call.errors():
                 if all(name.kind() == "identifier" for name in entries[::2]):
                     strategies = {name.text(): value for name, value in zip(entries[::2], entries[1::2])}
             if any(parent.kind() == "function_item" for parent in item.ancestors()):

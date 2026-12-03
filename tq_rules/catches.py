@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import repo
 from .ast_grep_languages import C_LANGUAGES
-from .source import RUST_PARSER_UNAVAILABLE, note_owners, scan_paths
+from .source import note_owners, scan_paths
 
 
 NOTE = re.compile(r"catches:\s*(.+?)(?:\s+\[patch:\s*([^\]]+)\])?$")
@@ -145,9 +145,10 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 for comment in comments if (match := NOTE.fullmatch(comment.text))
                 for test in note_owners(path, tests, comment, inventory=inventory)
             ]
+        # A file tq cannot read may hold notes; replaying the rest would report an incomplete run as complete.
         for error in errors:
-            if error["message"] == RUST_PARSER_UNAVAILABLE:
-                raise ValueError(f'{error["path"]}: {error["message"]}')
+            if error["level"] == "error":
+                raise ValueError(f'{error["path"]}:{error["line"]}: {error["message"]}')
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
             if patch:
                 is_c = path.suffix in C_LANGUAGES

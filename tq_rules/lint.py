@@ -388,19 +388,21 @@ def find(paths, *, select=None, owners=None, parser=None):
     When selecting tests, populate owners for both lists if the caller needs ledger IDs.
     """
     rows = []
-    dependency_errors = []
+    # Errors that no test owns: a file tq could not read, or a rule that could not run.
+    scan_errors = []
     controls = CollectionControls()
     files = list(scan_paths(paths, rows, refine_guards=True, collection_controls=controls,
                             inventory=select is not None, parser=parser))
     if select is not None:
+        # Selected rows need an owning test, and scan rows have none. Keep each error in a selected file.
         includes_path = getattr(select, "includes_path", None)
-        unavailable = [row for row in rows if row["message"] == RUST_PARSER_UNAVAILABLE
-                       and (includes_path is None or includes_path(row["path"]))]
+        scan_errors.extend(row for row in rows if row["level"] == "error"
+                           and (includes_path is None or includes_path(row["path"])))
         rows.clear()
-        dependency_errors.extend(unavailable)
-        dependency_errors.extend(finding(
+        scan_errors.extend(finding(
             row["path"], 1, "removed-absence", "Rust removed-absence requires ast-grep-py.",
-        ) for row in unavailable if hasattr(select, "removed_names"))
+        ) for row in list(scan_errors)
+            if row["message"] == RUST_PARSER_UNAVAILABLE and hasattr(select, "removed_names"))
     controls.finish()
     removed_names = getattr(select, "removed_names", None)
     selected_tests = {}
@@ -419,7 +421,7 @@ def find(paths, *, select=None, owners=None, parser=None):
         try:
             issues.update((line, "source-reading") for line in source_reading.hits(path, tests))
         except SyntaxUnavailable as error:
-            dependency_errors.append(finding(path, 1, "source-reading", f"Cannot run source-reading: {error}."))
+            scan_errors.append(finding(path, 1, "source-reading", f"Cannot run source-reading: {error}."))
         selected = selected_tests.get(path)
         if removed is not None and selected:
             try:
@@ -428,7 +430,7 @@ def find(paths, *, select=None, owners=None, parser=None):
                     messages.setdefault((test.line, "removed-absence"), []).append(
                         f"{test.name} only asserts that `{gone}` is gone; assert the replacement's behaviour instead.")
             except SyntaxUnavailable as error:
-                dependency_errors.append(finding(path, next(iter(selected)).line, "removed-absence",
+                scan_errors.append(finding(path, next(iter(selected)).line, "removed-absence",
                                                  f"Cannot run removed-absence: {error}."))
         file_rows = []
         for line, name in sorted(issues):
@@ -452,11 +454,11 @@ def find(paths, *, select=None, owners=None, parser=None):
                     if owners is not None:
                         owners[row["path"], row["line"]] = owner
 
-    if owners is not None and dependency_errors:
-        error = dependency_errors[0]
+    if owners is not None and scan_errors:
+        error = scan_errors[0]
         raise ValueError(f'{error["path"]}:{error["line"]}: {error["message"]}')
     findings, suppressed = [], []
-    for row in sorted(rows + dependency_errors, key=lambda row: (row["path"], row["line"], row["rule"])):
+    for row in sorted(rows + scan_errors, key=lambda row: (row["path"], row["line"], row["rule"])):
         row["fix"] = fix_for(row["rule"])
         (suppressed if "reason" in row else findings).append(row)
     return LintResult(findings, suppressed)

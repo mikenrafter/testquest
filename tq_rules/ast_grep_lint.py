@@ -14,7 +14,7 @@ from .ast_grep import (
     Expansion,
     CALLS, COMMENTS, FUNCTIONS, MEMBERS, NAMES, RUST_ASSERTIONS, SCOPES, Call, Syntax,
     attribute_name, attributes, children, line, location, macro_name, macro_tree, namespace,
-    offset, opposite, parts, query, rust_imports, shape, split_operands, syntax_errors, unwrap,
+    offset, opposite, parts, query, rust_imports, shape, split_operands, unwrap,
 )
 from .source import Test, project_root
 
@@ -849,7 +849,7 @@ class Flow:
                 if tree is not None:
                     array = Syntax.parse("fn tq() { let _ = [" + tree.text()[1:-1] + "]; }", "rust")
                     repeated = array.root.find(kind="array_expression")
-                    if repeated is not None and not syntax_errors(array.root, missing=True):
+                    if repeated is not None and not array.errors():
                         return self.size(repeated, before=before, exact=exact, seen=seen)
             if call.receiver is None:
                 if method in {"enumerate", "reversed", "iter", "list", "tuple", "sorted", "array", "repeat"} and args:
@@ -3376,7 +3376,7 @@ def rust_snapshot(call, node):
                 operand = tree.text()[1:offset(tokens[index - 1]) - offset(tree)]
                 parsed = Syntax.parse("fn tq() { tq(" + operand + "); }", "rust")
                 args = parsed.root.find(kind="arguments")
-                if args is not None and not syntax_errors(parsed.root, missing=True):
+                if args is not None and not parsed.errors():
                     return next(iter(reversed(children(args))), None)
     return None
 
@@ -3537,21 +3537,6 @@ def no_crash_test(flow, test, comments, missing):
     return False
 
 
-def rust_syntax_errors(root):
-    errors = {line(node) for node in query(root, "ERROR")
-              if not any(parent.kind() in {"string_literal", "raw_string_literal"} for parent in node.ancestors())}
-    pending = [root]
-    while pending:
-        for node in pending.pop().children():
-            if not node.is_leaf():
-                pending.append(node)
-            elif not node.text() and node.kind() != "string_content":
-                # Recovery inserts zero-width MISSING tokens. Only the scanner's raw string
-                # content is zero-width in valid Rust (`r""`).
-                errors.add(line(node))
-    return sorted(errors)
-
-
 def rust_tree_too_deep(root):
     pending = [(root, 0)]
     while pending:
@@ -3591,13 +3576,10 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
     file = File(source, "rust" if path.suffix == ".rs" else "python", path, scan_root)
     if file.syntax.language == "rust" and rust_tree_too_deep(file.syntax.root):
         raise RecursionError("Rust syntax tree exceeds the analysis depth")
-    if file.syntax.language == "python":
-        errors = syntax_errors(file.syntax.root, missing=True)
-    else:
-        errors = rust_syntax_errors(file.syntax.root)
+    errors = file.syntax.errors()
     if errors:
         if observe is not None:
-            observe(path, [], syntax_errors(file.syntax.root, missing=True), [])
+            observe(path, [], errors, [])
         raise SyntaxError("invalid syntax", (str(path), errors[0], 0, ""))
     comments = list(file.syntax.comments())
     tests = []
@@ -3725,7 +3707,7 @@ def parse(source, path, *, scan_root=None, collection_controls=None, inventory=F
             collection_controls.record(path, scan_root, key, test, site)
     unread = sorted(file.line_at(site) for site in set(file.incomplete))
     if observe is not None:
-        observe(path, tests, syntax_errors(file.syntax.root, missing=True), unread)
+        observe(path, tests, errors, unread)
     if unread:
         # An assertion whose operands tq cannot read must not pass lint or a slice gate.
         raise SyntaxError("cannot read the assertion's arguments", (str(path), unread[0], 0, ""))
