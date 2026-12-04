@@ -45,13 +45,13 @@ def snapshot(repository, destination, worktree, revision):
             shutil.copy2(source, output)
 
 
-def invoke(command, directory, environment):
+def invoke(command, directory, environment, *, timeout=TIMEOUT):
     try:
         with subprocess.Popen(command, cwd=directory, env=environment, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True, errors="replace",
                               start_new_session=True) as process:
             try:
-                out, err = process.communicate(timeout=TIMEOUT)
+                out, err = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)

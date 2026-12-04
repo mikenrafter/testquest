@@ -414,3 +414,53 @@ Flags a `# tq: allow` (or `// tq: allow`) comment that names an unknown rule or 
 Flags a `.py` or `.rs` file that `tq` could not parse or decode as UTF-8.
 
 **Fix.** Repair the syntax or file encoding before scanning. This diagnostic cannot be suppressed.
+
+## Rust assertion failures in slice replay
+
+Rust replay uses the existing libtest text classifier by default. Opt in to
+the Cargo JSON path with `TQ_RUST_CARGO_JSON=1` in the environment or at the
+front of a direct command.
+
+```sh
+tq slice check 3 --after-green --base BASE \
+  --cmd 'env TQ_RUST_CARGO_JSON=1 cargo test --locked -p demo --test smoke {test} -- --include-ignored'
+```
+
+Select one Cargo package and one libtest target. tq asks Cargo to build with
+JSON output and launch the exact test with pretty libtest output. It checks
+the named test, result counts and exit status. An assertion kill requires a
+panic at the exact location of a written standard assertion in test code.
+A missing or ambiguous record produces a Cargo JSON error.
+
+A shell wrapper can opt in after its setup by invoking tq's Cargo adapter.
+Pass `--selector NAME` when the wrapper maps tq's selector to a full libtest
+name. The adapter sends its result through the channel supplied by tq.
+
+```sh
+exec "$TQ_RUST_CARGO_PYTHON" -I "$TQ_RUST_CARGO_TQ" _rust-cargo-adapter \
+  --selector "$name" cargo test --quiet --locked --test smoke -- \
+  "$name" --exact --include-ignored
+```
+
+A wrapper that syncs into a shared staging directory must hold its workspace
+lock from sync until the adapter exits. The workspace must match the replay
+input, including tests and fixtures. tq owns its Cargo build directories and
+keys reuse by source bytes and build context. An existing nonempty directory
+passed via `--target-dir` has no tq provenance. Source paths outside the
+snapshot and compiler-remapped locations without a mapping are unsupported.
+
+With libtest capture, tq reads the selected failure block. With
+`--nocapture`, `--no-capture` or `RUST_TEST_NOCAPTURE`, it reads panic
+headers from stderr. The parser assumes ordinary test output. A payload or
+log that prints a complete native-form header for the selected thread at a
+qualifying assertion site can be indistinguishable from a real panic header.
+A panic that resumes through `resume_unwind` can bypass the hook and leave an
+earlier caught panic as the last visible header. tq declines visible hook
+changes and hookless paths in the selected test. A helper can conceal such a
+path. A harness that reports a trusted terminal panic event with its
+location can remove both ambiguities.
+
+tq resolves a subset of Rust macro bindings. Bare standard assertions and
+verified `std` or `core` paths can earn credit. Unresolved bindings, including
+shadows whose configuration tq cannot settle, remain errors. A doctest or
+non-libtest harness needs equivalent build and test evidence.

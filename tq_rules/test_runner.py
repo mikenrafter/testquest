@@ -92,6 +92,14 @@ class Runner:
         environment = repo.git_environment()
         environment["GIT_CEILING_DIRECTORIES"] = str(directory.parent)
         environment["NO_COLOR"] = "1"
+        explicit_cargo = command[:2] == ["env", "TQ_RUST_CARGO_JSON=1"]
+        if classifier == "rust-libtest" and (explicit_cargo or environment.get("TQ_RUST_CARGO_JSON") == "1"):
+            from . import rust_cargo_adapter
+
+            cargo_command = command[2:] if explicit_cargo else command
+            outcome, detail = rust_cargo_adapter.run(
+                self, cargo_command, directory, path, selector, environment)
+            return Run(classifier, outcome, detail)
         result, error = catches.invoke(command, directory, environment)
         if result is None:
             return Run(classifier, "error", error)
