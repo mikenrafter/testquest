@@ -111,3 +111,72 @@ class CargoJsonRunnerTests(TqCase):
         self.assertEqual(rebuilt.outcome, "assertion", rebuilt.detail)
         self.assertEqual(result.outcome, "error", result.detail)
         self.assertRegex(result.detail.lower(), r"provenance|stale|source[- ]mismatch")
+
+    def test_terminal_panic_location_distinguishes_assertions_from_errors(self):
+        # why: credit belongs to the terminal panic at an exact test assertion span.
+        # catches: M-189 trusting payload text, picking the first header, or comparing only lines.
+        # reaches: when native libtest reports a failed test, then check its terminal panic site.
+        self.package(source=r"""
+            fn fail_in_production() {
+                std::assert!(std::hint::black_box(false), "assertion failed: production");
+            }
+
+            #[cfg(test)]
+            mod checks {
+                #[test]
+                fn printed() {
+                    print!("progress without newline");
+                    let _ = vec![{ /* é */ std::assert!(
+                        std::hint::black_box(1) == 2, "custom message"
+                    ); }; 2];
+                }
+
+                #[test]
+                fn caught_error_then_assertion() {
+                    let _ = std::panic::catch_unwind(|| panic!("caught ordinary panic"));
+                    std::assert!(std::hint::black_box(false), "terminal assertion");
+                }
+
+                #[test]
+                fn caught_assertion_then_error() {
+                    let _ = std::panic::catch_unwind(|| {
+                        std::assert!(std::hint::black_box(false), "assertion failed: caught")
+                    });
+                    panic!("terminal ordinary panic");
+                }
+
+                #[test]
+                fn production() {
+                    super::fail_in_production();
+                }
+
+                #[test]
+                fn operand() {
+                    std::assert!(std::hint::black_box(false) || panic!("assertion failed: operand"));
+                }
+
+                #[test]
+                fn hookless_unwind() {
+                    let _ = std::panic::catch_unwind(|| {
+                        std::assert!(std::hint::black_box(false), "assertion failed: caught")
+                    });
+                    std::panic::resume_unwind(Box::new("ordinary failure"));
+                }
+            }
+        """)
+        cases = (
+            ("printed", "error", "assertion"),
+            ("caught_error_then_assertion", "error", "assertion"),
+            ("caught_assertion_then_error", "assertion", "error"),
+            ("production", "assertion", "error"),
+            ("operand", "assertion", "error"),
+            ("hookless_unwind", "assertion", "error"),
+        )
+        for flags in ((), ("--nocapture",)):
+            for name, legacy_outcome, expected in cases:
+                with self.subTest(test=name, libtest=flags):
+                    selector = f"checks::{name}"
+                    legacy = self.run_rust(selector, flags=flags, structured=False)
+                    result = self.run_rust(selector, flags=flags)
+                    self.assertEqual(legacy.outcome, legacy_outcome, legacy.detail)
+                    self.assertEqual(result.outcome, expected, result.detail)
