@@ -1,13 +1,16 @@
 """Exercise the Rust runner with real Cargo artifacts and stable libtest output."""
 
+import errno
 import json
 import os
 from pathlib import Path
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,11 +18,119 @@ from test_tq import ROOT, TqCase
 
 sys.path.insert(0, str(ROOT))
 from tq_rules import catches
+from tq_rules.rust_cargo_source import build_target
 from tq_rules.test_runner import Runner
 
 CARGO = ("cargo", "test", "--quiet", "--offline", "--message-format=json")
 OPT_IN = ("env", "TQ_RUST_CARGO_JSON=1")
 LIBTEST = ("--exact", "--format", "pretty")
+
+
+class CargoBuildCacheTests(TqCase):
+    def setUp(self):
+        super().setUp()
+        self.cache = self.scratch / "cache"
+        self.cache.mkdir()
+
+    def lease(self, source):
+        snapshot = SimpleNamespace(requested=None, root=self.repo, config={},
+                                   files={Path("Cargo.toml"): source})
+        test = SimpleNamespace(executable=["cargo"], cargo=["--lib"])
+        return build_target(self.cache, snapshot, test, {}, None)
+
+    def test_unremovable_residue_blocks_further_builds(self):
+        # why: repeated interruption must have a fixed scratch-space bound.
+        # catches: leaving failed deletions behind and continuing to allocate.
+        # reaches: when rmtree cannot delete a slot, then count it against the limit.
+        blocked = []
+        with patch("shutil.rmtree", side_effect=PermissionError(errno.EACCES, "fixture denied")):
+            for _ in range(8):
+                try:
+                    with self.lease("same") as (target, _):
+                        (target / "partial").touch()
+                        raise InterruptedError("force retirement")
+                except InterruptedError:
+                    pass
+                except OSError as error:
+                    blocked.append(str(error))
+        self.assertEqual(len(list(self.cache.glob("*/**/partial"))), 3)
+        self.assertEqual(len(blocked), 5)
+        self.assertTrue(all(str(self.cache) in message and "residue" in message for message in blocked),
+                        blocked)
+        with self.lease("same") as (target, _):
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_interruption_survives_enospc_during_retirement(self):
+        # why: ENOSPC during retirement must preserve the cause and disqualify partial output.
+        # catches: allocating space to retire an interrupted build before making it ineligible.
+        # reaches: when an already-warm slot is modified and interrupted under ENOSPC, then retry.
+        with self.lease("same") as (target, _):
+            (target / "finished").touch()
+        with self.assertRaises(OSError) as stopped:
+            with patch("tq_rules.rust_cargo_source.mkdtemp",
+                       side_effect=OSError(errno.ENOSPC, "fixture disk full")):
+                with self.lease("same") as (warm, _):
+                    self.assertEqual(warm, target)
+                    (warm / "partial").touch()
+                    raise InterruptedError("force retirement")
+        self.assertIsInstance(stopped.exception, InterruptedError)
+        self.assertEqual(str(stopped.exception), "force retirement")
+        with self.lease("same") as (target, _):
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_failed_index_replace_never_publishes_slot(self):
+        # why: if publishing a completed build fails, the next lease must start clean.
+        # catches: reusing slot directories after an index replace fails.
+        # reaches: when a build writes output and its index replace hits ENOSPC, then retry.
+        with self.assertRaisesRegex(OSError, "fixture disk full"):
+            with patch("os.replace", side_effect=OSError(errno.ENOSPC, "fixture disk full")):
+                with self.lease("new") as (target, _):
+                    (target / "unpublished").touch()
+        with self.lease("new") as (target, _):
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_success_relists_slot_and_retains_two_most_recent_builds(self):
+        # why: a completed warm build can be reused and moves ahead of the older build.
+        # catches: M-198 dropping the successful relist or failing to promote a hit.
+        # reaches: when three keys finish with a hit before the third, then evict the untouched key.
+        for key in ("first", "second"):
+            with self.lease(key) as (target, _):
+                (target / key).touch()
+        index = self.cache / "index.json"
+        with self.lease("first") as (first, _):
+            self.assertTrue((first / "first").is_file())
+            self.assertNotIn(first.name, json.loads(index.read_text()).values() if index.exists() else [])
+        with self.lease("third") as (third, _):
+            (third / "third").touch()
+        listed = list(json.loads(index.read_text()).values()) if index.exists() else []
+        self.assertEqual(listed, [third.name, first.name])
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "requires an unprivileged Unix user to reproduce deletion failure")
+    def test_sweep_unlinks_symlink_without_chmod_on_target(self):
+        # why: repairing a read-only output directory must leave the linked file alone.
+        # catches: applying chmod to the failing symlink instead of its containing directory.
+        # reaches: when unlinking a symlink from mode 0500 gets EACCES, then retry safely.
+        outside = self.write("outside", "keep")
+        outside.chmod(0o400)
+        fixtures = self.cache / "orphan" / "fixtures"
+        fixtures.mkdir(parents=True)
+        (fixtures / "link").symlink_to(outside)
+        fixtures.chmod(0o500)
+        self.addCleanup(lambda: fixtures.chmod(0o700) if fixtures.exists() else None)
+        with self.lease("new") as (target, _):
+            self.assertEqual(sorted(p.name for p in self.cache.iterdir() if p.is_dir()), [target.name])
+        self.assertEqual((outside.read_text(), stat.S_IMODE(outside.stat().st_mode)), ("keep", 0o400))
+
+    def test_garbage_index_does_not_keep_a_finished_slot_alive(self):
+        # why: a damaged index cannot vouch for any build, even one previously listed.
+        # catches: inferring reuse from a surviving slot when the index cannot be read.
+        # reaches: when a completed build loses its index to bad JSON, then sweep and rebuild.
+        with self.lease("same") as (old, _):
+            (old / "finished").touch()
+        (self.cache / "index.json").write_text("{broken")
+        with self.lease("same") as (target, _):
+            self.assertEqual((old.exists(), list(target.iterdir())), (False, []))
 
 
 @unittest.skipUnless(shutil.which("cargo"), "requires native Cargo and rustc")
@@ -368,6 +479,42 @@ class CargoJsonRunnerTests(TqCase):
             finally:
                 for fixtures in cache.rglob("fixtures"):
                     fixtures.chmod(0o700)
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "requires an unprivileged Unix user to reproduce deletion failure")
+    def test_read_only_build_output_allows_rotation_and_finalization(self):
+        # why: ordinary build.rs fixture permissions must allow eviction and Runner cleanup.
+        # catches: deleting directories as-is during rotation or ignoring errors at teardown.
+        # reaches: when four source snapshots create mode 0500 fixtures, then rotate and finalize.
+        source = self.package()
+        self.write("build.rs", """
+            use std::os::unix::fs::PermissionsExt;
+
+            fn main() {
+                let fixtures = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
+                    .join("fixtures");
+                std::fs::create_dir_all(&fixtures).unwrap();
+                std::fs::write(fixtures.join("data"), "fixture").unwrap();
+                std::fs::set_permissions(fixtures, std::fs::Permissions::from_mode(0o500)).unwrap();
+            }
+        """)
+        runner = Runner("env TQ_RUST_CARGO_JSON=1 cargo test --quiet --offline --lib {test}")
+        outcomes = []
+        for trial in range(4):
+            source.write_text(f"#[test] fn probe() {{ assert_eq!({trial}, {trial}); }}")
+            outcomes.append(runner.run(self.repo, source.relative_to(self.repo), "probe"))
+        cache = runner._rust_cargo_cache
+        fixtures = list(cache.rglob("fixtures"))
+        self.assertTrue(fixtures, outcomes)
+        self.assertEqual({stat.S_IMODE(entry.stat().st_mode) for entry in fixtures}, {0o500})
+        del runner
+        removed = not cache.exists()
+        for entry in cache.rglob("fixtures"):
+            entry.chmod(0o700)
+        if cache.exists():
+            shutil.rmtree(cache)
+        self.assertEqual([run.outcome for run in outcomes], ["pass"] * 4, outcomes)
+        self.assertTrue(removed, cache)
 
     def test_wrapper_rejects_wrong_typed_record_fields(self):
         # why: a wrapper can emit valid JSON with fields the private protocol cannot interpret.
