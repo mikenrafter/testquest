@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import shutil
-from tempfile import mkdtemp
+import stat
+import sys
+from tempfile import mkdtemp, NamedTemporaryFile
 from time import sleep
 
 
@@ -155,9 +157,109 @@ def make_paths(rule):
         yield "".join(path).replace("$$", "$")
 
 
+CACHE_SLOTS = 2
+RESIDUE_LIMIT = 3
+
+
+@contextmanager
+def cache_lease(cache, cancelled=None):
+    import fcntl
+
+    with (cache / "lease").open("a") as lease:
+        if cancelled is None:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+        else:
+            while not cancelled():
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    sleep(0.1)
+            else:
+                raise InterruptedError("Cargo JSON wrapper cancelled while waiting for a build lease")
+        yield
+
+
+def read_index(index):
+    try:
+        if not stat.S_ISREG(index.lstat().st_mode):
+            return {}
+        slots = json.loads(index.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    if not isinstance(slots, dict) or len(slots) > CACHE_SLOTS:
+        return {}
+    if any(not isinstance(name, str) or not name.startswith("slot-")
+           or Path(name).name != name or "\0" in name for name in slots.values()):
+        return {}
+    if len(set(slots.values())) != len(slots):
+        return {}
+    return {key: name for key, name in slots.items()
+            if not (index.parent / name).is_symlink() and (index.parent / name).is_dir()}
+
+
+def write_index(index, slots):
+    output = NamedTemporaryFile(mode="w", encoding="utf-8", dir=index.parent, delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            json.dump(slots, output)
+        os.replace(temporary, index)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def retry_remove(remove, path, error):
+    if not isinstance(error, PermissionError) or remove not in (os.unlink, os.rmdir):
+        raise error
+    path = Path(path)
+    parent = path.parent
+    mode = parent.lstat().st_mode
+    if not stat.S_ISDIR(mode):
+        raise error
+    # Retry through the same directory descriptor used to repair permissions.
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, stat.S_IMODE(mode) | stat.S_IRWXU)
+        remove(path.name, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def sweep_cache(cache, keep, limit):
+    failures = []
+    for path in cache.iterdir():
+        if path.name in keep:
+            continue
+        try:
+            if stat.S_ISDIR(path.lstat().st_mode):
+                if sys.version_info >= (3, 12):
+                    shutil.rmtree(path, onexc=retry_remove)
+                else:
+                    shutil.rmtree(
+                        path, onerror=lambda remove, name, exc: retry_remove(remove, name, exc[1]),
+                    )
+            else:
+                path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            failures.append(error)
+    if len(failures) > limit:
+        raise OSError(f"Cargo build cache residue at {cache}: could not remove {len(failures)} "
+                      f"entries (available capacity {limit}). {failures[-1]}") from failures[-1]
+
+
+def remove_cache(cache):
+    with cache_lease(cache):
+        sweep_cache(cache, {"lease"}, 0)
+        (cache / "lease").unlink()
+        cache.rmdir()
+
+
 @contextmanager
 def build_target(cache, snapshot, test, environment, cancelled):
-    """Lease one of two snapshot-keyed targets for the duration of the run."""
+    """Lease a private Cargo target and list it for reuse after replay completes."""
     requested = snapshot.requested
     if requested is not None and requested.exists():
         if not requested.is_dir():
@@ -174,45 +276,26 @@ def build_target(cache, snapshot, test, environment, cancelled):
                sorted((str(path), value) for path, value in snapshot.config.items()),
                sorted((str(path), value) for path, value in snapshot.files.items())]
     key = sha256(json.dumps(context).encode()).hexdigest()
-    interrupted_prefix = ".interrupted-"
-    import fcntl
-
-    with (cache / "lease").open("a") as lease:
-        if cancelled is None:
-            fcntl.flock(lease, fcntl.LOCK_EX)
+    index = cache / "index.json"
+    with cache_lease(cache, cancelled):
+        slots = read_index(index)
+        keep = {"lease", *slots.values()}
+        if not index.is_symlink() and index.is_file():
+            keep.add(index.name)
+        # An interruption or eviction can leave one more unlisted slot.
+        sweep_cache(cache, keep, RESIDUE_LIMIT - 1)
+        name = slots.pop(key, None)
+        if name is None:
+            target = Path(mkdtemp(prefix="slot-", dir=cache))
         else:
-            while not cancelled():
-                try:
-                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    sleep(0.1)
-            else:
-                raise InterruptedError("Cargo JSON wrapper cancelled while waiting for a build lease")
-        target = cache / key
-        if not target.exists():
-            existing = sorted(
-                (path for path in cache.iterdir()
-                 if not path.name.startswith(interrupted_prefix) and path.is_dir()),
-                key=lambda path: path.stat().st_mtime_ns,
-            )
-            for stale in existing[:-1]:
-                shutil.rmtree(stale)
-            target.mkdir(mode=0o700)
+            # Commit retirement before letting Cargo touch the warm slot.
+            write_index(index, slots)
+            target = cache / name
         build_env = {**environment, "CARGO_BUILD_BUILD_DIR": str(target)}
-        try:
-            yield target, build_env
-            if cancelled is not None and cancelled():
-                raise InterruptedError("Cargo JSON wrapper cancelled before replay completed")
-        except BaseException:
-            if target.exists():
-                # CLAIM(interrupted-target): move the build out of the cache key before
-                # deletion can fail [test_wrapper_timeout_retries_clean_when_deletion_fails].
-                # tq-mutant M-197 wrong-fallback assumes=A-197 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_wrapper_timeout_retries_clean_when_deletion_fails replaces=3
-                # | shutil.rmtree(target, ignore_errors=True)
-                quarantine = Path(mkdtemp(prefix=interrupted_prefix, dir=cache))
-                target.rename(quarantine / target.name)  # ↳ CLAIM(interrupted-target)
-                shutil.rmtree(quarantine, ignore_errors=True)
-            raise
-        else:
-            os.utime(target)
+        yield target, build_env
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Cargo JSON wrapper cancelled before replay completed")
+        # CLAIM(completed-slot): successful replay publishes the slot for reuse.
+        # tq-mutant M-198 wrong-fallback assumes=A-198 killed-by=tests/test_tq_rust_cargo_json.py::CargoBuildCacheTests::test_success_relists_slot_and_retains_two_most_recent_builds
+        # | pass
+        write_index(index, dict([(key, target.name), *slots.items()][:CACHE_SLOTS]))

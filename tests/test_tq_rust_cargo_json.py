@@ -90,7 +90,7 @@ class CargoBuildCacheTests(TqCase):
             self.assertEqual(list(target.iterdir()), [])
 
     def test_success_relists_slot_and_retains_two_most_recent_builds(self):
-        # why: a completed warm build can be reused and moves ahead of the older build.
+        # why: a completed warm build goes to the front [CLAIM(completed-slot)].
         # catches: M-198 dropping the successful relist or failing to promote a hit.
         # reaches: when three keys finish with a hit before the third, then evict the untouched key.
         for key in ("first", "second"):
@@ -437,16 +437,19 @@ class CargoJsonRunnerTests(TqCase):
             active = bool(state) and not state.startswith("Z")
             if active:
                 os.killpg(os.getpgid(pid), signal.SIGKILL)
-            interrupted_keys = sorted(p.name for p in runner._rust_cargo_cache.iterdir() if p.is_dir())
+            cache = runner._rust_cargo_cache
+            interrupted_slots = {p for p in cache.iterdir() if p.is_dir()}
             retry = runner.run(self.repo, source, selector)
         self.assertEqual(retry.outcome, "pass", retry.detail)
-        self.assertEqual((active, interrupted_keys), (False, []))
+        self.assertFalse(active, state)
+        self.assertTrue(interrupted_slots)
+        self.assertTrue(interrupted_slots.isdisjoint(cache.iterdir()), interrupted_slots)
 
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
                          "requires an unprivileged Unix user to reproduce deletion failure")
     def test_wrapper_timeout_retries_clean_when_deletion_fails(self):
-        # why: a failed cleanup must leave the interrupted build ineligible for reuse [CLAIM(interrupted-target)].
-        # catches: M-197 deleting an interrupted build in place and ignoring the deletion error.
+        # why: a read-only interrupted build must leave a clean target for the retry.
+        # catches: reusing an interrupted build or letting its fixtures block the retry.
         # reaches: when the timed-out build leaves a read-only output behind, then retry.
         runner = self.timeout_runner("""
             let fixtures = std::path::Path::new(env!("OUT_DIR")).join("fixtures");
@@ -476,6 +479,7 @@ class CargoJsonRunnerTests(TqCase):
                 self.assertEqual([p.read_text() for p in cache.rglob("fixtures/interrupted")], ["partial"])
                 retry = runner.run(self.repo, Path("src/lib.rs"), "probe")
                 self.assertEqual(retry.outcome, "pass", retry.detail)
+                self.assertEqual(list(cache.rglob("fixtures/interrupted")), [])
             finally:
                 for fixtures in cache.rglob("fixtures"):
                     fixtures.chmod(0o700)

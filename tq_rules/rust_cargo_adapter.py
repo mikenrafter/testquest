@@ -4,12 +4,12 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 from tempfile import mkdtemp, TemporaryDirectory
 from weakref import finalize
 
 from . import catches, rust_cargo
+from .rust_cargo_source import remove_cache
 
 CHANNEL = "TQ_RUST_CARGO_CHANNEL"
 PYTHON = "TQ_RUST_CARGO_PYTHON"
@@ -51,7 +51,7 @@ def run(owner, command, directory, path, selector, environment):
     directory = directory.resolve()
     if not hasattr(owner, "_rust_cargo_cache"):
         owner._rust_cargo_cache = Path(mkdtemp(prefix="tq-cargo-builds-"))
-        finalize(owner, shutil.rmtree, owner._rust_cargo_cache, ignore_errors=True)
+        finalize(owner, remove_cache, owner._rust_cargo_cache)
     cache = owner._rust_cargo_cache
     environment = {key: value for key, value in environment.items()
                    if key not in {CHANNEL, PYTHON, SCRIPT, "TQ_RUST_CARGO_JSON"}}
