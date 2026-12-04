@@ -5,13 +5,16 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from test_tq import ROOT, TqCase
 
 sys.path.insert(0, str(ROOT))
+from tq_rules import catches
 from tq_rules.test_runner import Runner
 
 CARGO = ("cargo", "test", "--quiet", "--offline", "--message-format=json")
@@ -213,4 +216,142 @@ class CargoJsonRunnerTests(TqCase):
                 legacy = self.run_rust(name, structured=False)
                 result = self.run_rust(name)
                 self.assertEqual(legacy.outcome, "assertion", legacy.detail)
+                self.assertEqual(result.outcome, expected, result.detail)
+
+    def test_selected_artifact_must_own_requested_file(self):
+        # why: two targets can register the same test name and produce opposite outcomes.
+        # catches: M-191 trusting the libtest summary without checking the requested file.
+        # reaches: when Cargo selects the other file's identically named test, then reject its outcome.
+        self.package()
+        self.write("tests/passes.rs", "#[test]\nfn same() {}\n")
+        self.write("tests/fails.rs", '#[test]\nfn same() { assert!(false, "other target"); }\n')
+        for target, own_outcome, other in (
+                ("passes", "pass", "fails"), ("fails", "assertion", "passes")):
+            with self.subTest(target=target):
+                choice = ("--test", target)
+                own = self.run_rust("same", f"tests/{target}.rs", choice)
+                wrong = self.run_rust("same", f"tests/{other}.rs", choice)
+                self.assertEqual(own.outcome, own_outcome, own.detail)
+                self.assertEqual(wrong.outcome, "error", wrong.detail)
+
+        self.write("tests/modules.rs", """
+            #[path = "modules/nested.rs"]
+            mod nested;
+            #[path = "modules/sibling.rs"]
+            mod sibling;
+        """)
+        self.write("tests/modules/nested.rs", "#[test]\nfn same() {}\n")
+        self.write("tests/modules/sibling.rs", "#[test]\nfn same() {}\n")
+        wrapper = self.write("../wrapper.sh", """
+            exec "$TQ_RUST_CARGO_PYTHON" -I "$TQ_RUST_CARGO_TQ" _rust-cargo-adapter \
+                --selector nested::same cargo test --quiet --offline --test modules nested::same
+        """)
+        mapped = Runner(shlex.join([*OPT_IN, "bash", str(wrapper), "{test}"]))
+        result = mapped.run(self.repo, Path("tests/modules/nested.rs"), "wrapper_name")
+        wrong_module = mapped.run(self.repo, Path("tests/modules/sibling.rs"), "wrapper_name")
+        self.assertEqual(result.outcome, "pass", result.detail)
+        self.assertEqual(wrong_module.outcome, "error", wrong_module.detail)
+
+    def test_error_prefix_depends_on_selected_return_type(self):
+        # why: a returned Err after a caught assertion differs from a unit test's panic payload.
+        # catches: M-192 diagnosing every Error: prefix as a returned Err, and M-195 ignoring actual Err.
+        # reaches: when failure text contains an Error: prefix, then consult the selected test signature.
+        self.package(source=r"""
+            #[test]
+            fn custom_message() {
+                assert!(false, "Error: a custom assertion message");
+            }
+
+            #[test]
+            fn explicit_unit() -> () {
+                assert!(false, "Error: another assertion message");
+            }
+
+            #[test]
+            fn returned_error() -> Result<(), &'static str> {
+                let _ = std::panic::catch_unwind(|| assert!(false, "caught assertion"));
+                Err("terminal returned error")
+            }
+        """)
+        for flags in ((), ("--nocapture",)):
+            for selector, expected in (
+                    ("custom_message", "assertion"), ("explicit_unit", "assertion"),
+                    ("returned_error", "error")):
+                with self.subTest(test=selector, libtest=flags):
+                    run = self.run_rust(selector, flags=flags)
+                    self.assertEqual(run.outcome, expected, run.detail)
+
+    def test_wrapper_timeout_cleans_up_before_retry(self):
+        # why: a live native test or an interrupted cache key can interfere with a retry.
+        # catches: M-193 killing only the outer wrapper session and skipping adapter cleanup.
+        # reaches: when the native probe records its pid and blocks on the first run, then time out.
+        self.package(source=r"""
+            #[test]
+            fn probe() {
+                let path = std::env::var("PROBE_PIDFILE").unwrap();
+                if !std::path::Path::new(&path).exists() {
+                    std::fs::write(path, std::process::id().to_string()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                }
+            }
+        """)
+        wrapper = self.write("../timeout.sh", """
+            exec "$TQ_RUST_CARGO_PYTHON" -I "$TQ_RUST_CARGO_TQ" _rust-cargo-adapter \
+                cargo test --quiet --offline --lib "$1"
+        """)
+        pidfile = self.scratch / "native.pid"
+        selector, source = "probe", Path("src/lib.rs")
+        runner = Runner(shlex.join([*OPT_IN, "bash", str(wrapper), "{test}"]))
+        invoke = catches.invoke
+
+        def shorten_outer_timeout(command, directory, environment, **options):
+            # Keep the shipped timeout handling and change only the outer clock.
+            return invoke(command, directory, environment, **{**options, "timeout": 4})
+
+        with patch.dict(os.environ, {"PROBE_PIDFILE": str(pidfile)}):
+            with patch.object(catches, "invoke", shorten_outer_timeout):
+                stopped = runner.run(self.repo, source, selector)
+            self.assertEqual(stopped.outcome, "error", stopped.detail)
+            self.assertTrue(pidfile.is_file(), stopped.detail)
+            pid = int(pidfile.read_text())
+            state = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=3,
+            ).stdout.strip()
+            active = bool(state) and not state.startswith("Z")
+            if active:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            interrupted_keys = sorted(p.name for p in runner._rust_cargo_cache.iterdir() if p.is_dir())
+            retry = runner.run(self.repo, source, selector)
+        self.assertEqual(retry.outcome, "pass", retry.detail)
+        self.assertEqual((active, interrupted_keys), (False, []))
+
+    def test_wrapper_rejects_wrong_typed_record_fields(self):
+        # why: a wrapper can emit valid JSON with fields the private protocol cannot interpret.
+        # catches: M-194 testing outcome membership before its type, and M-196 equating bool with version 1.
+        # reaches: when a wrapper writes a syntactically valid record, then validate each field.
+        wrapper = self.write("../record.py", """
+            import json
+            import os
+            from pathlib import Path
+            import sys
+
+            channel = Path(os.environ["TQ_RUST_CARGO_CHANNEL"])
+            request = json.loads((channel / "request.json").read_text())
+            record = dict(version=1, request=request, selector=sys.argv[1], outcome="pass", detail="")
+            record.update(json.loads(sys.argv[2]))
+            (channel / "result.json").write_text(json.dumps(record))
+        """)
+        selector, source = "probe", Path("src/lib.rs")
+        for fields, expected in (
+                ({}, "pass"), ({"outcome": []}, "error"), ({"detail": []}, "error"),
+                ({"selector": []}, "error"), ({"version": True}, "error"),
+                ({"request": []}, "error")):
+            with self.subTest(fields=fields):
+                runner = Runner(shlex.join([
+                    *OPT_IN, sys.executable, str(wrapper), "{test}", json.dumps(fields),
+                ]))
+                try:
+                    result = runner.run(self.repo, source, selector)
+                except TypeError as error:
+                    self.fail(f"Wrong-typed record escaped Runner.run: {error}")
                 self.assertEqual(result.outcome, expected, result.detail)
