@@ -180,3 +180,37 @@ class CargoJsonRunnerTests(TqCase):
                     result = self.run_rust(selector, flags=flags)
                     self.assertEqual(legacy.outcome, legacy_outcome, legacy.detail)
                     self.assertEqual(result.outcome, expected, result.detail)
+
+    def test_assertion_credit_depends_on_active_macro_binding(self):
+        # why: the exact test-site spelling can denote either a standard or a local macro.
+        # catches: M-190 classifying by the final path segment or counting inactive cfg items.
+        # reaches: when a written assertion-shaped macro panics, then check its active binding.
+        self.package(source=r"""
+            #[cfg(any())]
+            macro_rules! assert {
+                ($($tokens:tt)*) => { panic!("inactive macro should never expand") };
+            }
+
+            mod local {
+                macro_rules! crash {
+                    () => { panic!("assertion failed: ordinary panic from local macro") };
+                }
+                pub(crate) use crash as assert;
+            }
+
+            #[test]
+            fn reexport() {
+                local::assert!();
+            }
+
+            #[test]
+            fn inactive_shadow() {
+                assert!(std::hint::black_box(false), "assertion failed: standard with dead shadow");
+            }
+        """)
+        for name, expected in (("reexport", "error"), ("inactive_shadow", "assertion")):
+            with self.subTest(test=name):
+                legacy = self.run_rust(name, structured=False)
+                result = self.run_rust(name)
+                self.assertEqual(legacy.outcome, "assertion", legacy.detail)
+                self.assertEqual(result.outcome, expected, result.detail)
