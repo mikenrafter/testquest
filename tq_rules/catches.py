@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from time import monotonic
 from pathlib import Path
 
 from . import repo
@@ -45,19 +46,38 @@ def snapshot(repository, destination, worktree, revision):
             shutil.copy2(source, output)
 
 
-def invoke(command, directory, environment, *, timeout=TIMEOUT):
+def communicate(process, timeout, cancelled):
+    if cancelled is None:
+        return process.communicate(timeout=timeout)
+    deadline = monotonic() + timeout
+    while not cancelled():
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        try:
+            return process.communicate(timeout=min(remaining, 0.1))
+        except subprocess.TimeoutExpired:
+            continue
+    raise InterruptedError("Process cancelled by the Cargo JSON wrapper")
+
+
+def invoke(command, directory, environment, *, timeout=TIMEOUT, cancelled=None, on_timeout=None):
     try:
         with subprocess.Popen(command, cwd=directory, env=environment, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True, errors="replace",
                               start_new_session=True) as process:
             try:
-                out, err = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
+                out, err = communicate(process, timeout, cancelled)
+            except (InterruptedError, subprocess.TimeoutExpired) as error:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.communicate()
+                    if on_timeout is not None and isinstance(error, subprocess.TimeoutExpired):
+                        on_timeout()
+                finally:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.communicate()
                 raise
             return subprocess.CompletedProcess(command, process.returncode, out, err), ""
     except (OSError, subprocess.TimeoutExpired) as error:

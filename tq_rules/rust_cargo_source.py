@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from time import sleep
 
 
 def digest(path):
@@ -154,7 +155,7 @@ def make_paths(rule):
 
 
 @contextmanager
-def build_target(cache, snapshot, test, environment):
+def build_target(cache, snapshot, test, environment, cancelled):
     """Lease one of two snapshot-keyed targets for the duration of the run."""
     requested = snapshot.requested
     if requested is not None and requested.exists():
@@ -175,7 +176,17 @@ def build_target(cache, snapshot, test, environment):
     import fcntl
 
     with (cache / "lease").open("a") as lease:
-        fcntl.flock(lease, fcntl.LOCK_EX)
+        if cancelled is None:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+        else:
+            while not cancelled():
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    sleep(0.1)
+            else:
+                raise InterruptedError("Cargo JSON wrapper cancelled while waiting for a build lease")
         target = cache / key
         if not target.exists():
             existing = sorted((path for path in cache.iterdir() if path.is_dir()),
@@ -186,6 +197,8 @@ def build_target(cache, snapshot, test, environment):
         build_env = {**environment, "CARGO_BUILD_BUILD_DIR": str(target)}
         try:
             yield target, build_env
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Cargo JSON wrapper cancelled before replay completed")
         except BaseException:
             # A cancelled or mismatched build can leave artifacts under a key
             # for the original inputs. A later retry must start with a clean target.

@@ -464,3 +464,18 @@ tq resolves a subset of Rust macro bindings. Bare standard assertions and
 verified `std` or `core` paths can earn credit. Unresolved bindings, including
 shadows whose configuration tq cannot settle, remain errors. A doctest or
 non-libtest harness needs equivalent build and test evidence.
+
+Cargo's dependency list must contain the requested file, and the selected
+libtest name must match one written test in that file. An outer wrapper
+timeout cancels the adapter, which stops and reaps Cargo before releasing
+the workspace and build leases. An interrupted build loses its cached target.
+
+Three cases remain outside the source and binding checks:
+
+- A local dependency can read a file outside the workspace with `include!`.
+  A same-size edit that preserves the file's timestamp can leave Cargo
+  reusing a stale dependency.
+- A file shared by the product and test targets through `include!` and
+  `#[path]` can look test-only to the written module walk.
+- Local bindings named with raw identifiers such as `r#assert` and `r#std`
+  can shadow standard assertions without being detected.

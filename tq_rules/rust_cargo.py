@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import catches
 from .rust_cargo_source import Snapshot, build_target
-from .rust_panic import panic_site, assertion_site
+from .rust_panic import assertion_site, check_panic_test, panic_site, selected_test
 
 BUILD_TIMEOUT = 600
 METADATA_VALUES = {"--manifest-path", "--features", "-F"}
@@ -102,8 +102,9 @@ class CargoTest:
         return cls(launcher, cargo, metadata, libtest, target, no_capture)
 
 
-def invoke(command, directory, environment):
-    result, error = catches.invoke(command, directory, environment, timeout=BUILD_TIMEOUT)
+def invoke(command, directory, environment, cancelled):
+    result, error = catches.invoke(command, directory, environment, timeout=BUILD_TIMEOUT,
+                                   cancelled=cancelled)
     if result is None:
         raise EvidenceError(error)
     return result
@@ -190,7 +191,7 @@ def libtest_outcome(stdout, selector, no_capture, returncode):
     return state, "\n".join(lines[result_at + 1:summary_at])
 
 
-def classify(command, directory, trial, path, selector, environment, cache):
+def classify(command, directory, trial, path, selector, environment, cache, *, cancelled=None):
     """Return an outcome and diagnostic. The caller constructs the public Run."""
     from .test_runner import ANSI
 
@@ -198,16 +199,16 @@ def classify(command, directory, trial, path, selector, environment, cache):
     try:
         test = CargoTest.parse(command, selector, environment)
         meta = invoke([*test.executable, "metadata", "--format-version=1", *test.metadata],
-                      directory, environment)
+                      directory, environment, cancelled)
         if meta.returncode:
             raise EvidenceError(f"Cargo metadata failed. {meta.stderr.strip()}")
         metadata = json.loads(meta.stdout)
         snapshot = Snapshot.capture(directory, trial, metadata, environment, test.target)
-        with build_target(cache, snapshot, test, environment) as (target, build_env):
+        with build_target(cache, snapshot, test, environment, cancelled) as (target, build_env):
             build = [*test.executable, "test", *test.cargo, "--message-format=json",
                      "--target-dir", str(target), "--", selector, "--exact",
                      "--format", "pretty", "--color", "never", *test.libtest]
-            result = invoke(build, directory, build_env)
+            result = invoke(build, directory, build_env, cancelled)
             stdout, stderr = (ANSI.sub("", stream) for stream in (result.stdout, result.stderr))
             diagnostic = stderr
             artifacts, targets, libtest = build_evidence(stdout, metadata)
@@ -223,14 +224,24 @@ def classify(command, directory, trial, path, selector, environment, cache):
             base, sources = snapshot.verify_artifact(artifact, package, target)
             snapshot.verify()
             state, output = libtest_outcome(libtest, selector, test.nocapture, result.returncode)
+            # tq-mutant M-191 wrong-fallback assumes=A-191 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_selected_artifact_must_own_requested_file replaces=3
+            # | if state == "ok":
+            # |     return "pass", ""
+            # | root, function = selected_test(snapshot, artifact, sources, trial / path, selector)
+            root, function = selected_test(snapshot, artifact, sources, trial / path, selector)
             if state == "ok":
                 return "pass", ""
-            site = panic_site(output, stderr, selector, test.nocapture)
+            check_panic_test(root, function)
+            return_type = function.field("return_type")
+            # tq-mutant M-192 condition assumes=A-192 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_error_prefix_depends_on_selected_return_type
+            # | returns_unit = False
+            returns_unit = return_type is None or return_type.kind() == "unit_type"
+            site = panic_site(output, stderr, selector, test.nocapture, returns_unit)
             file, row, column = site
             source = (base / file).resolve()
             if source not in sources:
                 raise EvidenceError(f"Unmapped panic source for the selected Cargo artifact: {file}")
-            assertion_site(snapshot, artifact, package, trial / path, selector, source, row, column)
+            assertion_site(snapshot, artifact, package, source, row, column)
             snapshot.verify()
             return "assertion", "Cargo JSON: " + libtest.strip() + (
                 "\n" + stderr.strip() if test.nocapture else "")

@@ -1,5 +1,6 @@
 """A private result channel for wrappers that prepare and launch Cargo replay."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,35 @@ PYTHON = "TQ_RUST_CARGO_PYTHON"
 SCRIPT = "TQ_RUST_CARGO_TQ"
 PROTOCOL = 1
 ENTRY = "_rust-cargo-adapter"
+
+
+@contextmanager
+def adapter_lease(channel):
+    import fcntl
+
+    with (channel / "adapter.lock").open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        yield
+
+
+def cancel_adapter(channel):
+    (channel / "cancelled").touch()
+    # The adapter holds this lease through Cargo reaping and cache cleanup.
+    with adapter_lease(channel):
+        pass
+
+
+def valid_result(record, request):
+    return (isinstance(record, dict)
+            # tq-mutant M-196 condition assumes=A-196 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_wrapper_rejects_wrong_typed_record_fields
+            # | and record.get("version") == PROTOCOL
+            and type(record.get("version")) is int and record["version"] == PROTOCOL
+            and record.get("request") == request and type(record["request"]["version"]) is int
+            and isinstance(record.get("selector"), str) and bool(record["selector"])
+            # tq-mutant M-194 condition assumes=A-194 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_wrapper_rejects_wrong_typed_record_fields
+            # | and record.get("outcome") in {"pass", "assertion", "error"}
+            and isinstance(record.get("outcome"), str) and record["outcome"] in {"pass", "assertion", "error"}
+            and isinstance(record.get("detail"), str))
 
 
 def run(owner, command, directory, path, selector, environment):
@@ -35,17 +65,16 @@ def run(owner, command, directory, path, selector, environment):
         (channel / "request.json").write_text(json.dumps(request), encoding="utf-8")
         env = {**environment, "TQ_RUST_CARGO_JSON": "1", CHANNEL: str(channel), PYTHON: sys.executable,
                SCRIPT: str(Path(__file__).resolve().parents[1] / "tq")}
-        result, error = catches.invoke(command, directory, env, timeout=rust_cargo.BUILD_TIMEOUT * 2 + 60)
+        # tq-mutant M-193 wrong-fallback assumes=A-193 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_wrapper_timeout_cleans_up_before_retry replaces=2
+        # | result, error = catches.invoke(command, directory, env, timeout=rust_cargo.BUILD_TIMEOUT * 2 + 60)
+        result, error = catches.invoke(command, directory, env, timeout=rust_cargo.BUILD_TIMEOUT * 2 + 60,
+                                       on_timeout=lambda: cancel_adapter(channel))
         if result is None:
             return "error", f"Cargo JSON adapter: {error}"
         try:
             record = json.loads((channel / "result.json").read_text(encoding="utf-8"))
             if ((channel / "duplicate").exists() or result.returncode
-                    or not isinstance(record, dict) or record.get("version") != PROTOCOL
-                    or record.get("request") != request
-                    or not isinstance(record.get("selector"), str) or not record["selector"]
-                    or record.get("outcome") not in {"pass", "assertion", "error"}
-                    or not isinstance(record.get("detail"), str)):
+                    or not valid_result(record, request)):
                 raise ValueError("invalid or duplicate result record")
         except (OSError, ValueError) as error:
             return "error", f"Cargo JSON adapter: {error}\n{result.stderr.strip()}".strip()
@@ -78,9 +107,13 @@ def main(arguments):
         trial = Path(request["trial"])
         if directory != trial:
             environment["GIT_CEILING_DIRECTORIES"] = str(directory.parent)
-        outcome, detail = rust_cargo.classify(
-            arguments, directory, trial, Path(request["path"]),
-            selector, environment, Path(request["cache"]))
+        cancelled = (channel / "cancelled").exists
+        with adapter_lease(channel):
+            if cancelled():
+                raise ValueError("Cargo JSON wrapper cancelled before replay")
+            outcome, detail = rust_cargo.classify(
+                arguments, directory, trial, Path(request["path"]),
+                selector, environment, Path(request["cache"]), cancelled=cancelled)
         record = dict(version=PROTOCOL, request=request, selector=selector, outcome=outcome, detail=detail)
         (channel / "result.json").write_text(json.dumps(record), encoding="utf-8")
         return 0

@@ -6,7 +6,7 @@ import unicodedata
 from . import test_syntax
 
 
-def panic_site(output, stderr, selector, no_capture):
+def panic_site(output, stderr, selector, no_capture, returns_unit):
     heading = f"---- {selector} stdout ----"
     lines = output.splitlines()
     if not no_capture:
@@ -26,7 +26,11 @@ def panic_site(output, stderr, selector, no_capture):
     prefix = f"thread '{selector}'"
     candidate, thread = None, None
     for line in lines:
-        if line.startswith(("Error: ", "note: panic did not contain", "note: test did not panic")):
+        # tq-mutant M-195 condition assumes=A-195 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_error_prefix_depends_on_selected_return_type
+        # | if False:
+        if not returns_unit and line.startswith("Error: "):
+            raise ValueError("Libtest reported a returned error")
+        if line.startswith(("note: panic did not contain", "note: test did not panic")):
             raise ValueError("Libtest reported an error or an unmet panic expectation")
         if line == prefix.removesuffix("'"):
             raise ValueError("Truncated panic header on the selected thread")
@@ -184,7 +188,18 @@ def in_test_region(syntax, index, features):
         for item in test_syntax.walk(syntax.root))
 
 
-def module_chain(snapshot, root, goal, features, *, test=True):
+def normalized_namespace(owners):
+    return tuple(owner.removeprefix("r#") for owner in owners)
+
+
+def module_names(scopes):
+    from .ast_grep import namespace, parts
+
+    return tuple(name for _, item in scopes
+                 for name in (*normalized_namespace(namespace(item)), *parts(item.field("name"))))
+
+
+def module_chain(snapshot, root, goal, features, *, test=True, selector=None):
     """Find the file through written module declarations in the chosen Cargo target."""
     from .ast_grep import children
 
@@ -193,6 +208,9 @@ def module_chain(snapshot, root, goal, features, *, test=True):
             return None
         syntax = test_syntax.parse(snapshot.read(path).removeprefix("\ufeff").replace("\r\n", "\n"), "rust")
         if path == goal:
+            enclosing = module_names(scopes)
+            if selector is not None and tuple(selector.split("::"))[:len(enclosing)] != enclosing:
+                return None
             return syntax, scopes
         return modules(syntax, syntax.root, path, base, scopes, seen | {path})
 
@@ -223,27 +241,46 @@ def module_chain(snapshot, root, goal, features, *, test=True):
     return visit(root, root.parent, [], set())
 
 
+def selected_test(snapshot, artifact, sources, test_path, selector):
+    """Tie the exact registered test to a written function in a compiled input."""
+    from .ast_grep import namespace, parts
+
+    path = snapshot.selected_path(test_path).resolve()
+    if path not in sources:
+        raise ValueError("Requested Rust test file is outside the selected Cargo artifact")
+    root = Path(artifact["target"]["src_path"]).resolve()
+    features = set(artifact["features"])
+    found = module_chain(snapshot, root, path, features, selector=selector)
+    if found is None:
+        raise ValueError("Requested Rust test file is outside the selected test's module")
+    syntax, scopes = found
+    modules = module_names(scopes)
+    name = tuple(selector.split("::"))
+    matches = [
+        function for _, function in test_syntax.rust_functions(syntax)
+        if (*modules, *normalized_namespace(namespace(function)), *parts(function.field("name"))) == name
+        and test_syntax.is_rust_test(function)
+        and all(item_cfg(item, features) is not False for item in (function, *function.ancestors()))
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one written Rust test for {selector!r} in the requested file")
+    return syntax.root, matches[0]
+
+
 HOOK_CHANGES = {"resume_unwind", "set_hook", "take_hook", "update_hook"}
 
 
-def check_selected_test(syntax, selector):
-    from .ast_grep import namespace, query, rust_imports
+def check_panic_test(root, function):
+    from .ast_grep import query, rust_imports
 
     risky = HOOK_CHANGES | {
-        alias for item in query(syntax.root, "use_declaration")
+        alias for item in query(root, "use_declaration")
         for source, alias in rust_imports(item.field("argument"))
         if alias is not None and source and source[-1] in HOOK_CHANGES}
-    name = selector.split("::")[-1]
-    for _, function in test_syntax.rust_functions(syntax):
-        if function.field("name").text() != name or not test_syntax.is_rust_test(function):
-            continue
-        owners = (*namespace(function), name)
-        if tuple(selector.split("::"))[-len(owners):] != owners:
-            continue
-        if (("should_panic",) in attrs(function) or any(
-                node.kind() == "identifier" and node.text() in risky
-                for node in test_syntax.walk(function))):
-            raise ValueError("Selected test uses a panic expectation, hook change or hookless unwind")
+    if ("should_panic",) in attrs(function) or any(
+            node.kind() == "identifier" and node.text() in risky
+            for node in test_syntax.walk(function)):
+        raise ValueError("Selected test uses a panic expectation, hook change or hookless unwind")
 
 
 def macro_binding(syntax, node, name, features, package):
@@ -305,7 +342,7 @@ def macro_binding(syntax, node, name, features, package):
         for token in scope.children())
 
 
-def assertion_site(snapshot, artifact, package, test_path, selector, path, row, column):
+def assertion_site(snapshot, artifact, package, path, row, column):
     root = Path(artifact["target"]["src_path"]).resolve()
     features = set(artifact["features"])
     found = module_chain(snapshot, root, path, features)
@@ -313,9 +350,6 @@ def assertion_site(snapshot, artifact, package, test_path, selector, path, row, 
         raise ValueError("Panic source does not belong to the selected Cargo test target")
     syntax, scopes = found
     index = source_index(syntax.source, row, column)
-    test_path = snapshot.selected_path(test_path)
-    test_syntax_tree = syntax if test_path == path else test_syntax.parse(snapshot.read(test_path), "rust")
-    check_selected_test(test_syntax_tree, selector)
     name, node = macro_at(syntax, syntax.root, index)
     if (not macro_binding(syntax, node, name, features, package)
             or any(not macro_binding(parent, item, name, features, package) for parent, item in scopes)
