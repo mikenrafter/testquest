@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from tempfile import mkdtemp
 from time import sleep
 
 
@@ -173,6 +174,7 @@ def build_target(cache, snapshot, test, environment, cancelled):
                sorted((str(path), value) for path, value in snapshot.config.items()),
                sorted((str(path), value) for path, value in snapshot.files.items())]
     key = sha256(json.dumps(context).encode()).hexdigest()
+    interrupted_prefix = ".interrupted-"
     import fcntl
 
     with (cache / "lease").open("a") as lease:
@@ -189,8 +191,11 @@ def build_target(cache, snapshot, test, environment, cancelled):
                 raise InterruptedError("Cargo JSON wrapper cancelled while waiting for a build lease")
         target = cache / key
         if not target.exists():
-            existing = sorted((path for path in cache.iterdir() if path.is_dir()),
-                              key=lambda path: path.stat().st_mtime_ns)
+            existing = sorted(
+                (path for path in cache.iterdir()
+                 if not path.name.startswith(interrupted_prefix) and path.is_dir()),
+                key=lambda path: path.stat().st_mtime_ns,
+            )
             for stale in existing[:-1]:
                 shutil.rmtree(stale)
             target.mkdir(mode=0o700)
@@ -200,9 +205,14 @@ def build_target(cache, snapshot, test, environment, cancelled):
             if cancelled is not None and cancelled():
                 raise InterruptedError("Cargo JSON wrapper cancelled before replay completed")
         except BaseException:
-            # A cancelled or mismatched build can leave artifacts under a key
-            # for the original inputs. A later retry must start with a clean target.
-            shutil.rmtree(target, ignore_errors=True)
+            if target.exists():
+                # CLAIM(interrupted-target): move the build out of the cache key before
+                # deletion can fail [test_wrapper_timeout_retries_clean_when_deletion_fails].
+                # tq-mutant M-197 wrong-fallback assumes=A-197 killed-by=tests/test_tq_rust_cargo_json.py::CargoJsonRunnerTests::test_wrapper_timeout_retries_clean_when_deletion_fails replaces=3
+                # | shutil.rmtree(target, ignore_errors=True)
+                quarantine = Path(mkdtemp(prefix=interrupted_prefix, dir=cache))
+                target.rename(quarantine / target.name)  # ↳ CLAIM(interrupted-target)
+                shutil.rmtree(quarantine, ignore_errors=True)
             raise
         else:
             os.utime(target)

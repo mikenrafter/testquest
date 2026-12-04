@@ -468,9 +468,10 @@ non-libtest harness needs equivalent build and test evidence.
 Cargo's dependency list must contain the requested file, and the selected
 libtest name must match one written test in that file. An outer wrapper
 timeout cancels the adapter, which stops and reaps Cargo before releasing
-the workspace and build leases. An interrupted build loses its cached target.
+the workspace and build leases. tq retires the interrupted build's cache key
+before attempting deletion.
 
-Three cases remain outside the source and binding checks:
+Known limits of the source and binding checks:
 
 - A local dependency can read a file outside the workspace with `include!`.
   A same-size edit that preserves the file's timestamp can leave Cargo
@@ -479,3 +480,11 @@ Three cases remain outside the source and binding checks:
   `#[path]` can look test-only to the written module walk.
 - Local bindings named with raw identifiers such as `r#assert` and `r#std`
   can shadow standard assertions without being detected.
+
+Additional cases reproduced in `r2-repros/native.py`:
+
+- S4. Conditional declarations and `cfg_attr` can credit a test to the wrong file, while inline-module `#[path]` and raw module names can lose credit.
+- S5. An assertion caught by a test can earn credit when `ExitCode::FAILURE` or a custom `Termination` implementation causes the failure.
+- S5b. A unit return type alias with an `Error: ` assertion message, or a unit test with the message `note: test did not panic`, can lose assertion credit.
+- S8. Two modules that load the same file can have different macro bindings, and a crate-level macro export can shadow a standard assertion. Either can cause false assertion credit.
+- S9. A product assertion in a shared file can earn credit when the product reaches the file through an inline module's `#[path]` or a workspace path dependency.
