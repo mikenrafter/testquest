@@ -471,8 +471,9 @@ timeout cancels the adapter, which stops and reaps Cargo before releasing
 the workspace and build leases. tq reuses a build only after its replay
 completes, and deletes other builds at the next replay or when the Runner
 exits. If three or more old builds cannot be deleted, each new replay
-fails with an error that names the cache directory.
-A cold build evicts the second warm slot, even if the build later fails.
+fails with an error that names the cache directory. tq keeps at most two
+completed builds. When it holds two, a replay that needs a new build
+deletes the older one first, even if the new build then fails.
 
 Known limits of the source and binding checks:
 

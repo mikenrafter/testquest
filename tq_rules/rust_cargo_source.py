@@ -216,6 +216,7 @@ def retry_remove(remove, path, error):
         raise error
     path = Path(path)
     if remove in (os.open, os.scandir, os.lstat):
+        # rmtree reports lstat for a child of the directory that lacks search permission.
         directory = path.parent if remove is os.lstat else path
         mode = directory.lstat().st_mode
         if not stat.S_ISDIR(mode) or mode & stat.S_IRWXU == stat.S_IRWXU:
@@ -306,7 +307,7 @@ def build_target(cache, snapshot, test, environment, cancelled):
         keep = {"lease", *slots.values()}
         if not index.is_symlink() and index.is_file():
             keep.add(index.name)
-        # An interruption or eviction can leave one more unlisted slot.
+        # Tolerate two undeletable leftovers; this lease can leave one more.
         sweep_cache(cache, keep, RESIDUE_LIMIT - 1)
         name = slots.pop(key, None)
         if name is None:
