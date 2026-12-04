@@ -468,8 +468,11 @@ non-libtest harness needs equivalent build and test evidence.
 Cargo's dependency list must contain the requested file, and the selected
 libtest name must match one written test in that file. An outer wrapper
 timeout cancels the adapter, which stops and reaps Cargo before releasing
-the workspace and build leases. tq retires the interrupted build's cache key
-before attempting deletion.
+the workspace and build leases. tq reuses a build only after its replay
+completes, and deletes other builds at the next replay or when the Runner
+exits. If three or more old builds cannot be deleted, each new replay
+fails with an error that names the cache directory.
+A cold build evicts the second warm slot, even if the build later fails.
 
 Known limits of the source and binding checks:
 

@@ -210,9 +210,28 @@ def write_index(index, slots):
 
 
 def retry_remove(remove, path, error):
-    if not isinstance(error, PermissionError) or remove not in (os.unlink, os.rmdir):
+    if isinstance(error, FileNotFoundError):
+        return
+    if not isinstance(error, PermissionError):
         raise error
     path = Path(path)
+    if remove in (os.open, os.scandir, os.lstat):
+        directory = path.parent if remove is os.lstat else path
+        mode = directory.lstat().st_mode
+        if not stat.S_ISDIR(mode) or mode & stat.S_IRWXU == stat.S_IRWXU:
+            raise error
+        fd = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            # tq-mutant M-199 wrong-fallback assumes=A-199 killed-by=tests/test_tq_rust_cargo_json.py::CargoBuildCacheTests::test_sweep_reclaims_unreadable_output_directories replaces=2
+            # | raise error
+            os.chmod(directory.name, stat.S_IMODE(mode) | stat.S_IRWXU,
+                     dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.close(fd)
+        remove_tree(directory)
+        return
+    if remove not in (os.unlink, os.rmdir):
+        raise error
     parent = path.parent
     mode = parent.lstat().st_mode
     if not stat.S_ISDIR(mode):
@@ -226,6 +245,13 @@ def retry_remove(remove, path, error):
         os.close(fd)
 
 
+def remove_tree(path):
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry_remove)
+    else:
+        shutil.rmtree(path, onerror=lambda remove, name, exc: retry_remove(remove, name, exc[1]))
+
+
 def sweep_cache(cache, keep, limit):
     failures = []
     for path in cache.iterdir():
@@ -233,12 +259,7 @@ def sweep_cache(cache, keep, limit):
             continue
         try:
             if stat.S_ISDIR(path.lstat().st_mode):
-                if sys.version_info >= (3, 12):
-                    shutil.rmtree(path, onexc=retry_remove)
-                else:
-                    shutil.rmtree(
-                        path, onerror=lambda remove, name, exc: retry_remove(remove, name, exc[1]),
-                    )
+                remove_tree(path)
             else:
                 path.unlink()
         except FileNotFoundError:
@@ -279,6 +300,9 @@ def build_target(cache, snapshot, test, environment, cancelled):
     index = cache / "index.json"
     with cache_lease(cache, cancelled):
         slots = read_index(index)
+        if key not in slots and len(slots) == CACHE_SLOTS:
+            slots.popitem()
+            write_index(index, slots)
         keep = {"lease", *slots.values()}
         if not index.is_symlink() and index.is_file():
             keep.add(index.name)
