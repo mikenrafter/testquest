@@ -281,10 +281,7 @@ class CargoJsonRunnerTests(TqCase):
                     run = self.run_rust(selector, flags=flags)
                     self.assertEqual(run.outcome, expected, run.detail)
 
-    def test_wrapper_timeout_cleans_up_before_retry(self):
-        # why: a live native test or an interrupted cache key can interfere with a retry.
-        # catches: M-193 killing only the outer wrapper session and skipping adapter cleanup.
-        # reaches: when the native probe records its pid and blocks on the first run, then time out.
+    def timeout_runner(self, retry_check=""):
         self.package(source=r"""
             #[test]
             fn probe() {
@@ -293,24 +290,33 @@ class CargoJsonRunnerTests(TqCase):
                     std::fs::write(path, std::process::id().to_string()).unwrap();
                     std::thread::sleep(std::time::Duration::from_secs(30));
                 }
+                RETRY_CHECK
             }
-        """)
+        """.replace("RETRY_CHECK", retry_check))
         wrapper = self.write("../timeout.sh", """
             exec "$TQ_RUST_CARGO_PYTHON" -I "$TQ_RUST_CARGO_TQ" _rust-cargo-adapter \
                 cargo test --quiet --offline --lib "$1"
         """)
-        pidfile = self.scratch / "native.pid"
-        selector, source = "probe", Path("src/lib.rs")
-        runner = Runner(shlex.join([*OPT_IN, "bash", str(wrapper), "{test}"]))
+        return Runner(shlex.join([*OPT_IN, "bash", str(wrapper), "{test}"]))
+
+    def run_with_short_wrapper_timeout(self, runner):
         invoke = catches.invoke
 
         def shorten_outer_timeout(command, directory, environment, **options):
-            # Keep the shipped timeout handling and change only the outer clock.
             return invoke(command, directory, environment, **{**options, "timeout": 4})
 
+        with patch.object(catches, "invoke", shorten_outer_timeout):
+            return runner.run(self.repo, Path("src/lib.rs"), "probe")
+
+    def test_wrapper_timeout_cleans_up_before_retry(self):
+        # why: a live native test or an interrupted cache key can interfere with a retry.
+        # catches: M-193 killing only the outer wrapper session and skipping adapter cleanup.
+        # reaches: when the native probe records its pid and blocks on the first run, then time out.
+        pidfile = self.scratch / "native.pid"
+        selector, source = "probe", Path("src/lib.rs")
+        runner = self.timeout_runner()
         with patch.dict(os.environ, {"PROBE_PIDFILE": str(pidfile)}):
-            with patch.object(catches, "invoke", shorten_outer_timeout):
-                stopped = runner.run(self.repo, source, selector)
+            stopped = self.run_with_short_wrapper_timeout(runner)
             self.assertEqual(stopped.outcome, "error", stopped.detail)
             self.assertTrue(pidfile.is_file(), stopped.detail)
             pid = int(pidfile.read_text())
@@ -324,6 +330,44 @@ class CargoJsonRunnerTests(TqCase):
             retry = runner.run(self.repo, source, selector)
         self.assertEqual(retry.outcome, "pass", retry.detail)
         self.assertEqual((active, interrupted_keys), (False, []))
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "requires an unprivileged Unix user to reproduce deletion failure")
+    def test_wrapper_timeout_retries_clean_when_deletion_fails(self):
+        # why: a failed cleanup must leave the interrupted build ineligible for reuse [CLAIM(interrupted-target)].
+        # catches: M-197 deleting an interrupted build in place and ignoring the deletion error.
+        # reaches: when the timed-out build leaves a read-only output behind, then retry.
+        runner = self.timeout_runner("""
+            let fixtures = std::path::Path::new(env!("OUT_DIR")).join("fixtures");
+            assert!(!fixtures.join("interrupted").exists(), "reused interrupted build output");
+        """)
+        self.write("build.rs", """
+            use std::os::unix::fs::PermissionsExt;
+
+            fn main() {
+                let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+                let fixtures = output.join("fixtures");
+                std::fs::create_dir_all(&fixtures).unwrap();
+                let pidfile = std::env::var_os("PROBE_PIDFILE").unwrap();
+                if !std::path::Path::new(&pidfile).exists() {
+                    std::fs::write(fixtures.join("interrupted"), "partial").unwrap();
+                    std::fs::set_permissions(fixtures, std::fs::Permissions::from_mode(0o500)).unwrap();
+                }
+            }
+        """)
+        pidfile = self.scratch / "native.pid"
+        with patch.dict(os.environ, {"PROBE_PIDFILE": str(pidfile)}):
+            stopped = self.run_with_short_wrapper_timeout(runner)
+            cache = runner._rust_cargo_cache
+            try:
+                self.assertEqual(stopped.outcome, "error", stopped.detail)
+                self.assertTrue(pidfile.is_file(), stopped.detail)
+                self.assertEqual([p.read_text() for p in cache.rglob("fixtures/interrupted")], ["partial"])
+                retry = runner.run(self.repo, Path("src/lib.rs"), "probe")
+                self.assertEqual(retry.outcome, "pass", retry.detail)
+            finally:
+                for fixtures in cache.rglob("fixtures"):
+                    fixtures.chmod(0o700)
 
     def test_wrapper_rejects_wrong_typed_record_fields(self):
         # why: a wrapper can emit valid JSON with fields the private protocol cannot interpret.
