@@ -60,23 +60,24 @@ class CargoBuildCacheTests(TqCase):
         with self.lease("same") as (target, _):
             self.assertEqual(list(target.iterdir()), [])
 
-    def test_interruption_survives_enospc_during_retirement(self):
-        # why: ENOSPC during retirement must preserve the cause and disqualify partial output.
-        # catches: allocating space to retire an interrupted build before making it ineligible.
-        # reaches: when an already-warm slot is modified and interrupted under ENOSPC, then retry.
+    def test_enospc_unlisting_warm_slot_preserves_completed_build(self):
+        # why: a warm slot must stay untouched if its retirement cannot be recorded.
+        # catches: handing out the slot before committing its removal from the index.
+        # reaches: when unlisting a completed slot hits ENOSPC, then retry the warm lease.
         with self.lease("same") as (target, _):
-            (target / "finished").touch()
-        with self.assertRaises(OSError) as stopped:
-            with patch("tq_rules.rust_cargo_source.mkdtemp",
-                       side_effect=OSError(errno.ENOSPC, "fixture disk full")):
-                with self.lease("same") as (warm, _):
-                    self.assertEqual(warm, target)
-                    (warm / "partial").touch()
-                    raise InterruptedError("force retirement")
-        self.assertIsInstance(stopped.exception, InterruptedError)
-        self.assertEqual(str(stopped.exception), "force retirement")
-        with self.lease("same") as (target, _):
-            self.assertEqual(list(target.iterdir()), [])
+            (target / "finished").write_text("completed build")
+        index = self.cache / "index.json"
+        listed = index.read_bytes()
+        with patch("os.replace", side_effect=OSError(errno.ENOSPC, "fixture disk full")) as replace:
+            with self.assertRaises(OSError) as stopped:
+                with self.lease("same"):
+                    self.fail("warm slot granted before its index entry was removed")
+        replace.assert_called_once()
+        self.assertEqual(stopped.exception.errno, errno.ENOSPC)
+        self.assertEqual(index.read_bytes(), listed)
+        with self.lease("same") as (warm, _):
+            self.assertEqual(warm, target)
+            self.assertEqual((warm / "finished").read_text(), "completed build")
 
     def test_failed_index_replace_never_publishes_slot(self):
         # why: if publishing a completed build fails, the next lease must start clean.
@@ -90,20 +91,47 @@ class CargoBuildCacheTests(TqCase):
             self.assertEqual(list(target.iterdir()), [])
 
     def test_success_relists_slot_and_retains_two_most_recent_builds(self):
-        # why: a completed warm build goes to the front [CLAIM(completed-slot)].
-        # catches: M-198 dropping the successful relist or failing to promote a hit.
-        # reaches: when three keys finish with a hit before the third, then evict the untouched key.
-        for key in ("first", "second"):
-            with self.lease(key) as (target, _):
-                (target / key).touch()
+        # why: a warm hit moves to the front and cold builds share a two-target disk budget.
+        # catches: M-198 dropping the relist, failing to promote a hit, or pruning after allocation.
+        # reaches: when a third key starts after a warm hit, then evict the untouched key first.
         index = self.cache / "index.json"
-        with self.lease("first") as (first, _):
-            self.assertTrue((first / "first").is_file())
-            self.assertNotIn(first.name, json.loads(index.read_text()).values() if index.exists() else [])
-        with self.lease("third") as (third, _):
-            (third / "third").touch()
+        slots = {}
+        during, between = [], []
+        for key in ("first", "second", "first", "third", "first"):
+            with self.lease(key) as (target, _):
+                if key in slots:
+                    prior = json.loads(index.read_text()) if index.exists() else {}
+                    self.assertNotIn(target.name, prior.values())
+                    self.assertEqual(target, slots[key])
+                    self.assertEqual((target / key).read_text(), key)
+                (target / key).write_text(key)
+                slots[key] = target
+                during.append(len(list(self.cache.glob("slot-*"))))
+            between.append(len(list(self.cache.glob("slot-*"))))
         listed = list(json.loads(index.read_text()).values()) if index.exists() else []
-        self.assertEqual(listed, [third.name, first.name])
+        self.assertEqual(listed, [slots["first"].name, slots["third"].name])
+        self.assertEqual(during, [1, 2, 2, 2, 2])
+        self.assertEqual(between, [1, 2, 2, 2, 2])
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
+                         "requires an unprivileged Unix user to reproduce deletion failure")
+    def test_sweep_reclaims_unreadable_output_directories(self):
+        # why: permission tests can leave unreadable directories after a failed replay.
+        # catches: M-199 omitting permission repair for a directory rmtree cannot open.
+        # reaches: when a replay exits with unreadable output, then reclaim it at the next lease.
+        for mode in (0o000, 0o300):
+            with self.subTest(mode=oct(mode)):
+                with self.assertRaises(InterruptedError):
+                    with self.lease("interrupted") as (orphan, _):
+                        output = orphan / "tmp" / "output"
+                        output.mkdir(parents=True)
+                        (output / "data").touch()
+                        self.addCleanup(lambda path=output: path.chmod(0o700) if path.exists() else None)
+                        output.chmod(mode)
+                        raise InterruptedError("permission test interrupted")
+                self.assertEqual(stat.S_IMODE(output.stat().st_mode), mode)
+                with self.lease("next") as (target, _):
+                    self.assertEqual(list(self.cache.glob("slot-*")), [target])
 
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0,
                          "requires an unprivileged Unix user to reproduce deletion failure")
