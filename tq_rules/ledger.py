@@ -99,10 +99,11 @@ class Ledger:
                 raise ValueError(f"{self.path}:{number}: ledger event requires id, event and repo")
             if entry["event"] == "verdict" and (
                 not isinstance(entry.get("verdict"), str) or entry["verdict"] not in VERDICTS
-                or not isinstance(entry.get("why"), str) or not entry["why"].strip()
+                or not all(isinstance(entry.get(field), str) and entry[field].strip()
+                           for field in ("row", "rule", "rule_version", "why"))
             ):
                 raise ValueError(
-                    f"{self.path}:{number}: ledger verdict requires a known verdict and a nonblank reason"
+                    f"{self.path}:{number}: ledger verdict requires row, rule, rule_version, a known verdict and a nonblank reason"
                 )
         return events
 
