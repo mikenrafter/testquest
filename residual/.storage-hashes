@@ -1,0 +1,15 @@
+# storage integrity change-detection snapshot
+.walk-review.toml=missing
+attractors.csv=32373a07045d2c9d
+components.csv=22c4639e460e0ae0
+config.toml=461e14293776f66b
+defense/meta-attractors.csv=e143603a3eff2997
+defense/meta-purposes.csv=683f15e6d7ab2192
+defense/meta-stressors.csv=5893e4f498879748
+lexicon.csv=381efb2d1195fcfe
+pairing-dismissals.csv=092fae3085c9f58a
+pairings.csv=1b9132501142349b
+provenance.csv=61724efbfb59fafc
+purposes.csv=e0509f685a91b0a6
+residues.csv=d17c555fa2f0f7d1
+stressors.csv=683f15e6d7ab2192

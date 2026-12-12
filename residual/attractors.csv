@@ -1,0 +1,2 @@
+id,name,description,positive_state,negative_state
+A-01,test-space-exploration,"Candidate test attractor: exploration repeatedly concentrates on familiar cases or reaches meaningful complementary behavior regions. This is an architectural purpose, not a measured dynamical claim.",Tests expose meaningful complementary behavior regions and the conditions that move behavior between them.,Tests repeatedly cover one familiar region while complementary failure behavior remains unseen.
