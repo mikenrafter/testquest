@@ -97,6 +97,13 @@ class Ledger:
         for number, entry in enumerate(events, 1):
             if not all(isinstance(entry.get(field), str) for field in ("id", "event", "repo")):
                 raise ValueError(f"{self.path}:{number}: ledger event requires id, event and repo")
+            if entry["event"] == "verdict" and (
+                not isinstance(entry.get("verdict"), str) or entry["verdict"] not in VERDICTS
+                or not isinstance(entry.get("why"), str) or not entry["why"].strip()
+            ):
+                raise ValueError(
+                    f"{self.path}:{number}: ledger verdict requires a known verdict and a nonblank reason"
+                )
         return events
 
     def append(self, stream, events, additions):
