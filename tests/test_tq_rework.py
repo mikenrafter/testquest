@@ -13,6 +13,8 @@ class ReworkTests(TqCase):
         has_literal_port = (ROOT / "tq_rules" / "ast_grep_literals.py").is_file()
         rendered = set()
         specialized = {
+            "instrumental-candidate": ("dart",),
+            "mis-categorized-test": ("py",),
             "implementation-selector": ("ts",),
             "misordered-expected": ("java",),
             "no-crash": ("py", "rs", "ts", "dart"),
@@ -54,7 +56,7 @@ class ReworkTests(TqCase):
                             exit_code = 0 if rule in {
                                 "micro-snapshot", "misordered-expected", "no-crash", "nondistinguishing-literal",
                                 "self-derived-expected", "swallowed-assertion", "implementation-selector",
-                                "unawaited-navigation",
+                                "unawaited-navigation", "instrumental-candidate",
                             } else 1
                             rows = json.loads(self.tq(command, *args, code=(exit_code,)))
                             if command == "lint":
@@ -62,7 +64,7 @@ class ReworkTests(TqCase):
                                 rows = rows["findings"]
                             self.assertIn(rule, [row["rule"] for row in rows])
 
-        self.assertEqual(len(rendered), 39)
+        self.assertEqual(len(rendered), 41)
 
     def test_suppressions_partition_findings_and_preserve_reason(self):
         # WHY: one allow moves one matched row and preserves its location and reason.

@@ -19,7 +19,8 @@ class AstGrepDart(TqCase):
     def test_discovery(self):
         # catches: counting setUp evidence or losing the inherited skip
         path = self.copy(FIXTURES / "dart" / "discovery_test.dart")
-        self.assertEqual(self.locations("."), [(8, "no-assert"), (11, "no-assert")])
+        self.assertEqual(self.locations("."), [(8, "no-assert"), (11, "no-assert"),
+                                               (15, "instrumental-candidate")])
         self.assertEqual(json.loads(self.tq("lint", "--json", path.name)), {"findings": [], "suppressed": []})
 
     def test_matchers_and_tautologies(self):

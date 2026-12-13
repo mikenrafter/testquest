@@ -1,0 +1,11 @@
+--- a/tq_rules/instrumental.py
++++ b/tq_rules/instrumental.py
+@@ -76,7 +76,7 @@
+         else:
+             error = marker_error(notes[0], path, today)
+         if in_directory:
+-            test.issues[:] = [issue for issue in test.issues if issue[1] != CANDIDATE]
++            test.issues[:] = []
+         if error:
+             test.issues.append((test.line, RULE))
+             if test.issue_messages is None:

@@ -1,0 +1,11 @@
+--- a/tq_rules/ast_grep_dart_instrumental.py
++++ b/tq_rules/ast_grep_dart_instrumental.py
+@@ -32,7 +32,7 @@
+ 
+ 
+ def candidates(file, test, checks):
+-    for check in checks:
++    for check in ():
+         source = check.file or file
+         # Helper assertions in other files cannot safely inherit this test's classification.
+         if source is not file:

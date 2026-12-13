@@ -181,6 +181,21 @@ def closure_shape(node):
 
 
 @cache
+def register_grammars():
+    """Register configured dynamic languages together; ast-grep keeps the first registry."""
+    languages = {}
+    for name, variable, symbol, extensions in (
+        (RUST_GRAMMAR, "TQ_RUST_GRAMMAR", "tree_sitter_rust", []),
+        ("dart", "TQ_DART_GRAMMAR", "tree_sitter_dart", ["dart"]),
+    ):
+        library = os.environ.get(variable)
+        if library and Path(library).is_file():
+            languages[name] = {"library_path": str(Path(library).resolve()),
+                               "language_symbol": symbol, "extensions": extensions}
+    register_dynamic_language(languages)
+
+
+@cache
 def rust_grammar():
     """Register tq's tree-sitter-rust, which accepts a trailing comma in closure parameters.
 
@@ -192,11 +207,7 @@ def rust_grammar():
     if not Path(library).is_file():
         raise ValueError(f"Rust grammar library does not exist: {library}")
     try:
-        register_dynamic_language({RUST_GRAMMAR: {
-            "library_path": str(Path(library).resolve()),
-            "language_symbol": "tree_sitter_rust",
-            "extensions": [],
-        }})
+        register_grammars()
     except Exception as error:
         raise ValueError(f"Cannot register the Rust grammar at {library}: {error}") from error
     root = SgRoot(f"fn f() {{ {SMOKE_CALL}; }}", RUST_GRAMMAR).root()

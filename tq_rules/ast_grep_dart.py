@@ -921,6 +921,7 @@ def parse(source, path, *, inventory=False, observe=None):
     from .ast_grep_dart_flow import Flow
 
     from .ast_grep_dart_micro import micro_snapshot
+    from .ast_grep_dart_instrumental import candidates as instrumental_candidates
 
     register_grammar()
     syntax = Syntax.parse(source, "dart")
@@ -945,6 +946,7 @@ def parse(source, path, *, inventory=False, observe=None):
             flow = Flow(file, callback, setup_callbacks, setup_collections)
             incomplete = flow.run()
             micro_snapshot(file, test, flow.checks)
+            instrumental_candidates(file, test, flow.checks)
             test.checks = max(test.checks, len(flow.checks))
             completion.append((not flow.checks, no_crash_test(callback, test, flow.checks, notes)))
             test.guarded |= bool(flow.checks and incomplete)

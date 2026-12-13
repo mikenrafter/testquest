@@ -35,6 +35,7 @@
             checkPhase = ''
               runHook preCheck
               export HOME=$TMPDIR
+              export TQ_DART_GRAMMAR=${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser
               export TQ_RUST_GRAMMAR=${rust-grammar}/parser
               export TQ_TEST_UNPATCHED_RUST_GRAMMAR=${pkgs.tree-sitter-grammars.tree-sitter-rust}/parser
               git config --global user.name check
@@ -46,8 +47,10 @@
               runHook preInstall
               mkdir -p $out/share/testquest $out/bin
               cp -r tq tq_rules props $out/share/testquest/
+              printf '%s\n' "${self.rev or self.dirtyRev or "unknown"}" > $out/share/testquest/revision
               makeWrapper ${python}/bin/python3 $out/bin/tq \
                 --add-flags "-I $out/share/testquest/tq" \
+                --set TQ_DART_GRAMMAR ${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser \
                 --set TQ_RUST_GRAMMAR ${rust-grammar}/parser \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
               runHook postInstall
@@ -68,6 +71,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [ (pkgs.python3.withPackages (ps: [ ps.ast-grep-py ])) pkgs.git ];
+          TQ_DART_GRAMMAR = "${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser";
           TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";
         };
       });

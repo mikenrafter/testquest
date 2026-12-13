@@ -411,6 +411,9 @@ def find(paths, *, select=None, owners=None, parser=None):
         selected_tests = {path: select(path, tests) for path, tests, _ in files if tests}
         removed = removed_names(selected_tests)
     for path, tests, comments in files:
+        from .instrumental import classify
+
+        classify(path, tests, comments)
         issues = {issue for test in tests for issue in test.issues}
         issues.update((test.line, "guarded-assert") for test in tests if test.guarded)
         messages = {}

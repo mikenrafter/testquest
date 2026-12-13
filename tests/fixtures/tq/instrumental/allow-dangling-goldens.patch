@@ -1,0 +1,11 @@
+--- a/tq_rules/instrumental.py
++++ b/tq_rules/instrumental.py
+@@ -45,7 +45,7 @@
+         target = (root / golden).resolve()
+         if Path(golden).is_absolute() or not target.is_relative_to(root.resolve()):
+             return "Use a repository-relative golden: path."
+-        if not target.is_file():
++        if False:
+             return f"Golden does not exist: {golden}."
+         return ""
+     try:

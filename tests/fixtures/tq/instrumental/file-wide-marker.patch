@@ -1,0 +1,11 @@
+--- a/tq_rules/instrumental.py
++++ b/tq_rules/instrumental.py
+@@ -19,7 +19,7 @@
+     for comment in comments:
+         if not comment.text.startswith("tq: instrumental"):
+             continue
+-        if (comment.standalone and comment.line == 1
++        if (comment.standalone and comment.line < min(t.line for t in tests)
+                 or test.owns_inventory_comment(comment)
+                 or comment.standalone and comment.line == test.line - 1):
+             yield comment.text

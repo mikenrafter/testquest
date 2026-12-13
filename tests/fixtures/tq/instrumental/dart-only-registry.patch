@@ -1,0 +1,11 @@
+--- a/tq_rules/ast_grep.py
++++ b/tq_rules/ast_grep.py
+@@ -189,7 +189,7 @@
+         ("dart", "TQ_DART_GRAMMAR", "tree_sitter_dart", ["dart"]),
+     ):
+         library = os.environ.get(variable)
+-        if library and Path(library).is_file():
++        if name == "dart" and library and Path(library).is_file():
+             languages[name] = {"library_path": str(Path(library).resolve()),
+                                "language_symbol": symbol, "extensions": extensions}
+     register_dynamic_language(languages)

@@ -1,0 +1,11 @@
+--- a/tq_rules/ast_grep_dart_instrumental.py
++++ b/tq_rules/ast_grep_dart_instrumental.py
+@@ -24,7 +24,7 @@
+             return True
+         if call.method in FINDERS and call.name[-2:-1] == ("find",):
+             prefix = call.name[:-1]
+-            if (file.binding(call.receiver) is None
++            if (True
+                     and file.library_name(prefix, "package:flutter_test/") == "find"):
+                 return True
+         if any(presentation(file, argument, seen) for argument in call.args):

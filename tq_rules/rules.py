@@ -21,6 +21,43 @@ class Rule:
 
 
 RULES = {
+    "instrumental-candidate": Rule(
+        "This assertion observes presentation. If it pins a temporary pilot transition, "
+        "move it to test/instrumental/<pilot>/ and describe from:, to:, and golden: or golden-by: "
+        "in a tq: instrumental marker. Split mixed tests; keep durable behavioral contracts.",
+        "A permanent golden, accessibility label or visible state is a reviewed long-term contract.",
+        Recipe(
+            (
+                "Review the assertion's purpose: a temporary transition or a durable contract.",
+                "Move temporary transitions to test/instrumental/<pilot>/ with from:, to:, and golden: or golden-by: metadata; split mixed tests.",
+                "Keep lasting goldens, accessibility, layout stability and behavior checks; explain deliberate presentation observations locally.",
+            ),
+            "Reject bulk relocation of widget tests or a marker that hides other lint errors.",
+            {"dart": (
+                "import 'package:flutter_test/flutter_test.dart';\nvoid main() { test('footer', () { expect(find.text('Save'), findsOneWidget); }); }",
+                "import 'package:flutter_test/flutter_test.dart';\nvoid main() { test('save', () { expect(saveDraft().saved, isTrue); }); }",
+            )},
+        ),
+        command="lint",
+        level="advisory",
+    ),
+    "mis-categorized-test": Rule(
+        "mis-categorized test: instrumental tests need a designated location and valid transition metadata.",
+        "Correct the location or metadata instead of suppressing the classification error.",
+        Recipe(
+            (
+                "Put temporary presentation tests in test/instrumental/<pilot>/ and describe distinct from: and to: states.",
+                "Link an existing repository-relative golden: file, or defer with golden-by: tomorrow through fourteen days out.",
+                "Remove the marker only when the test is a durable behavioral contract, not a temporary presentation transition.",
+            ),
+            "Reject a dangling golden, an expired deadline or a file-wide label on mixed test purposes.",
+            {"py": (
+                "# tq: instrumental · from: old footer · to: new footer · golden-by: 2000-01-01\ndef test_save():\n    assert save_draft().saved",
+                "def test_save():\n    assert save_draft().saved",
+            )},
+        ),
+        command="lint",
+    ),
     "no-assert": Rule(
         "Test has no check that verifies the outcome under test.",
         "The stated check is successful execution, such as passing output through a strict parser.",

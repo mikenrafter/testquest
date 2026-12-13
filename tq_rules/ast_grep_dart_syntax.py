@@ -5,9 +5,7 @@ from functools import cache
 from pathlib import Path
 import os
 
-from ast_grep_py import register_dynamic_language
-
-from .ast_grep import line, shape
+from .ast_grep import line, shape, register_grammars
 from .lint import UNKNOWN
 from .source import Comment
 
@@ -25,11 +23,7 @@ def register_grammar():
     if not Path(library).is_file():
         raise ValueError(f"Dart grammar library does not exist: {library}")
     try:
-        register_dynamic_language({"dart": {
-            "library_path": str(Path(library).resolve()),
-            "language_symbol": "tree_sitter_dart",
-            "extensions": ["dart"],
-        }})
+        register_grammars()
     except Exception as error:
         raise ValueError(f"Cannot register the Dart grammar at {library}: {error}") from error
 

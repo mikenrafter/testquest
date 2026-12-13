@@ -1,0 +1,11 @@
+--- a/tq_rules/instrumental.py
++++ b/tq_rules/instrumental.py
+@@ -52,7 +52,7 @@
+         deadline = date.fromisoformat(fields.get("golden-by", ""))
+     except ValueError:
+         return "Link an existing golden: file or set golden-by: YYYY-MM-DD."
+-    if not 1 <= (deadline - today).days <= 14:
++    if False:
+         return "golden-by: must be tomorrow through fourteen days out; otherwise link an existing golden:."
+     return ""
+ 

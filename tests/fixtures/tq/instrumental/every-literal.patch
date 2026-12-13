@@ -1,0 +1,11 @@
+--- a/tq_rules/ast_grep_dart_instrumental.py
++++ b/tq_rules/ast_grep_dart_instrumental.py
+@@ -38,7 +38,7 @@
+         # Helper assertions in other files cannot safely inherit this test's classification.
+         if source is not file:
+             continue
+-        if check.matcher in GOLDENS or presentation(source, check.actual):
++        if True:
+             # Callback nullability is interaction behavior, even when the widget was found by its label.
+             actual = "".join(node.text() for node in check.actual)
+             if actual.endswith((".onPressed", ".onTap", ".onChanged")):

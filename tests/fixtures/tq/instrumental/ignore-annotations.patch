@@ -1,0 +1,11 @@
+--- a/tq_rules/lint.py
++++ b/tq_rules/lint.py
+@@ -443,7 +443,7 @@
+             for message in messages.get((line, name), (rule.message,)):
+                 file_rows.append(finding(path, line, name, prefix + message, level))
+         allows = suppression_notes(path, comments, file_rows)
+-        apply_suppressions(file_rows, allows)
++        pass  # planted fault: skip applying annotations
+         if select is None:
+             rows.extend(file_rows)
+         elif file_rows:
