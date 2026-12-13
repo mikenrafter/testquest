@@ -86,7 +86,8 @@ IGNORED = {".git", "__pycache__", ".venv", "node_modules", "target"}
 RUST_PARSER_UNAVAILABLE = "Rust analysis, including source-reading and removed-absence, requires ast-grep-py."
 
 
-def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None, inventory=False, parser=None):
+def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None, inventory=False, parser=None,
+               include_dart=None):
     """Yield parsed files and append a diagnostic for each skipped file."""
     if parser is None:
         from . import python
@@ -94,7 +95,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
     paths = {}
     cwd = Path.cwd()
     legacy_suffixes = {".py", ".rs"}
-    suffixes = legacy_suffixes | EXTENDED_LANGUAGES.keys() if parser else legacy_suffixes
+    suffixes = (legacy_suffixes | EXTENDED_LANGUAGES.keys() if parser
+                else legacy_suffixes | {".dart"})
     for item in inputs:
         path = Path(item)
         if not path.exists():
@@ -116,6 +118,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
             paths.setdefault(path, cwd if refine_guards else None)
     try:
         for path in sorted(paths, key=str):
+            if path.suffix == ".dart" and include_dart is not None and not include_dart(path):
+                continue
             if not path.is_file():
                 continue
             controls = CollectionControls() if collection_controls is not None else None
@@ -134,7 +138,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                                 raise
                             errors.append(finding(
                                 path, 1, "parse-error",
-                                RUST_PARSER_UNAVAILABLE,
+                                ("Dart analysis requires ast-grep-py and TQ_DART_GRAMMAR."
+                                 if path.suffix == ".dart" else RUST_PARSER_UNAVAILABLE),
                             ))
                             continue
                     source = path.read_text(encoding="utf-8")

@@ -1,0 +1,11 @@
+--- a/tq_rules/source.py
++++ b/tq_rules/source.py
+@@ -95,7 +95,7 @@
+     cwd = Path.cwd()
+     legacy_suffixes = {".py", ".rs"}
+     suffixes = (legacy_suffixes | EXTENDED_LANGUAGES.keys() if parser
+-                else legacy_suffixes | {".dart"})
++                else legacy_suffixes)
+     for item in inputs:
+         path = Path(item)
+         if not path.exists():

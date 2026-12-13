@@ -4,9 +4,11 @@ from datetime import date, timedelta
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import unittest
 
-from test_tq import TqCase
+from test_tq import ROOT, TqCase
 
 
 @unittest.skipUnless(importlib.util.find_spec("ast_grep_py") and os.environ.get("TQ_DART_GRAMMAR"),
@@ -188,3 +190,59 @@ class InstrumentalTests(TqCase):
                 rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", dart.parent))["findings"]
                 self.assertEqual([(r["path"], r["rule"]) for r in rows],
                                  [(str(dart), "instrumental-candidate")])
+
+    def test_plain_lint_and_ledger_lint_discover_changed_dart(self):
+        # WHY: the routine tq lint --since gate must detect Dart without an explicit engine flag.
+        # catches: excluding Dart from default discovery [patch: tests/fixtures/tq/instrumental/default-ignores-dart.patch]
+        # catches: dropping committed Dart from changed-test selection [patch: tests/fixtures/tq/instrumental/since-ignores-dart.patch]
+        self.git("init", "-q")
+        self.write("README", "fixture")
+        self.commit("Base")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("test/copy_test.dart", """
+            import 'package:flutter_test/flutter_test.dart';
+            void main() { test('footer', () { expect(find.text('Save'), findsOneWidget); }); }
+        """)
+        self.commit("Add presentation fixture")
+        for args in (("lint", "--json", "test"), ("lint", "--since", base, "--json"),
+                     ("log", "lint", "--since", base, "--json")):
+            with self.subTest(args=args):
+                rows = json.loads(self.tq(*args))["findings"]
+                self.assertEqual([(r["line"], r["rule"], r["level"]) for r in rows],
+                                 [(2, "instrumental-candidate", "advisory")])
+
+    def test_since_does_not_parse_unchanged_dart(self):
+        # WHY: a routine changed-test gate must not analyze the entire Dart project.
+        # catches: filtering Dart findings only after parsing unchanged files [patch: tests/fixtures/tq/instrumental/parse-unchanged-dart.patch]
+        self.git("init", "-q")
+        self.write("test/unchanged_test.dart", """
+            import 'package:flutter_test/flutter_test.dart';
+            void main() { test('old footer', () { expect(find.text('Old'), findsOneWidget); }); }
+        """)
+        self.commit("Base")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("test/changed_test.dart", """
+            import 'package:flutter_test/flutter_test.dart';
+            void main() { test('new footer', () { expect(find.text('Save'), findsOneWidget); }); }
+        """)
+        self.commit("Add changed fixture")
+        observer = self.scratch / "observe.py"
+        observer.write_text(f"""
+import json
+from pathlib import Path
+import sys
+sys.path.insert(0, {str(ROOT)!r})
+from tq_rules import history, lint
+from tq_rules.ast_grep_lint import parse
+parsed = []
+def observed(source, path, **kwargs):
+    parsed.append(str(path))
+    return parse(source, path, **kwargs)
+selection = history.ChangedTests(Path.cwd(), sys.argv[1], parser=observed)
+rows = lint.find(['test'], select=selection, parser=observed).findings
+print(json.dumps({{'parsed': parsed, 'rules': [row['rule'] for row in rows]}}))
+""", encoding="utf-8")
+        result = subprocess.run([sys.executable, str(observer), base], cwd=self.repo,
+                                capture_output=True, text=True, timeout=45, check=True)
+        self.assertEqual(json.loads(result.stdout),
+                         {"parsed": ["test/changed_test.dart"], "rules": ["instrumental-candidate"]})

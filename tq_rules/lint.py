@@ -392,7 +392,8 @@ def find(paths, *, select=None, owners=None, parser=None):
     scan_errors = []
     controls = CollectionControls()
     files = list(scan_paths(paths, rows, refine_guards=True, collection_controls=controls,
-                            inventory=select is not None, parser=parser))
+                            inventory=select is not None, parser=parser,
+                            include_dart=getattr(select, "includes_path", None)))
     if select is not None:
         # Selected rows need an owning test, and scan rows have none. Keep each error in a selected file.
         includes_path = getattr(select, "includes_path", None)

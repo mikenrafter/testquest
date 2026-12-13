@@ -1,0 +1,11 @@
+--- a/tq_rules/source.py
++++ b/tq_rules/source.py
+@@ -118,7 +118,7 @@
+             paths.setdefault(path, cwd if refine_guards else None)
+     try:
+         for path in sorted(paths, key=str):
+-            if path.suffix == ".dart" and include_dart is not None and not include_dart(path):
++            if False:
+                 continue
+             if not path.is_file():
+                 continue

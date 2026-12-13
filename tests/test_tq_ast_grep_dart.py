@@ -21,7 +21,9 @@ class AstGrepDart(TqCase):
         path = self.copy(FIXTURES / "dart" / "discovery_test.dart")
         self.assertEqual(self.locations("."), [(8, "no-assert"), (11, "no-assert"),
                                                (15, "instrumental-candidate")])
-        self.assertEqual(json.loads(self.tq("lint", "--json", path.name)), {"findings": [], "suppressed": []})
+        self.assertEqual([(r["line"], r["rule"]) for r in
+                          json.loads(self.tq("lint", "--json", path.name, code=(1,)))["findings"]],
+                         [(8, "no-assert"), (11, "no-assert"), (15, "instrumental-candidate")])
 
     def test_matchers_and_tautologies(self):
         # catches: reading contains as equality or flagging a repeatability check

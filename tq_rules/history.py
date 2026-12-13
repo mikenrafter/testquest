@@ -22,7 +22,7 @@ CLAIM = re.compile(r"\bCLAIM\(([^)]+)\)")
 
 
 def source_path(path):
-    return path.suffix in {".py", ".rs"}
+    return path.suffix in {".py", ".rs", ".dart"}
 
 
 def digest(text):
