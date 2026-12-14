@@ -9,7 +9,7 @@ import re
 from . import lint
 from .ast_grep import Syntax, children, line, location, offset, query, shape, syntax_errors, text, unwrap
 from .ast_grep_languages import JVM_LANGUAGES
-from .source import Comment, Test, project_root
+from .source import Comment, Test, project_root, project_ancestors, has_project_marker
 
 
 FUNCTIONS = {"method_declaration", "function_declaration"}
@@ -205,40 +205,50 @@ def read_file(path, module):
         return None
 
 
+def in_project_scope(root):
+    return root is not None and any(
+        has_project_marker(ancestor, MODULE_MARKERS) for ancestor in project_ancestors(root)
+    )
+
+def source_roots(root):
+    if root is None:
+        return []
+    roots = [root]
+    # Markerless parser probes have only their own conventional source tree;
+    # their parent directory and its neighbors are not project modules.
+    if in_project_scope(root):
+        try:
+            for entry in root.iterdir():
+                try:
+                    if not entry.name.startswith(".") and not entry.is_symlink() and entry.is_dir():
+                        roots.append(entry)
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    return roots
+
+
 @lru_cache(maxsize=256)
 def _repo_package_directories(repo_root, module_parent, pkg_parts):
+    roots = source_roots(repo_root)
+    if module_parent != repo_root and in_project_scope(module_parent):
+        roots.extend(source_roots(module_parent))
     dirs = []
-    parents = [p for p in (repo_root, module_parent) if p is not None]
-    if not parents:
-        return ()
-    roots = []
-    seen = set()
-    for base in parents:
-        for candidate_root in [base]:
-            if candidate_root not in seen:
-                seen.add(candidate_root)
-                roots.append(candidate_root)
-            try:
-                for entry in base.iterdir():
-                    if entry.is_dir() and not entry.name.startswith(".") and entry not in seen:
-                        seen.add(entry)
-                        roots.append(entry)
-            except OSError:
-                pass
-    for root in roots:
-        src = root / "src"
-        if src.is_dir():
-            for source_set in src.glob("*"):
-                if source_set.name == "testFixtures":
-                    continue
-                for language in ("java", "kotlin"):
-                    candidate = source_set.joinpath(language, *pkg_parts)
-                    if candidate.is_dir():
-                        dirs.append(candidate)
-        else:
-            try:
+    for root in dict.fromkeys(roots):
+        try:
+            src = root / "src"
+            if src.is_dir():
+                for source_set in src.glob("*"):
+                    if source_set.name == "testFixtures":
+                        continue
+                    for language in ("java", "kotlin"):
+                        candidate = source_set.joinpath(language, *pkg_parts)
+                        if candidate.is_dir():
+                            dirs.append(candidate)
+            elif in_project_scope(root):
                 for platform_dir in root.iterdir():
-                    if not platform_dir.is_dir() or platform_dir.name.startswith("."):
+                    if platform_dir.is_symlink() or not platform_dir.is_dir() or platform_dir.name.startswith("."):
                         continue
                     for kind_dir in ("src", "test"):
                         base = platform_dir / kind_dir
@@ -247,8 +257,8 @@ def _repo_package_directories(repo_root, module_parent, pkg_parts):
                             nested = base.joinpath(*pkg_parts)
                             if nested.is_dir():
                                 dirs.append(nested)
-            except OSError:
-                pass
+        except OSError:
+            continue
     return tuple(dirs)
 
 

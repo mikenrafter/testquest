@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .ast_grep import children, unwrap
-from .ast_grep_jvm import LAMBDAS, call_of, child, name, node_key
+from .ast_grep_jvm import LAMBDAS, call_of, child, name, node_key, source_roots
 from .source import project_root
 
 
@@ -73,17 +73,14 @@ def _repo_defines_api(repo_root, owner):
     markers = API_SOURCE_MARKERS.get(owner)
     if not markers or repo_root is None:
         return False
-    roots = [repo_root]
-    try:
-        for entry in repo_root.iterdir():
-            if entry.is_dir() and not entry.name.startswith("."):
-                roots.append(entry)
-    except OSError:
-        pass
-    for root in roots:
+    for root in source_roots(repo_root):
         main_java = root / "src" / "main" / "java"
-        if any((main_java / marker).is_file() for marker in markers):
-            return True
+        for marker in markers:
+            try:
+                if (main_java / marker).is_file():
+                    return True
+            except OSError:
+                continue
     return False
 
 

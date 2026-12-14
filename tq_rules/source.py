@@ -179,11 +179,40 @@ def finding(path, line, rule, message, level="error"):
     return dict(path=str(path), line=line, rule=rule, message=message, level=level)
 
 
+def project_ancestors(directory):
+    ceilings = {Path(value).resolve() for value in
+                os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep) if value}
+    directory = directory.resolve()
+    for ancestor in (directory, *directory.parents):
+        if ancestor in ceilings:
+            break
+        yield ancestor
+
+
+def has_project_marker(directory, markers):
+    for marker in markers:
+        entry = directory / marker
+        try:
+            if marker != ".git":
+                if entry.exists():
+                    return True
+            elif entry.is_dir():
+                if (entry / "HEAD").is_file():
+                    return True
+            elif entry.is_file():
+                first = entry.read_text(encoding="utf-8").splitlines()[0]
+                if first.startswith("gitdir: ") and (directory / first[8:] / "HEAD").is_file():
+                    return True
+        except (OSError, UnicodeError, IndexError):
+            continue
+    return False
+
+
 def project_root(path, scan_root, markers):
-    """Bound sibling resolution to a marked project or the scan directory."""
+    """Bound sibling resolution to a marked project, scan directory or replay ceiling."""
     path = path.resolve()
-    for parent in path.parents:
-        if any((parent / marker).exists() for marker in markers):
+    for parent in project_ancestors(path.parent):
+        if has_project_marker(parent, markers):
             return parent
         if parent == scan_root:
             return parent
