@@ -171,7 +171,8 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         with chdir(base):
             notes = [
                 (path, comment.line, test.identifier, *match.groups(), test.qualified, test.body_hash)
-                for path, tests, comments in scan_paths([Path(".")], errors, inventory=inventory, parser=parser)
+                for path, tests, comments in scan_paths([Path(".")], errors, inventory=inventory, parser=parser,
+                                                        include_dart=may_hold_notes)
                 for comment in comments if (match := NOTE.fullmatch(comment.text))
                 for test in note_owners(path, tests, comment, inventory=inventory)
             ]
