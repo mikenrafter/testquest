@@ -10,7 +10,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_tq import TqCase
 from tq_rules import catches
-from tq_rules.ast_grep_lint import parse
+if importlib.util.find_spec("ast_grep_py"):
+    from tq_rules.ast_grep_lint import parse
 
 
 @unittest.skipUnless(importlib.util.find_spec("ast_grep_py") and os.environ.get("TQ_DART_GRAMMAR"),
