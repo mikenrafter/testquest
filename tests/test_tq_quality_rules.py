@@ -314,9 +314,10 @@ class QualityRuleTests(TqCase):
             ("py", "import pytest\n# why: parameter contract\n@pytest.mark.parametrize('x', [1, 2])\ndef test_explained(x):\n    assert actual(x) == 37\n"),
             ("py", 'def test_explained():\n    """why: docstring contract."""\n    assert actual() == 37\n'),
             ("dart", "// why: declaration contract\ntest('explained', () {\n    expect(actual(), 37);\n});\n")]
-        for lang, explained in variants:
+        for number, (lang, explained) in enumerate(variants):
             with self.subTest(source=explained):
-                violation = self.source(lang, [("unexplained", "", self.body(lang))])
+                # A fresh name per variant: an unchanged test from an earlier variant is not a birth.
+                violation = self.source(lang, [(f"unexplained_{number}", "", self.body(lang))])
                 self.write(self.path(lang), explained + "\n" + violation)
                 self.phase("red")
                 rows = self.rows("missing-why")
