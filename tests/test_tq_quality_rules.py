@@ -269,3 +269,64 @@ class QualityRuleTests(TqCase):
         self.assertEqual([(r["test"], r["description"], r["status"]) for r in replays],
                          [("test_faults.test_comment", "stale revision", "unreplayable"),
                           ("test_faults.test_docstring", "dropped item", "unreplayable")])
+
+    def test_budget_ledger_owns_overflow_and_suppression(self):
+        # why: budget overflow must retain its test identity in persisted lint evidence (S6).
+        # catches: accessing removed quality snapshots or dropping suppressed row owners
+        cases = [(f"value_{n}", self.notes("py"), f"assert read({n}) == {n + 40}")
+                 for n in range(1, 14)]
+        self.save("py", cases)
+        self.phase("red")
+        ledger = self.scratch / "budget.jsonl"
+        for suppressed in (False, True):
+            with self.subTest(suppressed=suppressed):
+                if suppressed:
+                    path = self.repo / self.path("py")
+                    path.write_text(path.read_text().replace("def test_value_13():",
+                        "# tq: allow launch-budget extra independent risk\ndef test_value_13():"))
+                    self.phase("review-fix")
+                result = json.loads(self.tq("log", "--ledger", ledger, "--global-ledger", "none",
+                    "lint", "--since", self.base, "--json", code=(0,) if suppressed else (1,)))
+                bucket = "suppressed" if suppressed else "findings"
+                self.assertEqual([row["rule"] for row in result[bucket]], ["launch-budget"])
+                events = [json.loads(line) for line in ledger.read_text().splitlines()]
+                self.assertEqual(events[-1]["test"], "test_quality.py::test_value_13")
+
+    def test_restored_base_test_does_not_hide_new_birth(self):
+        # why: budget exception covers deletion/restoration history independently of birth phases (S7).
+        # catches: dereferencing an absent old version for a restored legacy identity
+        original = "def test_total():\n    assert total() == 37\n"
+        self.write("test_total.py", original)
+        self.phase("green")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        (self.repo / "test_total.py").unlink()
+        self.phase("green")
+        self.assertEqual(self.lint()["findings"], [])
+        self.write("test_total.py", original + "\ndef test_new():\n    assert count() == 42\n")
+        self.phase("red")
+        self.assertEqual([(r["line"], r["rule"]) for r in self.lint()["findings"]],
+                         [(4, "missing-catches"), (4, "missing-why")])
+
+    def test_dart_group_notes_only_cover_ancestors(self):
+        # why: budget exception covers sibling boundaries and loop registrations (S8).
+        # catches: brace counts borrow notes from closed siblings or loops lose ancestor notes
+        self.write(self.path("dart"), """import 'package:test/test.dart';
+void main() {
+  // why: budget permits independent draft histories
+  // catches: stale drafts
+  group('drafts', () {
+    for (final revision in [37, 38]) {
+      test('revision', () { expect(draft(revision), 37); });
+    }
+  });
+  group('published', () {
+    for (final revision in [41, 42]) {
+      test('revision', () { expect(published(revision), 42); });
+    }
+  });
+}
+""")
+        self.phase("red")
+        result = self.lint("--launch-budget", "1")
+        self.assertEqual([(r["line"], r["rule"]) for r in result["findings"]],
+                         [(12, "launch-budget"), (12, "missing-catches"), (12, "missing-why")])
