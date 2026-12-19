@@ -21,40 +21,64 @@ class Rule:
 
 
 RULES = {
-    'missing-why': Rule(
-        'New test has no why: rationale.',
-        "A reviewer can verify the stated exception from the local explanation.",
-        Recipe(('Describe the contract or regression this test protects in a why: annotation.',),
-               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
-               {"py": ("def test_result():\n    assert result()",
-                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+    "missing-why": Rule(
+        "New test has no why: rationale.",
+        "The test purpose is recorded in a reviewed contract cited by the suppression.",
+        Recipe(
+            ("Describe the contract or regression this test protects in a why: annotation.",),
+            "Reject rationale that merely repeats the test name.",
+            {
+                "py": ("def test_result():\n    assert result() == 37",
+                       "def test_result():\n    # why: saving retains the stored revision\n    assert result() == 37"),
+                "dart": ("test('revision', () {\n  expect(result(), 37);\n});",
+                       "test('revision', () {\n  // why: saving retains the stored revision\n  expect(result(), 37);\n});"),
+            },
+        ),
         command="lint",
     ),
-    'missing-catches': Rule(
-        'Red-phase test does not name a fault in catches:.',
-        "A reviewer can verify the stated exception from the local explanation.",
-        Recipe(('Name a plausible wrong implementation in a nonempty catches: annotation.',),
-               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
-               {"py": ("def test_result():\n    assert result()",
-                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+    "missing-catches": Rule(
+        "Red-phase test does not name a fault in catches:.",
+        "A reviewer can verify the deliberately omitted fault from the local explanation.",
+        Recipe(
+            ("Name a plausible wrong implementation in a nonempty catches: annotation.",),
+            "Reject an empty catches line or a description that names no fault.",
+            {
+                "py": ("def test_result():\n    assert result() == 37",
+                       "def test_result():\n    # catches: save returns a stale revision\n    assert result() == 37"),
+                "dart": ("test('revision', () {\n  expect(result(), 37);\n});",
+                       "test('revision', () {\n  // catches: save returns a stale revision\n  expect(result(), 37);\n});"),
+            },
+        ),
         command="lint",
     ),
-    'launch-budget': Rule(
-        'Red-phase test exceeds the launch budget without a budget rationale.',
-        "A reviewer can verify the stated exception from the local explanation.",
-        Recipe(('Explain in the why: annotation why this test warrants exceeding the budget, or reduce the launch scope.',),
-               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
-               {"py": ("def test_result():\n    assert result()",
-                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+    "launch-budget": Rule(
+        "Red-phase test exceeds the launch budget without a budget rationale.",
+        "The overflow test covers a distinct risk explained in its why annotation.",
+        Recipe(
+            ("Explain in the why: annotation why this test warrants exceeding the budget, or reduce the launch scope.",),
+            "Reject a budget mention outside why or a reason that applies to every test.",
+            {
+                "py": ("def test_partial_save():\n    # why: saves partial input\n    assert save_partial().acknowledged is False",
+                       "def test_partial_save():\n    # why: exceeds budget for the separate partial-commit risk\n    assert save_partial().acknowledged is False"),
+                "dart": ("test('partial save', () {\n  // why: saves partial input\n  expect(savePartial().acknowledged, false);\n});",
+                       "test('partial save', () {\n  // why: exceeds budget for the separate partial-commit risk\n  expect(savePartial().acknowledged, false);\n});"),
+            },
+        ),
         command="lint",
     ),
-    'loosened-assertion': Rule(
-        'An implementation-phase commit weakened an existing test.',
-        "A reviewer can verify the stated exception from the local explanation.",
-        Recipe(('Restore the original oracle or document a reviewed contract change with a local suppression.',),
-               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
-               {"py": ("def test_result():\n    assert result()",
-                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+    "loosened-assertion": Rule(
+        "An implementation-phase commit weakened an existing test.",
+        "A reviewed contract change justifies the new oracle and is cited by the suppression.",
+        Recipe(
+            ("Restore the original oracle or document a reviewed contract change with a local suppression.",),
+            "Reject removing checks, widening tolerance or disabling a test to obtain green.",
+            {
+                "py": ("assert result() is not None",
+                       "assert result() == 37"),
+                "dart": ("expect(result(), isNotNull);",
+                       "expect(result(), 37);"),
+            },
+        ),
         command="lint",
     ),
     "instrumental-candidate": Rule(

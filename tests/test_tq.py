@@ -16,6 +16,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "tq"
 RULES = {
+    "missing-why",
+    "missing-catches",
+    "launch-budget",
+    "loosened-assertion",
     "instrumental-candidate",
     "mis-categorized-test",
     "absence-no-control",
@@ -1780,6 +1784,7 @@ class LintTests(TqCase):
             from pathlib import Path
 
             def test_classic_stylesheet_is_gone():  # tq: allow removed-absence input path, checked elsewhere
+                # why: verifies the reviewed removed-absence exception
                 assert not Path("assets/classic.css").exists()
         """)
         self.commit("Remove the classic stylesheet")

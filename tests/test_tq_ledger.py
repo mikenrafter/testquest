@@ -45,7 +45,7 @@ class LedgerTests(TqCase):
         path.write_text(source.replace("def test_staged_only():", "def test_renamed():"))
         self.git("add", str(path))
         path.write_text(source.replace("    verify_extra()\n", ""))
-        self.write("test_untracked.py", "def test_untracked():\n    assert True\n")
+        self.write("test_untracked.py", "def test_untracked():  # why: untracked fixture isolates span selection\n    assert True\n")
         rows = self.findings("lint", "--since", "HEAD")
         self.assertEqual([(path, line, rule) for path, line, rule, _ in rows], [
             ("test_local.py", 5, "const-truth"), ("test_untracked.py", 2, "const-truth"),
@@ -110,7 +110,7 @@ class LedgerTests(TqCase):
         # catches: counting intended verdicts in loose precision, or attributing older
         # cache judgments to the current rules by the stable row id alone
         self.write("test_local.py", """
-            def test_literal():
+            def test_literal():  # why: fixture isolates ledger rule evidence
                 assert True
         """)
         self.log("lint", "--since", self.base, code=(1,))
@@ -332,7 +332,7 @@ class LedgerTests(TqCase):
         after_birth = self.git("rev-parse", "HEAD").strip()
         self.commit("Remove test")
         self.tq("log", "record", "--since", after_birth, env=env)
-        self.write("test_lint.py", "def test_lint():\n    assert True\n")
+        self.write("test_lint.py", "def test_lint():  # why: fixture isolates global lint evidence\n    assert True\n")
         row, = json.loads(self.tq("log", "lint", "--since", "HEAD", "--json", env=env, code=(1,)))["findings"]
         self.tq("log", "verdict", "--row", row["row"], "--verdict", "real", "--why", "Constant",
                 env=env)
@@ -443,7 +443,7 @@ class LedgerTests(TqCase):
     def test_strict_precision_counts_unjudged_rows_once(self):
         # catches: counting re-lints as new evidence or dropping unjudged findings from strict precision
         self.write("cases.py", """
-            def test_two_observations():
+            def test_two_observations():  # why: fixture isolates precision counting
                 assert True
                 assert not False
         """)

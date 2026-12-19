@@ -221,6 +221,103 @@ def test_parse_port():
 
 **Exemptions.** Exempt when a Rust equality assertion compares a copy (`.clone()`, `.to_owned()`, `.to_vec()`, or `Clone::clone`) to its original, whether inline or through local bindings. `assert_eq!(value.clone(), value.clone())` still flags. Suppress with `# tq: allow self-compare REASON` when the stated property is reflexivity or repeatability and both operands are evaluated independently (for example, checking a `PartialEq` derive).
 
+### `missing-why`
+
+Flags a test born after the base supplied to `tq lint --since BASE` when it has no nonempty `why:` annotation. Applies to Python and Dart, including untracked tests. Editing an older test does not make it new.
+
+**Why it can pass on broken code.** A test with no stated contract can keep passing after its original purpose disappears.
+
+Bad:
+
+```python
+def test_saved_revision():
+    assert save_draft().revision == 37
+```
+
+Fix:
+
+```python
+# why: saving must retain the draft revision
+def test_saved_revision():
+    assert save_draft().revision == 37
+```
+
+**Exemptions.** Place the rationale in the comment block directly above the definition or decorators, a Python docstring, or the first body lines. Dart group annotations cover descendant tests. Suppress at the test definition with `tq: allow missing-why REASON` when a reviewer can verify the exception.
+
+### `missing-catches`
+
+Flags a surviving Python or Dart test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
+
+**Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
+
+Bad:
+
+```python
+def test_saved_revision():
+    # why: saving must retain the draft revision
+    assert save_draft().revision == 37
+```
+
+Fix:
+
+```python
+def test_saved_revision():
+    # why: saving must retain the draft revision
+    # catches: save returns a stale revision
+    assert save_draft().revision == 37
+```
+
+**Exemptions.** Tests born in other phases are exempt, even when later edited in red. Repair the annotation at HEAD or suppress at the definition. Untracked tests are listed under `skipped` with reason `not committed`.
+
+### `launch-budget`
+
+Flags each unexplained Python or Dart red-phase test after the twelfth surviving birth since the base. Set a different positive cap with `--launch-budget N`. Births are ordered by first-parent commit order, then path and definition line. Parametrized tests and test declarations inside loops count once.
+
+**Why it can pass on broken code.** Many similar tests can exhaust review time while leaving the hardest failure paths untested.
+
+Bad, for a test beyond the cap:
+
+```python
+def test_partial_save():
+    # why: saves partial input
+    # catches: incomplete save is acknowledged
+    assert save_partial().acknowledged is False
+```
+
+Fix:
+
+```python
+def test_partial_save():
+    # why: exceeds the budget to cover the separate partial-commit risk
+    # catches: incomplete save is acknowledged
+    assert save_partial().acknowledged is False
+```
+
+**Exemptions.** Tests classified as `no-crash` or `source-reading` do not consume the cap, even if those findings are suppressed. Overflow rationale must contain `budget`, case-insensitively, in the why text. Other birth phases are exempt. Untracked tests are listed under `skipped` with reason `not committed`. Suppress at the overflow test's definition.
+
+### `loosened-assertion`
+
+Flags a Python or Dart test weakened in a `green`, `review-fix`, `bug-fix`, or `hardening` commit after the base. Each commit is compared with its first parent. Removing a test or assertion, replacing equality with a containment, range, approximate or wildcard check, widening tolerance, and adding a supported skip or xfail marker can weaken a test.
+
+**Why it can pass on broken code.** Relaxing the oracle can make an incorrect implementation pass.
+
+Bad:
+
+```python
+assert saved_revision() is not None  # previously: assert saved_revision() == 37
+```
+
+Fix:
+
+```python
+assert saved_revision() == 37
+```
+
+**Exemptions.** Adding checks or tightening tolerance does not weaken a test. Red, white-box, re-derivation and untrailered commits are exempt. A regression repaired at HEAD is not reported. JSON findings include the causal full `commit` SHA, `test`, and ordered `before` and `after` assertion lines. Suppress at the changed assertion in HEAD, or at the definition if the assertion was removed. Unknown assertion forms are listed under `skipped` with reason `unrecognized assertion`. Renaming and editing a test together is a known detection limit.
+
+All four history rules run with `tq lint --since BASE`. Changed tests in other languages produce per-rule `skipped` records with `rule`, `path`, and `reason`; they are not treated as checked. History follows first parents and skips merge commits.
+
+
 ## Advisory rules
 
 ### `no-crash`

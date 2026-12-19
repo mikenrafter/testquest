@@ -43,7 +43,8 @@ def python_oracle(subject, expected):
 def python_checks(text):
     tree = ast.parse(textwrap.dedent(text))
     checks, lines, unknown, disabled = [], [], False, False
-    for node in ast.walk(tree):
+    for node in sorted(ast.walk(tree), key=lambda node: (getattr(node, "lineno", 0),
+                                                        getattr(node, "col_offset", 0))):
         oracle = None
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             disabled |= any(re.search(r'(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip\w*)\b',

@@ -1,6 +1,7 @@
 """Birth phases and surviving assertion regressions for changed tests."""
 
 from pathlib import Path
+import re
 
 from . import history, repo
 from .quality_notes import annotations
@@ -16,6 +17,7 @@ class QualityHistory:
         self.selection = selection
         self.budget = budget
         self.births = {}
+        self.names = {}
         self.changes = []
         legacy = set()
         repository = selection.repository
@@ -24,6 +26,10 @@ class QualityHistory:
             parents = repo.git(repository, 'rev-list', '--parents', '-n', '1', commit).decode().split()[1:]
             before, after, moves = history.versions_in_commit(repository, commit, parents)
             for old, new in history.compare(before, after, moves):
+                if old is not None and new is not None and old.test != new.test:
+                    self.names = {name: new.test if current == old.test else current
+                                  for name, current in self.names.items()}
+                    self.names[old.test] = new.test
                 if old is None and new.test not in legacy:
                     self.births.setdefault(new.test, (order, phase))
                 elif old is not None and old.test not in self.births:
@@ -32,7 +38,9 @@ class QualityHistory:
                         legacy.add(new.test)
                 elif new is not None and old.test in self.births:
                     self.births[new.test] = self.births.pop(old.test)
-                if old is not None and old.path.suffix in {'.py', '.dart'} and phase in IMPLEMENTATION_PHASES:
+                if (old is not None and old.path.suffix in {'.py', '.dart'}
+                        and phase in IMPLEMENTATION_PHASES
+                        and (new is None or old.source != new.source or old.disabled != new.disabled)):
                     self.changes.append((commit, old, new))
         self.current = {}
         self.pending = []
@@ -92,10 +100,11 @@ class QualityHistory:
 
         rows = []
         for _, _, line, path, why in sorted(self.pending)[self.budget:]:
-            if not any('budget' in note.casefold() for note in why):
+            if not any(re.search(r'\bbudget\b', note, re.I) for note in why):
                 rows.append(finding(path, line, 'launch-budget', RULES['launch-budget'].message))
         for commit, old, new in self.changes:
-            current = self.current.get(new.test if new else old.test)
+            identity = new.test if new else old.test
+            current = self.current.get(self.names.get(identity, identity))
             if current is None and new is not None:
                 continue
             current_text = current[2] if current else ''
@@ -106,7 +115,7 @@ class QualityHistory:
                 self.skipped.append(dict(rule='loosened-assertion', path=str(old.path), reason='unrecognized assertion'))
             if not weakened:
                 continue
-            causal, _, _, _ = regression(old.text, new.text if new else '', old.path.suffix,
+            causal, _, before, after = regression(old.text, new.text if new else '', old.path.suffix,
                                           old_disabled=old.disabled, new_disabled=new.disabled if new else False)
             if not causal:
                 continue

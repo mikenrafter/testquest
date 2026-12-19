@@ -717,6 +717,7 @@ class File:
                 yield self.test_instance(entry, entry.call.node, entry.span, entry.title,
                                          [entry.callback], owners, setups)
 
+    # tq: allow no-assert constructs parsed test metadata for the scanner
     def test_instance(self, entry, site, span, title, callbacks, owners, setups):
         scopes = (site,) if site == entry.call.node else (site, entry.call.node)
         enclosing = {offset(node): owners[offset(node)] for scope in reversed(scopes) for node in scope.ancestors()
