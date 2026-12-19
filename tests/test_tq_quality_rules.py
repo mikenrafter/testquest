@@ -373,3 +373,26 @@ class QualityRuleTests(TqCase):
                 result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0, 1, 3)))
                 self.assertEqual(len([r for r in result["findings"] if r["rule"] == "loosened-assertion"]), findings)
                 self.assertEqual(len([r for r in result.get("skipped", []) if r["reason"] == "unrecognized assertion"]), skips)
+
+
+    def test_inconclusive_text_and_exit_status(self):
+        # why: exceeds budget to make unjudged history visible at the CLI gate (S2).
+        # catches: text hides skipped records or reports them with exit zero
+        self.save("py", [("pending", self.notes("py"), self.body("py"))])
+        self.wrap_unittest()
+        self.assertEqual(self.tq("lint", "--since", self.base, code=(3,)),
+                         "inconclusive: missing-catches test_quality.py: not committed\n"
+                         "inconclusive: launch-budget test_quality.py: not committed\n")
+        self.phase("red")
+        self.assertEqual(self.tq("lint", "--since", self.base), "")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("quality.test.ts", "import {test, expect} from 'vitest';\ntest('state', () => { expect(actual()).toBe(37); });\n")
+        self.phase("red")
+        self.assertEqual(self.tq("lint", "--since", self.base),
+                         "inconclusive: 1 test file: unsupported language\n")
+        self.save("py", [("pending", self.notes("py"), "self.assertTrue(actual() == 37)")])
+        self.wrap_unittest()
+        self.phase("green")
+        self.assertEqual(self.tq("lint", "--since", self.base, code=(3,)),
+                         "inconclusive: loosened-assertion test_quality.py: unrecognized assertion\n"
+                         "inconclusive: 1 test file: unsupported language\n")
