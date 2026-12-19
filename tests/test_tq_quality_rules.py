@@ -316,8 +316,10 @@ class QualityRuleTests(TqCase):
             ("dart", "// why: declaration contract\ntest('explained', () {\n    expect(actual(), 37);\n});\n")]
         for number, (lang, explained) in enumerate(variants):
             with self.subTest(source=explained):
-                # A fresh name per variant: an unchanged test from an earlier variant is not a birth.
-                violation = self.source(lang, [(f"unexplained_{number}", "", self.body(lang))])
+                # A fresh name and body per variant: an unchanged test, or an exact-body rename of one,
+                # from an earlier variant is not a birth.
+                body = self.body(lang).replace("37", str(40 + number))
+                violation = self.source(lang, [(f"unexplained_{number}", "", body)])
                 self.write(self.path(lang), explained + "\n" + violation)
                 self.phase("red")
                 rows = self.rows("missing-why")
