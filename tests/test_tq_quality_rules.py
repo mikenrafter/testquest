@@ -396,3 +396,23 @@ class QualityRuleTests(TqCase):
         self.assertEqual(self.tq("lint", "--since", self.base, code=(3,)),
                          "inconclusive: loosened-assertion test_quality.py: unrecognized assertion\n"
                          "inconclusive: 1 test file: unsupported language\n")
+
+
+    def test_structural_subjects_and_truthiness(self):
+        # why: exceeds budget to cover subject shapes hidden by call-only fixtures (S3).
+        # catches: membership chooses its element or truthiness cannot strengthen to equality
+        for subject in ("result", "result.items", "result['items']", "items()"):
+            for weak in (f"assert 3 in {subject}", f"assert {subject}"):
+                with self.subTest(subject=subject, weak=weak):
+                    exact = f"assert {subject} == [3]"
+                    self.save("py", [("weakened", self.notes("py"), exact),
+                                     ("strengthened", self.notes("py"), weak)])
+                    self.phase("red")
+                    self.base = self.git("rev-parse", "HEAD").strip()
+                    self.save("py", [("weakened", self.notes("py"), weak),
+                                     ("strengthened", self.notes("py"), exact)])
+                    causal = self.phase("green")
+                    result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+                    rows = [r for r in result["findings"] if r["rule"] == "loosened-assertion"]
+                    self.assertEqual([(r["test"], r["commit"]) for r in rows], [("test_weakened", causal)])
+                    self.assertEqual(result.get("skipped", []), [])
