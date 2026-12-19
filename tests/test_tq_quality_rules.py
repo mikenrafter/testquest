@@ -349,3 +349,27 @@ class QualityRuleTests(TqCase):
                     self.assertEqual(len(rows), 1)
                     self.assertEqual(rows[0]["commit"], causal)
                     self.assertIn("control", rows[0]["test"])
+
+
+    def test_unknown_assertion_changes_do_not_hide_removals(self):
+        # why: exceeds budget to distinguish unchanged unknowns from possible replacements (S1).
+        # catches: any unknown assertion masks a removed recognized oracle
+        for before, after, findings, skips in [
+            ("self.assertTrue(result.ok)\nself.assertEqual(result.total, 37)", "self.assertTrue(result.ok)", 1, 0),
+            ("self.assertEqual(result.total, 37)", "self.assertTrue(result.total == 37)", 0, 1),
+            ("self.assertTrue(result.ok)\nself.assertEqual(result.total, 37)", "self.assertEqual(result.total, 37)", 0, 1),
+            ("self.assertTrue(result.ok)\nself.assertEqual(result.total, 37)", "self.assertTrue(result.ok)\nself.assertEqual(result.total, 37)\nself.assertEqual(result.count, 2)", 0, 0),
+            ("self.assertEqual(result.total, 37)", "self.assertEqual(result.count, 2)", 1, 0),
+            ("self.assertTrue(result.ok)\nself.assertTrue(result.ok)\nself.assertEqual(result.total, 37)", "self.assertTrue(result.ok)\nself.assertEqual(result.total, 37)", 0, 1),
+        ]:
+            with self.subTest(before=before, after=after):
+                self.save("py", [("unknown", self.notes("py"), before)])
+                self.wrap_unittest()
+                self.phase("red")
+                self.base = self.git("rev-parse", "HEAD").strip()
+                self.save("py", [("unknown", self.notes("py"), after)])
+                self.wrap_unittest()
+                self.phase("green")
+                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0, 1, 3)))
+                self.assertEqual(len([r for r in result["findings"] if r["rule"] == "loosened-assertion"]), findings)
+                self.assertEqual(len([r for r in result.get("skipped", []) if r["reason"] == "unrecognized assertion"]), skips)
