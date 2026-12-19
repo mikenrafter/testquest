@@ -725,7 +725,8 @@ class File:
         bounds = span.range()
         columns = bounds.start.column, bounds.end.column
         test = Test(title, title, line(site), bounds.start.line + 1,
-                    bounds.end.line + 1, columns[0], qualified=qualified, span_columns=columns)
+                    bounds.end.line + 1, columns[0], qualified=qualified, span_columns=columns,
+                    disabled=entry.ignored or any(item.ignored for item in enclosing.values()))
         return (test, callbacks, span, entry.ignored or any(item.ignored for item in enclosing.values()),
                 setups.callbacks_for(*scopes), setups.collections_for(*scopes))
 

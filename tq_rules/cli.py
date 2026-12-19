@@ -7,9 +7,11 @@ from . import catches, history, ledger, ledger_config, ledger_report, lint, prop
 from . import slice_commands
 
 
-def print_findings(rows, as_json, *, suppressed=None, no_crash=0):
+def print_findings(rows, as_json, *, suppressed=None, no_crash=0, skipped=None):
     if as_json:
         output = rows if suppressed is None else {"findings": rows, "suppressed": suppressed}
+        if skipped:
+            output["skipped"] = skipped
         if no_crash:
             output["summary"] = {"no_crash": no_crash}
         print(json.dumps(output, indent=2))
@@ -38,6 +40,7 @@ def main():
         scan.add_argument("paths", nargs="*" if name == "lint" else "+")
         if name == "lint":
             scan.add_argument("--since")
+            scan.add_argument("--launch-budget", type=int, default=12)
         scan.add_argument("--engine", choices=("legacy", "ast-grep"), default="legacy")
         scan.add_argument("--json", action="store_true")
     ledger.add_commands(commands.add_parser("log", help="Record and report test evidence."))
@@ -67,6 +70,8 @@ def main():
     options = parser.parse_args()
     if options.command == "risk" and options.budget < 0:
         parser.error("--budget must be nonnegative")
+    if options.command == "lint" and options.launch_budget < 1:
+        parser.error("--launch-budget must be at least 1")
     if options.command == "lint" and not (options.paths or options.since):
         parser.error("lint requires paths or --since")
     if options.command == "rules" and options.lang and not options.rule:
@@ -76,14 +81,14 @@ def main():
             return options.slice_command(options)
         parse = select_parser(getattr(options, "engine", "legacy"))
         if options.command == "lint":
-            select = (history.ChangedTests(repo.root("."), options.since, parser=parse)
+            select = (history.ChangedTests(repo.root("."), options.since, parser=parse, include_extended=True)
                       if options.since else None)
-            result = lint.find(options.paths or ["."], select=select, parser=parse)
+            result = lint.find(options.paths or ["."], select=select, parser=parse, launch_budget=options.launch_budget)
             no_crash = 0
             if select is not None:
                 no_crash = sum(row["rule"] == "no-crash" for rows in (result.findings, result.suppressed)
                                for row in rows)
-            return print_findings(result.findings, options.json, suppressed=result.suppressed, no_crash=no_crash)
+            return print_findings(result.findings, options.json, suppressed=result.suppressed, no_crash=no_crash, skipped=result.skipped)
         if options.command == "log":
             return run_log(options, parse)
         if options.command == "witness":

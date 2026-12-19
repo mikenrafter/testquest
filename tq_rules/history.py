@@ -90,14 +90,14 @@ def overlaps(test, start, count):
 class ChangedTests:
     """Select current tests intersected by Git hunks, including removals in the old span."""
 
-    def __init__(self, repository, ref, *, parser=None):
+    def __init__(self, repository, ref, *, parser=None, include_extended=False):
         self.repository = repository
         self.parser = parser
         self.ref = repo.resolve(repository, ref)
         self.untracked = repo.untracked(repository)
         self.changed = {
             new: (old, blob) for old, new, blob, _ in
-            repo.differences(repository, self.ref, renames=True, break_rewrites=True) if source_path(new) or (parser is not None and new.suffix in EXTENDED_LANGUAGES)
+            repo.differences(repository, self.ref, renames=True, break_rewrites=True) if source_path(new) or ((parser is not None or include_extended) and new.suffix in EXTENDED_LANGUAGES)
         }
 
     def includes_path(self, path):
@@ -143,6 +143,10 @@ class TestVersion:
     checks: int
     catches: tuple
     claim: str | None
+    text: str = ""
+    line: int = 1
+    why: tuple = ()
+    disabled: bool = False
 
     @property
     def test(self):
@@ -157,9 +161,9 @@ def inventory(repository, files):
     for path, tests, comments, lines in scan_blobs(repository, files):
         for test in tests:
             name = f"{path}::{test.qualified}"
-            catches = tuple(comment.text.partition(":")[2].strip()
-                            for comment in comments if test.owns_inventory_comment(comment)
-                            and comment.text.startswith("catches:"))
+            from .quality_notes import annotations
+
+            why, catches = annotations(lines, test, comments, path.suffix)
             claim = next((match.group(1) for comment in comments if test.owns_inventory_comment(comment)
                           and (match := CLAIM.search(comment.text))), None)
             span = lines[test.start - 1:test.end]
@@ -168,7 +172,7 @@ def inventory(repository, files):
                 span[-1] = span[-1][:last]
                 span[0] = span[0][first:]
             source = "\n".join(span)
-            versions[name] = TestVersion(path, test.qualified, test.body_hash, digest(source), test.checks, catches, claim)
+            versions[name] = TestVersion(path, test.qualified, test.body_hash, digest(source), test.checks, catches, claim, source, test.line, why, test.disabled)
     return versions
 
 
@@ -199,12 +203,13 @@ def compare(before, after, moves):
         yield None, new
 
 
-def commits(repository, base, head):
+def commits(repository, base, head, *, first_parent=False):
     records = repo.git(
         repository, "log", "--reverse", "--topo-order", "-z",
         "--format=%H%x00%aI%x00%an%x00%(trailers:key=Test-Phase,valueonly,separator=%x1f)"
         "%x00%(trailers:key=Co-Authored-By,valueonly,separator=%x1f)"
         "%x00%(trailers:key=Build-Loop-Ledger,valueonly,separator=%x1f)",
+        *(["--first-parent", "--no-merges"] if first_parent else []),
         f"{base}..{head}", "--",
     ).decode(errors="replace").split("\0")
     for index in range(0, len(records) - 1, 6):

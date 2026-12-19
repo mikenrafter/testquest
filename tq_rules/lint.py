@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import groupby
 import re
 
@@ -337,6 +337,7 @@ def helper(name):
 class LintResult:
     findings: list[dict]
     suppressed: list[dict]
+    skipped: list[dict] = field(default_factory=list)
 
 
 def suppression_notes(path, comments, diagnostics):
@@ -382,11 +383,15 @@ def apply_suppressions(rows, allows):
                 break
 
 
-def find(paths, *, select=None, owners=None, parser=None):
+def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
     """Scan with one parser and keep suppressed matches alongside visible findings.
 
     When selecting tests, populate owners for both lists if the caller needs ledger IDs.
     """
+    from .quality_history import QualityHistory
+
+    quality = QualityHistory(select, launch_budget) if hasattr(select, "ref") else None
+    quality_allows = {}
     rows = []
     # Errors that no test owns: a file tq could not read, or a rule that could not run.
     scan_errors = []
@@ -443,7 +448,11 @@ def find(paths, *, select=None, owners=None, parser=None):
             prefix = "advisory: " if level == "advisory" else ""
             for message in messages.get((line, name), (rule.message,)):
                 file_rows.append(finding(path, line, name, prefix + message, level))
+        if quality is not None:
+            file_rows.extend(quality.scan(path, tests, comments, issues))
         allows = suppression_notes(path, comments, file_rows)
+        if quality is not None:
+            quality_allows[str(path)] = dict(allows)
         apply_suppressions(file_rows, allows)
         if select is None:
             rows.extend(file_rows)
@@ -458,6 +467,11 @@ def find(paths, *, select=None, owners=None, parser=None):
                     if owners is not None:
                         owners[row["path"], row["line"]] = owner
 
+    if quality is not None:
+        for row in quality.finish():
+            apply_suppressions([row], quality_allows.get(row["path"], {}))
+            rows.append(row)
+
     if owners is not None and scan_errors:
         error = scan_errors[0]
         raise ValueError(f'{error["path"]}:{error["line"]}: {error["message"]}')
@@ -465,7 +479,7 @@ def find(paths, *, select=None, owners=None, parser=None):
     for row in sorted(rows + scan_errors, key=lambda row: (row["path"], row["line"], row["rule"])):
         row["fix"] = fix_for(row["rule"])
         (suppressed if "reason" in row else findings).append(row)
-    return LintResult(findings, suppressed)
+    return LintResult(findings, suppressed, quality.skipped if quality else [])
 
 
 def different_callees(actual, expected):

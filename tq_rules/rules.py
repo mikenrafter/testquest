@@ -21,6 +21,42 @@ class Rule:
 
 
 RULES = {
+    'missing-why': Rule(
+        'New test has no why: rationale.',
+        "A reviewer can verify the stated exception from the local explanation.",
+        Recipe(('Describe the contract or regression this test protects in a why: annotation.',),
+               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
+               {"py": ("def test_result():\n    assert result()",
+                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+        command="lint",
+    ),
+    'missing-catches': Rule(
+        'Red-phase test does not name a fault in catches:.',
+        "A reviewer can verify the stated exception from the local explanation.",
+        Recipe(('Name a plausible wrong implementation in a nonempty catches: annotation.',),
+               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
+               {"py": ("def test_result():\n    assert result()",
+                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+        command="lint",
+    ),
+    'launch-budget': Rule(
+        'Red-phase test exceeds the launch budget without a budget rationale.',
+        "A reviewer can verify the stated exception from the local explanation.",
+        Recipe(('Explain in the why: annotation why this test warrants exceeding the budget, or reduce the launch scope.',),
+               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
+               {"py": ("def test_result():\n    assert result()",
+                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+        command="lint",
+    ),
+    'loosened-assertion': Rule(
+        'An implementation-phase commit weakened an existing test.',
+        "A reviewer can verify the stated exception from the local explanation.",
+        Recipe(('Restore the original oracle or document a reviewed contract change with a local suppression.',),
+               "Reject annotations that merely repeat the test name or hide a weaker oracle.",
+               {"py": ("def test_result():\n    assert result()",
+                       "def test_result():\n    # why: preserves the stored result\n    # catches: stale result\n    assert result() == 37")}),
+        command="lint",
+    ),
     "instrumental-candidate": Rule(
         "This assertion observes presentation. If it pins a temporary pilot transition, "
         "move it to test/instrumental/<pilot>/ and describe from:, to:, and golden: or golden-by: "
