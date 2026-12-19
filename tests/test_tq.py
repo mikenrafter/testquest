@@ -19,7 +19,6 @@ RULES = {
     "missing-why",
     "missing-catches",
     "launch-budget",
-    "loosened-assertion",
     "instrumental-candidate",
     "mis-categorized-test",
     "absence-no-control",

@@ -66,21 +66,6 @@ RULES = {
         ),
         command="lint",
     ),
-    "loosened-assertion": Rule(
-        "An implementation-phase commit weakened an existing test.",
-        "A reviewed contract change justifies the new oracle and is cited by the suppression.",
-        Recipe(
-            ("Restore the original oracle or document a reviewed contract change with a local suppression.",),
-            "Reject removing checks, widening tolerance or disabling a test to obtain green.",
-            {
-                "py": ("assert result() is not None",
-                       "assert result() == 37"),
-                "dart": ("expect(result(), isNotNull);",
-                       "expect(result(), 37);"),
-            },
-        ),
-        command="lint",
-    ),
     "instrumental-candidate": Rule(
         "This assertion observes presentation. If it pins a temporary pilot transition, "
         "move it to test/instrumental/<pilot>/ and describe from:, to:, and golden: or golden-by: "

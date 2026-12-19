@@ -1,4 +1,4 @@
-"""Birth phases and surviving assertion regressions for changed tests."""
+"""Birth phases and launch budgets for changed tests."""
 
 from pathlib import Path
 import re
@@ -8,8 +8,7 @@ from .quality_notes import annotations
 from .rules import RULES
 from .source import finding
 
-RULE_NAMES = ('missing-why', 'missing-catches', 'launch-budget', 'loosened-assertion')
-IMPLEMENTATION_PHASES = {'green', 'review-fix', 'bug-fix', 'hardening'}
+RULE_NAMES = ('missing-why', 'missing-catches', 'launch-budget')
 
 
 class QualityHistory:
@@ -17,8 +16,6 @@ class QualityHistory:
         self.selection = selection
         self.budget = budget
         self.births = {}
-        self.names = {}
-        self.changes = []
         legacy = set()
         repository = selection.repository
         for order, (commit, _, _, phase, _, _) in enumerate(
@@ -26,10 +23,6 @@ class QualityHistory:
             parents = repo.git(repository, 'rev-list', '--parents', '-n', '1', commit).decode().split()[1:]
             before, after, moves = history.versions_in_commit(repository, commit, parents)
             for old, new in history.compare(before, after, moves):
-                if old is not None and new is not None and old.test != new.test:
-                    self.names = {name: new.test if current == old.test else current
-                                  for name, current in self.names.items()}
-                    self.names[old.test] = new.test
                 if old is None and new.test not in legacy:
                     self.births.setdefault(new.test, (order, phase))
                 elif old is not None and old.test not in self.births:
@@ -38,11 +31,6 @@ class QualityHistory:
                         legacy.add(new.test)
                 elif new is not None and old.test in self.births:
                     self.births[new.test] = self.births.pop(old.test)
-                if (old is not None and old.path.suffix in {'.py', '.dart'}
-                        and phase in IMPLEMENTATION_PHASES
-                        and (new is None or old.source != new.source or old.disabled != new.disabled)):
-                    self.changes.append((commit, old, new))
-        self.current = {}
         self.pending = []
         self.skipped = []
         self.unsupported = set()
@@ -75,8 +63,6 @@ class QualityHistory:
         for test in tests:
             identity = f'{relative}::{test.qualified}'
             why, catches = annotations(lines, test, comments, relative.suffix)
-            text = '\n'.join(lines[test.start - 1:test.end])
-            self.current[identity] = (path, test, text, lines)
             birth = self.births.get(identity)
             untracked = relative in self.selection.untracked
             if test not in selected or (birth is None and not untracked):
@@ -96,35 +82,8 @@ class QualityHistory:
         return rows
 
     def finish(self):
-        from .assertion_strength import regression
-
         rows = []
         for _, _, line, path, why in sorted(self.pending)[self.budget:]:
             if not any(re.search(r'\bbudget\b', note, re.I) for note in why):
                 rows.append(finding(path, line, 'launch-budget', RULES['launch-budget'].message))
-        for commit, old, new in self.changes:
-            identity = new.test if new else old.test
-            current = self.current.get(self.names.get(identity, identity))
-            if current is None and new is not None:
-                continue
-            current_text = current[2] if current else ''
-            weakened, unknown, before, after = regression(old.text, current_text, old.path.suffix,
-                                                               old_disabled=old.disabled,
-                                                               new_disabled=current[1].disabled if current else False)
-            if unknown:
-                self.skipped.append(dict(rule='loosened-assertion', path=str(old.path), reason='unrecognized assertion'))
-            if not weakened:
-                continue
-            causal, _, before, after = regression(old.text, new.text if new else '', old.path.suffix,
-                                          old_disabled=old.disabled, new_disabled=new.disabled if new else False)
-            if not causal:
-                continue
-            path, test = current[:2] if current else (old.path, None)
-            line = test.line if test else old.line
-            if current and after:
-                line = next((index + 1 for index in range(test.start - 1, test.end)
-                             if current[3][index].strip() in {item.strip() for item in after}), line)
-            row = finding(path, line, 'loosened-assertion', RULES['loosened-assertion'].message)
-            row.update(commit=commit, test=old.qualified, before=before, after=after)
-            rows.append(row)
         return rows
