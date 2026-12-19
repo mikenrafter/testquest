@@ -40,6 +40,10 @@ def python_oracle(subject, expected):
     return Assertion(subject, 'equal', ast.unparse(expected))
 
 
+def python_subject(node):
+    return ast.dump(node, include_attributes=False)
+
+
 def python_checks(text):
     tree = ast.parse(textwrap.dedent(text))
     checks, lines, unknown, disabled = [], [], Counter(), False
@@ -52,13 +56,16 @@ def python_checks(text):
         if isinstance(node, ast.Assert):
             predicate = node.test
             if isinstance(predicate, ast.Compare) and len(predicate.ops) == 1 and isinstance(predicate.ops[0], ast.Eq):
-                oracle = python_oracle(ast.unparse(predicate.left), predicate.comparators[0])
+                oracle = python_oracle(python_subject(predicate.left), predicate.comparators[0])
             elif isinstance(predicate, ast.Compare):
-                subject = next((ast.unparse(part) for part in ast.walk(predicate)
-                                if isinstance(part, ast.Call)), ast.unparse(predicate.left))
+                subject_node = (predicate.comparators[0]
+                                if len(predicate.ops) == 1 and isinstance(predicate.ops[0], (ast.In, ast.NotIn))
+                                else next((part for part in ast.walk(predicate)
+                                           if isinstance(part, ast.Call)), predicate.left))
+                subject = python_subject(subject_node)
                 oracle = Assertion(subject, 'weak', ast.unparse(predicate))
             else:
-                oracle = Assertion(ast.unparse(predicate), 'predicate', ast.unparse(predicate))
+                oracle = Assertion(python_subject(predicate), 'weak', ast.unparse(predicate))
         elif isinstance(node, ast.Call):
             method = getattr(node.func, 'attr', '')
             if method == 'skipTest':
@@ -66,15 +73,15 @@ def python_checks(text):
             elif method.startswith('assert'):
                 args = node.args
                 if method == 'assertEqual' and len(args) >= 2:
-                    oracle = python_oracle(ast.unparse(args[0]), args[1])
+                    oracle = python_oracle(python_subject(args[0]), args[1])
                 elif method == 'assertAlmostEqual' and len(args) >= 2:
                     options = {keyword.arg: keyword.value for keyword in node.keywords}
                     tolerance = (number(options['delta']) if 'delta' in options else
                                  10 ** -number(options.get('places', args[2] if len(args) > 2 else None), 7))
-                    oracle = Assertion(ast.unparse(args[0]), 'approx', ast.unparse(args[1]), tolerance)
+                    oracle = Assertion(python_subject(args[0]), 'approx', ast.unparse(args[1]), tolerance)
                 elif method in {'assertIn', 'assertIsNotNone'} and args:
                     subject = args[1] if method == 'assertIn' and len(args) > 1 else args[0]
-                    oracle = Assertion(ast.unparse(subject), 'weak', ast.unparse(node))
+                    oracle = Assertion(python_subject(subject), 'weak', ast.unparse(node))
                 else:
                     unknown[ast.dump(node, include_attributes=False)] += 1
         if oracle is not None:
