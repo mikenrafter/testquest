@@ -3,7 +3,6 @@ from functools import partial
 import hashlib
 import io
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -17,9 +16,10 @@ from pathlib import Path
 from . import repo
 from .ast_grep_languages import C_LANGUAGES
 from .source import note_owners, scan_paths
+from .quality_notes import FAULT, catches_notes
 
 
-NOTE = re.compile(r"catches:\s*(.+?)(?:\s+\[patch:\s*([^\]]+)\])?$")
+NOTE = FAULT
 TIMEOUT = 60
 
 
@@ -169,13 +169,18 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         snapshot(repository, base, worktree, revision)
         errors = []
         with chdir(base):
-            notes = [
-                (path, comment.line, test.identifier, *match.groups(), test.qualified, test.body_hash)
-                for path, tests, comments in scan_paths([Path(".")], errors, inventory=inventory, parser=parser,
-                                                        include_dart=may_hold_notes)
-                for comment in comments if (match := NOTE.fullmatch(comment.text))
-                for test in note_owners(path, tests, comment, inventory=inventory)
-            ]
+            notes = []
+            for path, tests, comments in scan_paths([Path(".")], errors, inventory=inventory, parser=parser,
+                                                    include_dart=may_hold_notes):
+                if path.suffix in {'.py', '.dart'}:
+                    lines = path.read_text(encoding="utf-8").splitlines()
+                    notes.extend((path, line, test.identifier, description, patch, test.qualified, test.body_hash)
+                                 for test in tests
+                                 for line, description, patch in catches_notes(lines, test, comments, path.suffix))
+                else:
+                    notes.extend((path, comment.line, test.identifier, *match.groups(), test.qualified, test.body_hash)
+                                 for comment in comments if (match := NOTE.fullmatch(comment.text))
+                                 for test in note_owners(path, tests, comment, inventory=inventory))
         # A file tq cannot read blocks the run when it may hold a note, which would go unreplayed. Any other
         # unreadable file, such as a compile-fail fixture, is advisory.
         blocking = []

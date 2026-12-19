@@ -248,6 +248,8 @@ def test_saved_revision():
 
 Flags a surviving Python or Dart test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
 
+Annotations begin with case-sensitive `catches:` at the start of a comment's text or a Python docstring line. Mid-sentence mentions do not count. `tq catches` reads the same annotations.
+
 **Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
 
 Bad:
