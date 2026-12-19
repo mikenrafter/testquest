@@ -28,7 +28,18 @@ def print_findings(rows, as_json, *, suppressed=None, no_crash=0, skipped=None):
         if no_crash:
             noun = "test" if no_crash == 1 else "tests"
             print(f"{no_crash} new no-crash {noun}: confirm each belongs")
-    return int(any(row.get("level") != "advisory" for row in rows))
+        unsupported = set()
+        for row in skipped or []:
+            if row['reason'] == 'unsupported language':
+                unsupported.add(row['path'])
+            else:
+                print("inconclusive: {rule} {path}: {reason}".format(**row))
+        if unsupported:
+            noun = "file" if len(unsupported) == 1 else "files"
+            print(f"inconclusive: {len(unsupported)} test {noun}: unsupported language")
+    if any(row.get("level") != "advisory" for row in rows):
+        return 1
+    return 3 if any(row['reason'] != 'unsupported language' for row in skipped or []) else 0
 
 
 def main():

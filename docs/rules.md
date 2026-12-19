@@ -313,9 +313,9 @@ Fix:
 assert saved_revision() == 37
 ```
 
-**Exemptions.** Adding checks or tightening tolerance does not weaken a test. Red, white-box, re-derivation and untrailered commits are exempt. A regression repaired at HEAD is not reported. JSON findings include the causal full `commit` SHA, `test`, and ordered `before` and `after` assertion lines. Suppress at the changed assertion in HEAD, or at the definition if the assertion was removed. Unknown assertion forms are listed under `skipped` with reason `unrecognized assertion`. Renaming and editing a test together is a known detection limit.
+**Exemptions.** Adding checks or tightening tolerance does not weaken a test. Red, white-box, re-derivation and untrailered commits are exempt. A regression repaired at HEAD is not reported. JSON findings include the causal full `commit` SHA, `test`, and ordered `before` and `after` assertion lines. Suppress at the changed assertion in HEAD, or at the definition if the assertion was removed. Unchanged unknown assertions do not hide removed recognized checks. A missing recognized check with a newly added unknown assertion, or removal of an unknown assertion, is listed under `skipped` with reason `unrecognized assertion`. Renaming and editing a test together is a known detection limit.
 
-All four history rules run with `tq lint --since BASE`. Changed tests in other languages produce per-rule `skipped` records with `rule`, `path`, and `reason`; they are not treated as checked. History follows first parents and skips merge commits.
+All four history rules run with `tq lint --since BASE`. Changed tests in other languages produce per-rule `skipped` records with `rule`, `path`, and `reason`; they are not treated as checked. Text output prints `inconclusive: RULE PATH: REASON` for each skipped check, collapsing unsupported languages into one line with a distinct file count. Exit status is 1 for findings, 3 for other inconclusive checks without findings, and 0 when clean or only unsupported languages were skipped. History follows first parents and skips merge commits.
 
 
 ## Advisory rules
