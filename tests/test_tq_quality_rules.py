@@ -416,3 +416,37 @@ class QualityRuleTests(TqCase):
                     rows = [r for r in result["findings"] if r["rule"] == "loosened-assertion"]
                     self.assertEqual([(r["test"], r["commit"]) for r in rows], [("test_weakened", causal)])
                     self.assertEqual(result.get("skipped", []), [])
+
+
+    def test_catches_comment_docstring_and_mid_sentence_agree(self):
+        # why: exceeds budget to enforce the same fault ownership for lint and replay.
+        # catches: mid-sentence catches satisfies lint or docstring faults never reach replay
+        self.write("test_faults.py", '''
+            def test_comment():
+                # why: exact revision
+                # catches: stale revision
+                assert actual() == 37
+
+            def test_docstring():
+                """why: exact count
+                catches: dropped item
+                """
+                assert actual() == 42
+
+            def test_sentence():
+                # why: this catches: nothing yet
+                assert actual() == 43
+
+            def test_doc_sentence():
+                """why: this catches: nothing yet"""
+                assert actual() == 44
+        ''')
+        self.phase("red")
+        rows = self.rows("missing-catches")
+        lines = (self.repo / "test_faults.py").read_text().splitlines()
+        self.assertEqual([lines[r["line"] - 1].strip() for r in rows],
+                         ["def test_sentence():", "def test_doc_sentence():"])
+        replays = json.loads(self.tq("catches", "--repo", self.repo, "--json"))
+        self.assertEqual([(r["test"], r["description"], r["status"]) for r in replays],
+                         [("test_faults.test_comment", "stale revision", "unreplayable"),
+                          ("test_faults.test_docstring", "dropped item", "unreplayable")])
