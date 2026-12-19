@@ -42,7 +42,7 @@ def python_oracle(subject, expected):
 
 def python_checks(text):
     tree = ast.parse(textwrap.dedent(text))
-    checks, lines, unknown, disabled = [], [], False, False
+    checks, lines, unknown, disabled = [], [], Counter(), False
     for node in sorted(ast.walk(tree), key=lambda node: (getattr(node, "lineno", 0),
                                                         getattr(node, "col_offset", 0))):
         oracle = None
@@ -76,7 +76,7 @@ def python_checks(text):
                     subject = args[1] if method == 'assertIn' and len(args) > 1 else args[0]
                     oracle = Assertion(ast.unparse(subject), 'weak', ast.unparse(node))
                 else:
-                    unknown = True
+                    unknown[ast.dump(node, include_attributes=False)] += 1
         if oracle is not None:
             checks.append(oracle)
             lines.extend(textwrap.dedent(text).splitlines()[node.lineno - 1:node.end_lineno])
@@ -107,7 +107,7 @@ def arguments(text):
 
 
 def dart_checks(text):
-    checks, lines, unknown = [], [], False
+    checks, lines, unknown = [], [], Counter()
     for match in re.finditer(r'\bexpect(?:Later)?\s*\(', text):
         start, depth, quote, escaped = match.end(), 1, None, False
         end = start
@@ -126,7 +126,7 @@ def dart_checks(text):
             end += 1
         args = arguments(text[start:end - 1])
         if len(args) < 2:
-            unknown = True
+            unknown[re.sub(r'\s+', ' ', text[match.start():end]).strip()] += 1
             continue
         subject, target = args[:2]
         if target.startswith('equals('):
@@ -136,7 +136,7 @@ def dart_checks(text):
             try:
                 oracle = Assertion(subject, 'approx', values[0], float(values[1]))
             except (ValueError, IndexError):
-                unknown = True
+                unknown[re.sub(r'\s+', ' ', text[match.start():end]).strip()] += 1
                 continue
         elif target == 'anything' or target.startswith('isA<'):
             oracle = Assertion(subject, 'wildcard')
@@ -145,7 +145,7 @@ def dart_checks(text):
         elif re.fullmatch(r"(?:-?\d+(?:\.\d+)?|true|false|null|'[^']*'|\"[^\"]*\")", target):
             oracle = Assertion(subject, 'equal', target)
         else:
-            unknown = True
+            unknown[re.sub(r'\s+', ' ', text[match.start():end]).strip()] += 1
             continue
         checks.append(oracle)
         first = text.rfind('\n', 0, match.start()) + 1
@@ -181,13 +181,14 @@ def regression(before, after, suffix, *, old_disabled=False, new_disabled=False)
             available[check] -= 1
         else:
             missing.append(check)
+    inconclusive = bool(old_unknown - new_unknown)
     weakened = (new_skip or new_disabled) and not (old_skip or old_disabled)
     for check in missing:
         replacement = next((candidate for candidate in available
                             if available[candidate] and at_least_as_strong(check, candidate)), None)
         if replacement:
             available[replacement] -= 1
-        elif not new_unknown:
+        else:
             candidates = [candidate for candidate in available if available[candidate]]
             same_subject = [candidate for candidate in candidates if candidate.subject == check.subject]
             weaker = next((candidate for candidate in same_subject
@@ -197,8 +198,8 @@ def regression(before, after, suffix, *, old_disabled=False, new_disabled=False)
             if weaker is not None:
                 available[weaker] -= 1
                 weakened = True
-            elif not candidates:
+            elif not (new_unknown - old_unknown):
                 weakened = True
             else:
-                new_unknown = True
-    return weakened, old_unknown or new_unknown, old_lines, new_lines
+                inconclusive = True
+    return weakened, inconclusive, old_lines, new_lines
