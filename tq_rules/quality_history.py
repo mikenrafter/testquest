@@ -1,10 +1,9 @@
 """Birth phases and launch budgets for changed tests."""
 
 from pathlib import Path
-import re
 
 from . import history, repo
-from .quality_notes import annotations
+from .quality_notes import annotations, words
 from .rules import RULES
 from .source import finding
 
@@ -21,7 +20,7 @@ class QualityHistory:
         for order, (commit, _, _, phase, _, _) in enumerate(
                 history.commits(repository, selection.ref, 'HEAD', first_parent=True)):
             parents = repo.git(repository, 'rev-list', '--parents', '-n', '1', commit).decode().split()[1:]
-            before, after, moves = history.versions_in_commit(repository, commit, parents)
+            before, after, moves = history.versions_in_commit(repository, commit, parents, suffixes={".py", ".dart"})
             for old, new in history.compare(before, after, moves):
                 if old is None:
                     if new.test not in legacy:
@@ -86,6 +85,6 @@ class QualityHistory:
     def finish(self):
         rows = []
         for _, _, line, path, why, test in sorted(self.pending, key=lambda item: item[:3])[self.budget:]:
-            if not any(re.search(r'\bbudget\b', note, re.I) for note in why):
+            if not any('budget' in words(note) for note in why):
                 rows.append((finding(path, line, 'launch-budget', RULES['launch-budget'].message), test))
         return rows

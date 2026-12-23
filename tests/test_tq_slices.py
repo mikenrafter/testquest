@@ -32,7 +32,7 @@ class SliceTools(TqCase):
 
             class CountTest(unittest.TestCase):
                 # catches: {catches}
-                def test_count(self):
+                def test_count(self):  # why: both supplied items must be counted
                     # reaches: {reaches}
                     self.assertEqual(count(["a", "b"]), 2)
         """)
@@ -80,7 +80,7 @@ class SliceTools(TqCase):
 
             class RendererTest(unittest.TestCase):
                 # catches: M-041
-                def test_renderer_contract(self):
+                def test_renderer_contract(self):  # why: replacement renders the requested heading
                     # reaches: when the Offers panel is requested, then the heading is rendered
                     {assertion}
         """)

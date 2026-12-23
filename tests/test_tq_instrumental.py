@@ -201,7 +201,7 @@ class InstrumentalTests(TqCase):
         base = self.git("rev-parse", "HEAD").strip()
         self.write("test/copy_test.dart", """
             import 'package:flutter_test/flutter_test.dart';
-            void main() { test('footer', () { expect(find.text('Save'), findsOneWidget); }); }
+            void main() { test('footer', () { /* why: footer presents the pilot save label */ expect(find.text('Save'), findsOneWidget); }); }
         """)
         self.commit("Add presentation fixture")
         for args in (("lint", "--json", "test"), ("lint", "--since", base, "--json"),
@@ -223,7 +223,7 @@ class InstrumentalTests(TqCase):
         base = self.git("rev-parse", "HEAD").strip()
         self.write("test/changed_test.dart", """
             import 'package:flutter_test/flutter_test.dart';
-            void main() { test('new footer', () { expect(find.text('Save'), findsOneWidget); }); }
+            void main() { test('new footer', () { /* why: footer presents the pilot save label */ expect(find.text('Save'), findsOneWidget); }); }
         """)
         self.commit("Add changed fixture")
         observer = self.scratch / "observe.py"

@@ -12,7 +12,9 @@ class ReworkTests(TqCase):
         has_ast_grep = importlib.util.find_spec("ast_grep_py") is not None
         has_literal_port = (ROOT / "tq_rules" / "ast_grep_literals.py").is_file()
         rendered = set()
+        quality_rules = {"missing-why", "missing-catches", "launch-budget"}
         specialized = {
+            **{name: ("py", "dart") for name in quality_rules},
             "instrumental-candidate": ("dart",),
             "mis-categorized-test": ("py",),
             "implementation-selector": ("ts",),
@@ -34,14 +36,28 @@ class ReworkTests(TqCase):
                     self.assertIn("Review\n  Reject ", recipe)
                     rendered.add((rule, language))
                     name = f"test_recipe.{language}"
+                    history_args = ()
+                    if rule in quality_rules:
+                        self.repo = self.scratch / f"{rule}-{language}"
+                        self.repo.mkdir(exist_ok=True)
+                        self.git("init", "-q")
+                        self.write("README", "catalogue history fixture")
+                        self.commit("Base")
+                        base = self.git("rev-parse", "HEAD").strip()
+                        if rule == "launch-budget":
+                            self.write("test_seed.py", "def test_seed():\n    # why: preserves the first revision\n    # catches: stale first revision\n    assert revision() == 19\n")
+                            self.commit("First risk\n\nTest-Phase: red")
+                        history_args = ("--since", base, "--launch-budget", "1")
                     engines = ([] if language in {"ts", "dart", "java"}
                                or rule in {"micro-snapshot", "swallowed-assertion"} else ["legacy"])
                     if has_ast_grep and (language != "dart" or os.getenv("TQ_DART_GRAMMAR")):
                         engines.append("ast-grep")
                     for engine in engines:
                         with self.subTest(engine=engine):
-                            args = ("--engine", engine, "--json", name)
+                            args = ("--engine", engine, "--json", "." if rule in quality_rules else name, *history_args)
                             self.write(name, good)
+                            if rule in quality_rules and engine == engines[0]:
+                                self.commit("Explained risk\n\nTest-Phase: red")
                             self.assertEqual(json.loads(self.tq("lint", *args)),
                                              {"findings": [], "suppressed": []})
                             if rule == "missing-witness":
@@ -64,7 +80,7 @@ class ReworkTests(TqCase):
                                 rows = rows["findings"]
                             self.assertIn(rule, [row["rule"] for row in rows])
 
-        self.assertEqual(len(rendered), 41)
+        self.assertEqual(len(rendered), 47)
 
     def test_suppressions_partition_findings_and_preserve_reason(self):
         # WHY: one allow moves one matched row and preserves its location and reason.
@@ -113,7 +129,7 @@ class ReworkTests(TqCase):
         self.git("remote", "add", "origin", "https://example.test/account/fixture.git")
         self.write("test_cases.py", """
             # tq: allow no-assert A strict parser rejects invalid output
-            def test_parser():
+            def test_parser():  # why: invalid rendered output is rejected by the strict parser
                 parse(render())
         """)
         local, shared = self.scratch / "local.jsonl", self.scratch / "shared.jsonl"
@@ -148,10 +164,10 @@ class ReworkTests(TqCase):
         else:
             self.write("test_cases.py", """
                 # tq: allow no-assert A strict parser rejects invalid output
-                def test_parser():
+                def test_parser():  # why: invalid rendered output is rejected by the strict parser
                     parse(render())
 
-                def test_matcher_plumbing():
+                def test_matcher_plumbing():  # why: the matcher fixture exercises suppression recording
                     assert True  # tq: allow const-truth Exercises the matcher setup
             """)
             engine = "legacy"

@@ -220,7 +220,10 @@ def commits(repository, base, head, *, first_parent=False):
                build_loop.strip() or None)
 
 
-def versions_in_commit(repository, commit, parents):
+def versions_in_commit(repository, commit, parents, *, suffixes=None):
+    def included(path):
+        return path.suffix in suffixes if suffixes is not None else source_path(path)
+
     if not parents:
         files = {}
         for entry in repo.git(repository, "ls-tree", "-r", "-z", commit).split(b"\0"):
@@ -228,14 +231,14 @@ def versions_in_commit(repository, commit, parents):
                 header, name = entry.split(b"\t", 1)
                 mode, _, blob = header.decode().split()
                 path = Path(os.fsdecode(name))
-                if source_path(path) and (blob := repo.regular_blob(mode, blob)):
+                if included(path) and (blob := repo.regular_blob(mode, blob)):
                     files[path] = blob
         return {}, inventory(repository, files), {}
     before, after, moves = {}, {}, {}
     for old, new, old_blob, new_blob in repo.differences(repository, parents[0], commit, renames=True):
-        if old_blob and source_path(old):
+        if old_blob and included(old):
             before[old] = old_blob
-        if new_blob and source_path(new):
+        if new_blob and included(new):
             after[new] = new_blob
         if old != new:
             moves[old] = new

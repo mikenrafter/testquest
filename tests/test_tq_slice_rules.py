@@ -135,7 +135,7 @@ class SliceRules(TqCase):
             from clock import hour
 
             class ClockTest(unittest.TestCase):
-                def test_hour(self):
+                def test_hour(self):  # why: the configured clock hour is returned
                     # catches: M-012
                     self.assertEqual(hour(), 21)
         """)
@@ -167,7 +167,7 @@ class SliceRules(TqCase):
             from clock import hour
 
             class ClockTest(unittest.TestCase):
-                def test_hour(self):
+                def test_hour(self):  # why: the configured clock hour is returned
                     # catches: M-012 M-013
                     self.assertEqual(hour(), 21)
         """)

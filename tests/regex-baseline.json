@@ -10,7 +10,6 @@
   "ast_grep_ts_flow": 6,
   "ast_grep_ts_imports": 3,
   "ast_grep_ts_ui": 6,
-  "catches": 1,
   "history": 7,
   "lint": 15,
   "pinned_mutants": 13,
