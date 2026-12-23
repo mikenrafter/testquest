@@ -334,3 +334,12 @@ void main() {
         result = self.lint("--launch-budget", "2")
         self.assertEqual([(r["line"], r["rule"]) for r in result["findings"]],
                          [(12, "missing-catches"), (12, "missing-why")])
+
+    def test_quality_history_leaves_unsupported_parse_errors_to_lint(self):
+        # why: exceeds budget because unsupported history must preserve the slice parser diagnostic.
+        # catches: birth inventory reparses Rust and aborts before the selected Python rule runs
+        self.write("lib.rs", "#[test]\nfn broken() { assert_eq!(count(&[1, 2]) 2, 2); }\n")
+        self.write("test_selected.py", "def test_selected():\n    assert actual() == 37\n")
+        self.phase("red")
+        rows = self.rows("missing-why", "test_selected.py")
+        self.assertEqual([(row["path"], row["line"]) for row in rows], [("test_selected.py", 1)])
