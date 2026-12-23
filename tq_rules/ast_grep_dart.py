@@ -727,7 +727,9 @@ class File:
         columns = bounds.start.column, bounds.end.column
         test = Test(title, title, line(site), bounds.start.line + 1,
                     bounds.end.line + 1, columns[0], qualified=qualified, span_columns=columns,
-                    disabled=entry.ignored or any(item.ignored for item in enclosing.values()))
+                    disabled=entry.ignored or any(item.ignored for item in enclosing.values()),
+                    ancestor_group_lines=tuple(line(item.call.node) for item in enclosing.values()
+                                               if item.call.method == "group"))
         return (test, callbacks, span, entry.ignored or any(item.ignored for item in enclosing.values()),
                 setups.callbacks_for(*scopes), setups.collections_for(*scopes))
 

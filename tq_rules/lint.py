@@ -468,15 +468,11 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
                         owners[row["path"], row["line"]] = owner
 
     if quality is not None:
-        for row in quality.finish():
+        for row, owner in quality.finish():
             apply_suppressions([row], quality_allows.get(row["path"], {}))
             rows.append(row)
             if owners is not None:
-                for path, test, _, _ in quality.current.values():
-                    if str(path) == row["path"] and (test.line == row["line"]
-                                                     or test.start <= row["line"] <= test.end):
-                        owners[row["path"], row["line"]] = test
-                        break
+                owners[row["path"], row["line"]] = owner
 
     if owners is not None and scan_errors:
         error = scan_errors[0]

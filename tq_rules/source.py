@@ -27,6 +27,7 @@ class Test:
     span_columns: tuple[int, int] | None = None
     issue_messages: dict[tuple[int, str], str] | None = None
     disabled: bool = False
+    ancestor_group_lines: tuple[int, ...] = ()
 
     def owns(self, comment):
         return self.start <= comment.line <= self.end and comment.column >= self.column

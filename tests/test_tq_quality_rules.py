@@ -290,7 +290,8 @@ class QualityRuleTests(TqCase):
                 bucket = "suppressed" if suppressed else "findings"
                 self.assertEqual([row["rule"] for row in result[bucket]], ["launch-budget"])
                 events = [json.loads(line) for line in ledger.read_text().splitlines()]
-                self.assertEqual(events[-1]["test"], "test_quality.py::test_value_13")
+                self.assertEqual((events[-1]["test"], events[-1]["offset"]),
+                                 ("test_quality.py::test_value_13", 0))
 
     def test_restored_base_test_does_not_hide_new_birth(self):
         # why: budget exception covers deletion/restoration history independently of birth phases (S7).
@@ -330,3 +331,6 @@ void main() {
         result = self.lint("--launch-budget", "1")
         self.assertEqual([(r["line"], r["rule"]) for r in result["findings"]],
                          [(12, "launch-budget"), (12, "missing-catches"), (12, "missing-why")])
+        result = self.lint("--launch-budget", "2")
+        self.assertEqual([(r["line"], r["rule"]) for r in result["findings"]],
+                         [(12, "missing-catches"), (12, "missing-why")])

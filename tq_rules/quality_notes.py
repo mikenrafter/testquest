@@ -27,14 +27,8 @@ def owned_notes(lines, test, comments, suffix):
         except (SyntaxError, StopIteration):
             pass
     elif suffix == '.dart':
-        # Enclosing group declarations share annotations with their descendant tests.
-        for index in range(test.start - 1):
-            if not re.search(r'\bgroup\s*\(', lines[index]):
-                continue
-            prefix = '\n'.join(lines[index:test.start - 1])
-            if prefix.count('{') <= prefix.count('}'):
-                continue
-            previous = index - 1
+        for group_line in test.ancestor_group_lines:
+            previous = group_line - 2
             while previous >= 0 and lines[previous].lstrip().startswith('//'):
                 owned.append((previous + 1, lines[previous].lstrip('/ ')))
                 previous -= 1

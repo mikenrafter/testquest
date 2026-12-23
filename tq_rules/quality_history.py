@@ -23,8 +23,10 @@ class QualityHistory:
             parents = repo.git(repository, 'rev-list', '--parents', '-n', '1', commit).decode().split()[1:]
             before, after, moves = history.versions_in_commit(repository, commit, parents)
             for old, new in history.compare(before, after, moves):
-                if old is None and new.test not in legacy:
-                    self.births.setdefault(new.test, (order, phase))
+                if old is None:
+                    if new.test not in legacy:
+                        self.births.setdefault(new.test, (order, phase))
+                    continue
                 elif old is not None and old.test not in self.births:
                     legacy.add(old.test)
                     if new is not None:
@@ -78,12 +80,12 @@ class QualityHistory:
                 excluded = any(name in {'no-crash', 'source-reading'} and test.start <= line <= test.end
                                for line, name in issues)
                 if not excluded:
-                    self.pending.append((birth[0], str(relative), test.line, path, why))
+                    self.pending.append((birth[0], str(relative), test.line, path, why, test))
         return rows
 
     def finish(self):
         rows = []
-        for _, _, line, path, why in sorted(self.pending)[self.budget:]:
+        for _, _, line, path, why, test in sorted(self.pending, key=lambda item: item[:3])[self.budget:]:
             if not any(re.search(r'\bbudget\b', note, re.I) for note in why):
-                rows.append(finding(path, line, 'launch-budget', RULES['launch-budget'].message))
+                rows.append((finding(path, line, 'launch-budget', RULES['launch-budget'].message), test))
         return rows
