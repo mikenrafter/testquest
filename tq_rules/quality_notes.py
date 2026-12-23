@@ -61,7 +61,7 @@ def fault_note(note):
         candidate = after[:-1].lstrip(' \t')
         if candidate and ']' not in candidate:
             description, patch = before.rstrip(), candidate
-    return description, patch
+    return " ".join(description.split()), patch
 
 
 def catches_notes(lines, test, comments, suffix):

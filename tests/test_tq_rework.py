@@ -35,50 +35,54 @@ class ReworkTests(TqCase):
                     self.assertIn("\n  2. ", recipe)
                     self.assertIn("Review\n  Reject ", recipe)
                     rendered.add((rule, language))
-                    name = f"test_recipe.{language}"
-                    history_args = ()
-                    if rule in quality_rules:
-                        self.repo = self.scratch / f"{rule}-{language}"
-                        self.repo.mkdir(exist_ok=True)
-                        self.git("init", "-q")
-                        self.write("README", "catalogue history fixture")
-                        self.commit("Base")
-                        base = self.git("rev-parse", "HEAD").strip()
-                        if rule == "launch-budget":
-                            self.write("test_seed.py", "def test_seed():\n    # why: preserves the first revision\n    # catches: stale first revision\n    assert revision() == 19\n")
-                            self.commit("First risk\n\nTest-Phase: red")
-                        history_args = ("--since", base, "--launch-budget", "1")
-                    engines = ([] if language in {"ts", "dart", "java"}
-                               or rule in {"micro-snapshot", "swallowed-assertion"} else ["legacy"])
-                    if has_ast_grep and (language != "dart" or os.getenv("TQ_DART_GRAMMAR")):
-                        engines.append("ast-grep")
-                    for engine in engines:
-                        with self.subTest(engine=engine):
-                            args = ("--engine", engine, "--json", "." if rule in quality_rules else name, *history_args)
-                            self.write(name, good)
-                            if rule in quality_rules and engine == engines[0]:
-                                self.commit("Explained risk\n\nTest-Phase: red")
-                            self.assertEqual(json.loads(self.tq("lint", *args)),
-                                             {"findings": [], "suppressed": []})
-                            if rule == "missing-witness":
-                                self.assertEqual(json.loads(self.tq("witness", *args)), [])
-                            if engine == "ast-grep":
-                                if rule == "self-derived-expected":
-                                    continue
-                                if rule == "nondistinguishing-literal" and (language == "ts" or not has_literal_port):
-                                    continue
-                            self.write(name, bad)
-                            command = "witness" if rule == "missing-witness" else "lint"
-                            exit_code = 0 if rule in {
-                                "micro-snapshot", "misordered-expected", "no-crash", "nondistinguishing-literal",
-                                "self-derived-expected", "swallowed-assertion", "implementation-selector",
-                                "unawaited-navigation", "instrumental-candidate",
-                            } else 1
-                            rows = json.loads(self.tq(command, *args, code=(exit_code,)))
-                            if command == "lint":
-                                self.assertEqual(rows["suppressed"], [])
-                                rows = rows["findings"]
-                            self.assertIn(rule, [row["rule"] for row in rows])
+                    original_repo = self.repo
+                    try:
+                        name = f"test_recipe.{language}"
+                        history_args = ()
+                        if rule in quality_rules:
+                            self.repo = self.scratch / f"{rule}-{language}"
+                            self.repo.mkdir(exist_ok=True)
+                            self.git("init", "-q")
+                            self.write("README", "catalogue history fixture")
+                            self.commit("Base")
+                            base = self.git("rev-parse", "HEAD").strip()
+                            if rule == "launch-budget":
+                                self.write("test_seed.py", "def test_seed():\n    # why: preserves the first revision\n    # catches: stale first revision\n    assert revision() == 19\n")
+                                self.commit("First risk\n\nTest-Phase: red")
+                            history_args = ("--since", base, "--launch-budget", "1")
+                        engines = ([] if language in {"ts", "dart", "java"}
+                                   or rule in {"micro-snapshot", "swallowed-assertion"} else ["legacy"])
+                        if has_ast_grep and (language != "dart" or os.getenv("TQ_DART_GRAMMAR")):
+                            engines.append("ast-grep")
+                        for engine in engines:
+                            with self.subTest(engine=engine):
+                                args = ("--engine", engine, "--json", "." if rule in quality_rules else name, *history_args)
+                                self.write(name, good)
+                                if rule in quality_rules and engine == engines[0]:
+                                    self.commit("Explained risk\n\nTest-Phase: red")
+                                self.assertEqual(json.loads(self.tq("lint", *args)),
+                                                 {"findings": [], "suppressed": []})
+                                if rule == "missing-witness":
+                                    self.assertEqual(json.loads(self.tq("witness", *args)), [])
+                                if engine == "ast-grep":
+                                    if rule == "self-derived-expected":
+                                        continue
+                                    if rule == "nondistinguishing-literal" and (language == "ts" or not has_literal_port):
+                                        continue
+                                self.write(name, bad)
+                                command = "witness" if rule == "missing-witness" else "lint"
+                                exit_code = 0 if rule in {
+                                    "micro-snapshot", "misordered-expected", "no-crash", "nondistinguishing-literal",
+                                    "self-derived-expected", "swallowed-assertion", "implementation-selector",
+                                    "unawaited-navigation", "instrumental-candidate",
+                                } else 1
+                                rows = json.loads(self.tq(command, *args, code=(exit_code,)))
+                                if command == "lint":
+                                    self.assertEqual(rows["suppressed"], [])
+                                    rows = rows["findings"]
+                                self.assertIn(rule, [row["rule"] for row in rows])
+                    finally:
+                        self.repo = original_repo
 
         self.assertEqual(len(rendered), 47)
 
