@@ -294,7 +294,7 @@ class QualityRuleTests(TqCase):
                                  ("test_quality.py::test_value_13", 0))
 
     def test_restored_base_test_does_not_hide_new_birth(self):
-        # why: budget exception covers deletion/restoration history independently of birth phases (S7).
+        # why: past the launch budget because restoring a deleted base test crashed the whole scan and hid new findings (S7).
         # catches: dereferencing an absent old version for a restored legacy identity
         original = "def test_total():\n    assert total() == 37\n"
         self.write("test_total.py", original)
@@ -309,7 +309,7 @@ class QualityRuleTests(TqCase):
                          [(4, "missing-catches"), (4, "missing-why")])
 
     def test_dart_group_notes_only_cover_ancestors(self):
-        # why: budget exception covers sibling boundaries and loop registrations (S8).
+        # why: past the launch budget because a closed sibling group's notes covered the next group's tests and hid all three rules (S8).
         # catches: brace counts borrow notes from closed siblings or loops lose ancestor notes
         self.write(self.path("dart"), """import 'package:test/test.dart';
 void main() {
