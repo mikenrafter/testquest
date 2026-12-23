@@ -347,6 +347,22 @@ void main() {
         self.assertEqual([(r["line"], r["rule"]) for r in result["findings"]],
                          [(12, "missing-catches"), (12, "missing-why")])
 
+    def test_dart_block_comment_is_keyed_by_its_first_line(self):
+        # why: past the launch budget because a block that closes above a test must not lend that test a note opened above an earlier one (argue-5).
+        # catches: keying a block comment by its closing line credits the commented-out test's why to the next test
+        self.write(self.path("dart"), """import 'package:test/test.dart';
+void main() {
+  /* why: first reason
+  test('first', () { expect(draft(), 37); });
+  */
+  test('second', () { expect(published(), 42); });
+}
+""")
+        self.phase("red")
+        result = self.lint()
+        self.assertEqual([(r["line"], r["rule"]) for r in result["findings"]],
+                         [(6, "missing-catches"), (6, "missing-why")])
+
     def test_quality_history_leaves_unsupported_parse_errors_to_lint(self):
         # why: exceeds budget because unsupported history must preserve the slice parser diagnostic.
         # catches: birth inventory reparses Rust and aborts before the selected Python rule runs
