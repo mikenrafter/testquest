@@ -55,7 +55,7 @@ class QualityRuleTests(TqCase):
                 self.save(lang, old)
                 self.phase("green")
                 self.base = self.git("rev-parse", "HEAD").strip()
-                self.save(lang, [("old", "", self.body(lang).replace("37", "41"))] + [("explained", self.notes(lang), self.body(lang)), ("unexplained", "", self.body(lang))])
+                self.save(lang, [("old", "", self.body(lang).replace("37", "41"))] + [("explained", self.notes(lang), self.body(lang)), ("unexplained", self.notes(lang).replace("why:", "somewhy:"), self.body(lang))])
                 self.phase("green")
                 rows = self.rows("missing-why")
                 self.assertEqual(len(rows), 1)
@@ -95,9 +95,14 @@ class QualityRuleTests(TqCase):
                 self.phase("red")
                 self.assertEqual(self.rows("launch-budget"), [])
                 cases += [("case_13", self.notes(lang, "BUDGET: distinct history risk"), self.body(lang)),
-                          ("case_14", self.notes(lang), self.body(lang)),
-                          ("case_15", self.notes(lang), self.body(lang))]
-                self.save(lang, cases)
+                          ("case_14", self.notes(lang, "budgetary concerns"), self.body(lang)),
+                          ("case_15", self.notes(lang, "contract"), self.body(lang))]
+                source = self.source(lang, cases)
+                if lang == "py":
+                    source = source.replace("def test_case_15():\n    # why: contract", 'def test_case_15():\n    """why: contract\n    budget: must not leak from a second line\n    """')
+                else:
+                    source = source.replace("test('case_15', () {\n    // why: contract", "test('case_15', () {\n    /* why: contract\n       budget: must not leak from a second line */")
+                self.write(self.path(lang), source)
                 self.phase("red")
                 rows = self.rows("launch-budget")
                 self.assertEqual(len(rows), 2)
@@ -206,14 +211,21 @@ class QualityRuleTests(TqCase):
             ("py", "# why: declaration contract\ndef test_explained():\n    assert actual() == 37\n"),
             ("py", "import pytest\n# why: parameter contract\n@pytest.mark.parametrize('x', [1, 2])\ndef test_explained(x):\n    assert actual(x) == 37\n"),
             ("py", 'def test_explained():\n    """why: docstring contract."""\n    assert actual() == 37\n'),
-            ("dart", "// why: declaration contract\ntest('explained', () {\n    expect(actual(), 37);\n});\n")]
+            ("dart", "// why: declaration contract\ntest('explained', () {\n    expect(actual(), 37);\n});\n"),
+            ("dart", "/// why: declaration contract\ntest('explained', () {\n    expect(actual(), 37);\n});\n"),
+            ("dart", "/* why: declaration contract */\ntest('explained', () {\n    expect(actual(), 37);\n});\n")]
         for number, (lang, explained) in enumerate(variants):
             with self.subTest(source=explained):
                 # A fresh name and body per variant: an unchanged test, or an exact-body rename of one,
                 # from an earlier variant is not a birth.
                 body = self.body(lang).replace("37", str(40 + number))
                 violation = self.source(lang, [(f"unexplained_{number}", "", body)])
-                self.write(self.path(lang), explained + "\n" + violation)
+                if lang == "dart":
+                    explained = "\n".join("  " + line for line in explained.splitlines())
+                    source = violation.replace("void main() {\n", "void main() {\n" + explained + "\n")
+                else:
+                    source = explained + "\n" + violation
+                self.write(self.path(lang), source)
                 self.phase("red")
                 rows = self.rows("missing-why")
                 self.assertEqual(len(rows), 1)
@@ -341,5 +353,22 @@ void main() {
         self.write("lib.rs", "#[test]\nfn broken() { assert_eq!(count(&[1, 2]) 2, 2); }\n")
         self.write("test_selected.py", "def test_selected():\n    assert actual() == 37\n")
         self.phase("red")
-        rows = self.rows("missing-why", "test_selected.py")
-        self.assertEqual([(row["path"], row["line"]) for row in rows], [("test_selected.py", 1)])
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual([(row["path"], row["line"], row["rule"]) for row in result["findings"]],
+                         [("lib.rs", 2, "parse-error"), ("test_selected.py", 1, "missing-catches"),
+                          ("test_selected.py", 1, "missing-why")])
+
+    def test_multiline_dart_fault_description(self):
+        # why: exceeds budget because replay descriptions must be readable across block-comment layouts.
+        # catches: preserving indentation and newlines in a multiline catches description
+        for note in ("// catches: save drops the revision", "/* catches: save drops\n       the revision */"):
+            with self.subTest(note=note):
+                self.save("dart", [("revision", "// why: revision survives save\n" + note + "\n", self.body("dart")),
+                                   ("unexplained", "// why: independent count\n", "expect(count(), 42);")])
+                self.phase("red")
+                rows = self.rows("missing-catches")
+                self.assertEqual(len(rows), 1)
+                self.assertIn("unexplained", (self.repo / self.path("dart")).read_text().splitlines()[rows[0]["line"] - 1])
+                replays = json.loads(self.tq("catches", "--repo", self.repo, "--json"))
+                self.assertEqual([(r["description"], r["status"]) for r in replays],
+                                 [("save drops the revision", "unreplayable")])
