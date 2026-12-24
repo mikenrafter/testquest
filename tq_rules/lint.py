@@ -3,6 +3,7 @@ from itertools import groupby
 import re
 
 from . import removed_absence, source_reading
+from .assertion_forms import AssertionForms
 from .rules import RULES, fix_for
 from .source import RUST_PARSER_UNAVAILABLE, CollectionControls, finding, scan_paths
 from .test_syntax import SyntaxUnavailable
@@ -441,6 +442,8 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
             except SyntaxUnavailable as error:
                 scan_errors.append(finding(path, next(iter(selected)).line, "removed-absence",
                                                  f"Cannot run removed-absence: {error}."))
+        forms = AssertionForms(path)
+        issues.update(forms.hits(tests))
         file_rows = []
         for line, name in sorted(issues):
             rule = RULES[name]
@@ -459,8 +462,12 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
         elif file_rows:
             if selected is None:
                 selected = select(path, tests)
+            # A skip option can sit after the callback, outside the span that selects a test by its body.
+            registered = (select(path, forms.with_registrations(tests))
+                          if quality is not None and any(row["rule"] == "skip-no-reason" for row in file_rows)
+                          else selected)
             for row in file_rows:
-                owner = next((test for test in selected
+                owner = next((test for test in (registered if row["rule"] == "skip-no-reason" else selected)
                               if test.line == row["line"] or test.start <= row["line"] <= test.end), None)
                 if owner is not None:
                     rows.append(row)

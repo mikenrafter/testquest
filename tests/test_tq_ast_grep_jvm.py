@@ -23,8 +23,8 @@ class AstGrepJvm(TqCase):
         # catches: counting a deferred lambda or an uncalled assertion helper as evidence
         path = self.fixture("kotlin", "Spec.kt")
         self.assertEqual(self.locations(path.name), [
-            (8, "no-assert"), (11, "guarded-assert"), (21, "no-assert"),
-            (24, "self-compare"), (25, "const-truth"), (26, "self-compare"),
+            (8, "no-assert"), (11, "guarded-assert"), (21, "no-assert"), (24, "self-compare"),
+            (25, "const-truth"), (26, "self-compare"), (28, "skip-no-reason"),
             (32, "guarded-assert"), (33, "no-assert"), (36, "no-assert"),
         ])
 
@@ -33,9 +33,9 @@ class AstGrepJvm(TqCase):
         # catches: accepting a disabled test or ignoring the assertion after a message
         path = self.fixture("java", "Instrumented.java")
         self.assertEqual(self.locations(path.name), [
-            (8, "no-assert"), (12, "self-compare"), (13, "const-truth"),
-            (14, "self-compare"), (15, "self-compare"), (19, "guarded-assert"),
-            (26, "no-assert"),
+            (8, "no-assert"), (9, "skip-no-reason"), (12, "self-compare"), (13, "const-truth"),
+            (14, "self-compare"), (15, "self-compare"), (19, "guarded-assert"), (26, "no-assert"),
+            (30, "skip-no-reason"),
         ])
 
     def test_java_fluent_and_loop_boundaries(self):
@@ -124,7 +124,9 @@ class AstGrepJvm(TqCase):
         # and TargetingViewModelSeedLedgerTest.kt:60 fail when their condition fails to arrive.
         # catches: letting a try/catch bypass later checks, or overlooking a poll that fails on timeout
         path = self.fixture("jvm", "Completion.kt")
-        self.assertEqual(self.locations(path.name), [])
+        self.assertEqual(self.locations(path.name), [
+            (36, "real-time"),
+        ])
 
     def test_kotlin_sibling_controls_match_actual_recorders(self):
         # WHY: BridgeSupervisionTest.kt:111, PoisonEngineLoopTest.kt:940 and PersonaEgressToggleTest.kt:131

@@ -20,10 +20,10 @@ class HoldoutH2Tests(TqCase):
         shutil.copytree(FIXTURES / "holdout" / "java_h2", self.repo / "java_h2")
         rows = self.rule_lines("java_h2/sub/src/test/java/org/example/sub/JavaH2Tests.java")
         self.assertEqual(rows, [
-            (295, "no-assert"),
-            (300, "guarded-assert"),
-            (311, "absence-no-control"),
-            (318, "absence-no-control"),
+            (103, "type-only-assert"), (119, "type-only-assert"), (126, "type-only-assert"),
+            (134, "type-only-assert"), (141, "type-only-assert"), (190, "type-only-assert"),
+            (198, "type-only-assert"), (295, "no-assert"), (300, "guarded-assert"),
+            (300, "type-only-assert"), (311, "absence-no-control"), (318, "absence-no-control"),
         ])
 
     def test_python_h2_precision_and_recall(self):
@@ -31,9 +31,6 @@ class HoldoutH2Tests(TqCase):
         path = self.copy(FIXTURES / "holdout" / "test_py_h2_guards_and_checks.py")
         rows = self.rule_lines(path.name)
         self.assertEqual(rows, [
-            (151, "no-assert"),
-            (155, "guarded-assert"),
-            (162, "guarded-assert"),
-            (167, "no-assert"),
-            (179, "absence-no-control"),
+            (151, "no-assert"), (155, "guarded-assert"), (155, "type-only-assert"),
+            (162, "guarded-assert"), (167, "no-assert"), (179, "absence-no-control"),
         ])

@@ -34,12 +34,15 @@ RULES = {
     "no-crash",
     "nondistinguishing-literal",
     "parse-error",
+    "real-time",
     "removed-absence",
     "self-compare",
     "self-derived-expected",
+    "skip-no-reason",
     "source-reading",
     "swallowed-assertion",
     "too-deep",
+    "type-only-assert",
     "unawaited-navigation",
 }
 

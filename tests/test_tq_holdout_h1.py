@@ -42,19 +42,17 @@ class HoldoutH1Tests(TqCase):
         path = self.copy(FIXTURES / "holdout" / "JavaGuardsAndControlsTest.java")
         rows = self.rule_lines(path.name)
         self.assertEqual(rows, [
-            (155, "guarded-assert"),
-            (167, "absence-no-control"),
+            (106, "type-only-assert"), (114, "type-only-assert"), (155, "guarded-assert"),
+            (155, "type-only-assert"), (167, "absence-no-control"), (174, "type-only-assert"),
         ])
 
     def test_python_checks_and_guards(self):
         path = self.copy(FIXTURES / "holdout" / "test_py_checks_and_guards.py")
         rows = self.rule_lines(path.name)
         self.assertEqual(rows, [
-            (86, "guarded-assert"),
-            (91, "guarded-assert"),
-            (96, "guarded-assert"),
-            (100, "guarded-assert"),
-            (106, "no-assert"),
+            (43, "type-only-assert"), (86, "guarded-assert"), (91, "guarded-assert"),
+            (91, "type-only-assert"), (96, "guarded-assert"), (100, "guarded-assert"),
+            (100, "type-only-assert"), (106, "no-assert"),
         ])
 
     def test_python_self_compare(self):

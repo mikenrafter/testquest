@@ -1,6 +1,6 @@
 # Rules reference
 
-`tq lint` checks Python and Rust test files. The ast-grep engine also scans TypeScript, JavaScript, Dart, Kotlin, and Java. `tq witness` checks that conditional tests reach the case they claim to verify.
+`tq lint` checks Python and Rust test files. The ast-grep engine also scans TypeScript, JavaScript, Dart, Kotlin, Java, and C. `tq witness` checks that conditional tests reach the case they claim to verify.
 
 Rules have two levels:
 
@@ -453,6 +453,95 @@ The ast-grep engine reports a Rust assertion whose condition starts with `let`, 
 Run the compiler on the test. Rework the check into a plain `assert!` or `assert_eq!` when `tq` should read its operands.
 
 **Known gap.** If a let-form assertion sits inside a block passed to another macro, such as `assert_eq!`, `vec!`, or a helper macro, `tq` may report the advisory on the wrong line or omit it. The assertion still counts as a check.
+
+### `real-time`
+
+Flags a test that sleeps for real time, or whose check reads the system clock. Sleeps count when the duration is a positive literal: `time.sleep(0.1)`, `asyncio.sleep`, `Future.delayed`, `Thread.sleep`, `thread::sleep`, `tokio::time::sleep`, C `sleep` and `usleep`, Kotlin `delay`, and `setTimeout(callback, 10)`.
+
+A clock reading counts when a check contains it, or contains a variable assigned directly from it. The readings are `time.time`, `time.monotonic`, `time.perf_counter`, `datetime.now`, `datetime.utcnow`, `DateTime.now`, `Stopwatch`, `Date.now`, `new Date()`, `performance.now`, `SystemTime::now`, `Instant::now`, `Instant.now`, `LocalDateTime.now`, `System.currentTimeMillis`, `System.nanoTime`, and C `time`.
+
+**Why it can pass on broken code.** A bound loose enough for a slow machine also accepts a slow or skipped step, and a sleep long enough today hides a race until the machine is busy.
+
+Bad:
+
+```python
+def test_session_expires():
+    session = open_session(ttl=0.01)
+    time.sleep(0.02)
+    assert session.state == "expired"
+```
+
+Fix:
+
+```python
+def test_session_expires():
+    clock = FakeClock(start=100)
+    session = open_session(ttl=30, clock=clock)
+    clock.advance(31)
+    assert session.state == "expired"
+```
+
+**Exemptions.** Exempt when the test runs under a fake that covers what it uses:
+
+- Sleeps are covered by `fakeAsync`, `useFakeTimers`, `runTest`, `tokio::time::pause`, `start_paused`, and `testWidgets` without `runAsync`.
+- Readings are covered by `freeze_time`, `time_machine.travel`, `withClock`, and `useFakeTimers`.
+- A fake set up for the enclosing suite counts for its tests: `beforeEach`, `setUp`, an autouse fixture, a class decorator, or a call directly in the `describe` block or file. Importing a fake library does not.
+
+A reading passed to the code under test, as in `row = make(now)`, is an input, so comparing the result with it is exempt. A variable duration such as `time.sleep(DELAY)`, a clock value returned by a helper, an injected `clock.now()`, and a `sleep` method on another object are not read. Suppress with `# tq: allow real-time REASON` when the real timer or clock is the contract under test.
+
+### `skip-no-reason`
+
+Flags a skipped test that does not say why.
+
+| Language | Reported | Accepted |
+| --- | --- | --- |
+| Python | `@skip`, `@unittest.skip()`, `@pytest.mark.skip`, `skipif`, `skipIf` or `xfail` without a reason, `pytest.skip()`, `self.skipTest('')`, `raise SkipTest` | `@pytest.mark.skip(reason="needs the adapter")` |
+| Rust | `#[ignore]`, `#[ignore = ""]`, `#[cfg_attr(miri, ignore)]` | `#[ignore = "needs the adapter"]` |
+| TypeScript, JavaScript | `test.skip("title", ...)`, `it.skip`, `describe.skip`, `it.skip.each`, `xit`, `{ skip: true }` in a test's options | `{ skip: "needs the adapter" }`, Playwright's `test.skip(condition, "reason")` |
+| Dart | `skip: true`, `skip: ''`, `@Skip()` | `skip: 'needs the adapter'` |
+| Java, Kotlin | `@Disabled`, `@Ignore`, `@Ignore("")` | `@Disabled("needs the adapter")` |
+
+**Why it can pass on broken code.** A skipped test is green whatever the code does, and without a reason nobody can tell when it should run again.
+
+Bad:
+
+```python
+@pytest.mark.skip
+def test_port():
+    assert read_port() == 8080
+```
+
+Fix:
+
+```python
+@pytest.mark.skip(reason="needs the USB serial adapter")
+def test_port():
+    assert read_port() == 8080
+```
+
+**Exemptions.** Only a call that declares a test counts, so an iterator's `it.skip(1)` and an unrelated `{ skip: true }` option are exempt. A reason held in a variable is accepted unread. `test.todo` is exempt because its title says what is missing. A titled `test.skip` has no place for a reason, so record it at the site with `// tq: allow skip-no-reason REASON`. With `--since`, a skip on a whole suite or class is reported only when its line falls inside a changed test. C has no skip form that `tq` reads.
+
+### `type-only-assert`
+
+Flags a test whose every check only shows that a value exists, has some type, or is not empty. Examples are `isinstance`, `hasattr`, `is not None`, `len(rows) > 0`, `assertIsNotNone`, `toBeDefined`, `isNotNull`, `isA<T>()`, `is_some()`, `assertNotNull`, and `!= NULL`. Conditions joined with `and` or `&&` count only when every part is one of these.
+
+**Why it can pass on broken code.** Every wrong value of the same shape passes.
+
+Bad:
+
+```python
+def test_port():
+    assert read_port() is not None
+```
+
+Fix:
+
+```python
+def test_port():
+    assert read_port() == 8080
+```
+
+**Exemptions.** One check on a value, an error, or a call (`pytest.raises`, `toThrow`, `verify`) clears the test. A helper named like a check, such as `assert_allclose` or `expectPort`, also clears it, because `tq` does not read what it checks. Python `assert ready()` is exempt because `ready()` may return the boolean under test. Suppress with `# tq: allow type-only-assert REASON` when the choice of type is the behavior under test.
 
 ## Witness and diagnostic rules
 

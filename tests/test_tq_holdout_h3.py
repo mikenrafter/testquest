@@ -21,10 +21,8 @@ class HoldoutH3Tests(TqCase):
         shutil.copytree(FIXTURES / "holdout" / "dart", self.repo / "dart_pkg")
         rows = self.rule_lines("dart_pkg/test/dart_checks_and_guards_test.dart")
         self.assertEqual(rows, [
-            (127, "guarded-assert"),
-            (133, "no-assert"),
-            (137, "no-assert"),
-            (145, "absence-no-control"),
+            (50, "type-only-assert"), (95, "type-only-assert"), (127, "guarded-assert"),
+            (133, "no-assert"), (137, "no-assert"), (145, "absence-no-control"),
         ])
 
     @unittest.skipUnless(os.environ.get("TQ_DART_GRAMMAR"), "Dart requires TQ_DART_GRAMMAR")

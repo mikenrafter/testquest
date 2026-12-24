@@ -19,18 +19,21 @@ class AstGrepDart(TqCase):
     def test_discovery(self):
         # catches: counting setUp evidence or losing the inherited skip
         path = self.copy(FIXTURES / "dart" / "discovery_test.dart")
-        self.assertEqual(self.locations("."), [(8, "no-assert"), (11, "no-assert"),
-                                               (15, "instrumental-candidate")])
+        self.assertEqual(self.locations("."), [
+            (8, "no-assert"), (10, "skip-no-reason"), (11, "no-assert"),
+            (15, "instrumental-candidate"),
+        ])
         self.assertEqual([(r["line"], r["rule"]) for r in
                           json.loads(self.tq("lint", "--json", path.name, code=(1,)))["findings"]],
-                         [(8, "no-assert"), (11, "no-assert"), (15, "instrumental-candidate")])
+                         [(8, "no-assert"), (10, "skip-no-reason"), (11, "no-assert"),
+                          (15, "instrumental-candidate")])
 
     def test_matchers_and_tautologies(self):
         # catches: reading contains as equality or flagging a repeatability check
         path = self.copy(FIXTURES / "dart" / "checks_test.dart")
         self.assertEqual(self.locations(path.name), [
-            (4, "self-compare"), (5, "const-truth"), (8, "self-compare"),
-            (9, "self-compare"), (12, "const-truth"), (16, "self-compare"),
+            (4, "self-compare"), (5, "const-truth"), (8, "self-compare"), (9, "self-compare"),
+            (10, "type-only-assert"), (12, "const-truth"), (16, "self-compare"),
         ])
 
     def test_guards(self):
@@ -78,9 +81,10 @@ class AstGrepDart(TqCase):
         # catches: accepting empty product results, mutable input, or a guard that changes the checked value
         path = self.copy(FIXTURES / "dart" / "round_two_loops_test.dart")
         self.assertEqual(self.locations(path.name), [
-            (51, "guarded-assert"), (54, "guarded-assert"), (57, "guarded-assert"),
-            (61, "guarded-assert"), (65, "guarded-assert"), (70, "guarded-assert"),
-            (93, "guarded-assert"), (109, "guarded-assert"),
+            (34, "type-only-assert"), (51, "guarded-assert"), (54, "guarded-assert"),
+            (54, "type-only-assert"), (57, "guarded-assert"), (61, "guarded-assert"),
+            (65, "guarded-assert"), (70, "guarded-assert"), (93, "guarded-assert"),
+            (109, "guarded-assert"),
         ])
 
     def test_absence_controls_and_unproven_detectors(self):

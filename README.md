@@ -181,15 +181,19 @@ Gating rules (`error`) exit 1; advisory rules (`advisory`) print without failing
 | `self-compare` | error | Assertion compares the same expression on both sides |
 | `source-reading` | error | Test reads product source text or syntax and asserts on it instead of running the code |
 | `nondistinguishing-literal` | advisory | Fixture or assertion can let broken code pass |
+| `real-time` | advisory | Test sleeps for real time, or a check reads the system clock |
 | `self-derived-expected` | advisory | Expected value reuses production code under test |
+| `skip-no-reason` | advisory | Skipped test does not say why |
+| `type-only-assert` | advisory | Every check only shows existence, type, or a non-empty value |
 
 `tq` also reports `missing-witness` (`tq witness`), `invalid-suppression`, and `parse-error`. See [docs/rules.md](docs/rules.md) for examples, exemptions, and `# tq: allow RULE REASON`.
 
 ## Limits
 
-- Python and Rust only.
+- The legacy engine reads Python and Rust. The ast-grep engine adds TypeScript, JavaScript, Dart, Kotlin, Java, and C; Dart and Rust need their configured grammars. Coverage varies by rule, see [docs/rules.md](docs/rules.md).
 - Static checks can miss dynamic assertions behind indirect calls and can flag intended patterns until suppressed with `# tq: allow`.
 - Tuned on one corpus (13 repositories, frozen 2026-11-26, model-judged). `self-compare` is below the 15% bar (one real case), `const-truth` had no hits so its accuracy is unmeasured, and the blind perception samples for `absence-no-control` (3), `self-compare` (1), and `self-derived-expected` (4) are small.
+- `real-time`, `skip-no-reason`, and `type-only-assert` were sampled separately, on 1,164 test files from a Dart app and a Python tool repository. In small model-judged samples of their first version, 1 of 10 `type-only-assert` findings and 6 of 10 `real-time` findings called for a change, so `type-only-assert` is below the 15% bar. `skip-no-reason` had no hits there, so its accuracy is unmeasured. All three stay advisory.
 - `tq log` does not yet record `run`, `escape`, or `cost` events.
 - `tq catches` and `tq log` require a `git` repository.
 
@@ -210,6 +214,8 @@ python3 -I -m unittest discover -s tests # run all unit tests
 ## Credits
 
 Built on Dan Luu's [study of how coding agents test](https://danluu.com/agentic-testing/) and [notes on software testing](https://danluu.com/testing/), which documented the failure modes (including palindromic inputs hiding reversed bit order) behind these rules.
+
+`real-time`, `skip-no-reason`, and `type-only-assert` draw on the MIT-licensed [agent-skills test-slop rules](https://github.com/AsyrafHussin/agent-skills/tree/32be4a4af7dffd7d72fca365578d44a0d6b4e5f5/skills/test-slop). The implementation and wording here are independent.
 
 ## License
 

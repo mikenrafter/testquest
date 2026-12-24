@@ -3051,6 +3051,102 @@
    "rule": "self-compare",
    "line": 6,
    "label": "lost: the assertion borrows an inline clone and compares it with a borrow of the original"
+  },
+  {
+   "case": "suite/test_tq_gating_r2.test_rust_only_setup_and_status_are_checked#1",
+   "rule": "type-only-assert",
+   "line": 2,
+   "label": "gained: a non-empty check leaves the values unchecked"
+  },
+  {
+   "case": "suite/test_tq_gating_r2.test_rust_only_setup_and_status_are_checked#1",
+   "rule": "type-only-assert",
+   "line": 9,
+   "label": "gained: a non-empty check leaves the values unchecked"
+  },
+  {
+   "case": "suite/test_tq_gating_r2.test_rust_only_setup_and_status_are_checked#1",
+   "rule": "type-only-assert",
+   "line": 16,
+   "label": "gained: a non-empty check leaves the values unchecked"
+  },
+  {
+   "case": "suite/test_tq_gating_r2.test_rust_only_setup_and_status_are_checked#1",
+   "rule": "type-only-assert",
+   "line": 23,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_gating_r2.test_rust_only_setup_and_status_are_checked#1",
+   "rule": "type-only-assert",
+   "line": 26,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_gating_r3.test_rust_status_checks_do_not_verify_effects#1",
+   "rule": "type-only-assert",
+   "line": 2,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_gating_r3.test_rust_status_checks_do_not_verify_effects#1",
+   "rule": "type-only-assert",
+   "line": 51,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_loop_guards_r3.test_tokio_join_set_population#1",
+   "rule": "type-only-assert",
+   "line": 2,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_loop_guards_r3.test_tokio_join_set_population#1",
+   "rule": "type-only-assert",
+   "line": 9,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_loop_guards_r3.test_tokio_join_set_population#1",
+   "rule": "type-only-assert",
+   "line": 16,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_ndl_round4.test_rust_bound_sources#1",
+   "rule": "type-only-assert",
+   "line": 22,
+   "label": "gained: a positive bound leaves the value unchecked"
+  },
+  {
+   "case": "suite/test_tq_noassert_round1.test_rust_ignored_tests#1",
+   "rule": "skip-no-reason",
+   "line": 5,
+   "label": "gained: the ignore attribute gives no reason"
+  },
+  {
+   "case": "suite/test_tq_refinements.test_only_distinct_scanned_test_is_a_witness#1",
+   "rule": "type-only-assert",
+   "line": 8,
+   "label": "gained: presence alone leaves the value unchecked"
+  },
+  {
+   "case": "suite/test_tq_removed_absence_r1.test_lint_ignores_product_functions_that_embed_files_as_helpers#1",
+   "rule": "type-only-assert",
+   "line": 14,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/test_tq_rust_source_reading.test_test_paths_are_judged_from_the_repository_root#2",
+   "rule": "type-only-assert",
+   "line": 8,
+   "label": "gained: success alone leaves the returned value unchecked"
+  },
+  {
+   "case": "suite/fixtures/tq/holdout/rust_h5.rs",
+   "rule": "type-only-assert",
+   "line": 197,
+   "label": "gained: a positive bound leaves the value unchecked"
   }
  ]
 }

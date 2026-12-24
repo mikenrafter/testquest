@@ -765,6 +765,274 @@ RULES = {
         command="lint",
         level="advisory",
     ),
+    "real-time": Rule(
+        "The test waits on real time or asserts against a wall-clock reading; use a controlled clock.",
+        "A real timer or system clock is the integration contract under test.",
+        Recipe(
+            (
+                "Give the code an injected clock, or run the test under the framework's fake timers.",
+                "Advance that clock by a chosen amount and check the resulting behavior.",
+            ),
+            "Reject a shorter sleep or a wider elapsed-time bound as the fix.",
+            {
+                "py": ("""
+                    import time
+
+                    def test_session_expires():
+                        session = open_session(ttl=0.01)
+                        time.sleep(0.02)
+                        assert session.state == "expired"
+                    """, """
+                    def test_session_expires():
+                        clock = FakeClock(start=100)
+                        session = open_session(ttl=30, clock=clock)
+                        clock.advance(31)
+                        assert session.state == "expired"
+                    """),
+                "rs": ("""
+                    #[test]
+                    fn session_expires() {
+                        let session = open_session(Duration::from_millis(10));
+                        std::thread::sleep(Duration::from_millis(20));
+                        assert_eq!(session.state(), State::Expired);
+                    }
+                    """, """
+                    #[test]
+                    fn session_expires() {
+                        let clock = FakeClock::at(100);
+                        let session = open_session(30, &clock);
+                        clock.advance(31);
+                        assert_eq!(session.state(), State::Expired);
+                    }
+                    """),
+                "ts": ("""
+                    test("session expires", async () => {
+                      const session = openSession({ ttl: 10 });
+                      await new Promise((resolve) => setTimeout(resolve, 20));
+                      expect(session.state).toBe("expired");
+                    });
+                    """, """
+                    test("session expires", () => {
+                      vi.useFakeTimers();
+                      const session = openSession({ ttl: 10 });
+                      vi.advanceTimersByTime(20);
+                      expect(session.state).toBe("expired");
+                    });
+                    """),
+                "dart": ("""
+                    import 'package:test/test.dart';
+
+                    void main() {
+                      test('session expires', () async {
+                        final session = openSession(ttl: const Duration(milliseconds: 10));
+                        await Future<void>.delayed(const Duration(milliseconds: 20));
+                        expect(session.state, 'expired');
+                      });
+                    }
+                    """, """
+                    import 'package:fake_async/fake_async.dart';
+                    import 'package:test/test.dart';
+
+                    void main() {
+                      test('session expires', () {
+                        fakeAsync((async) {
+                          final session = openSession(ttl: const Duration(milliseconds: 10));
+                          async.elapse(const Duration(milliseconds: 20));
+                          expect(session.state, 'expired');
+                        });
+                      });
+                    }
+                    """),
+                "java": ("""
+                    import org.junit.jupiter.api.Test;
+                    import static org.junit.jupiter.api.Assertions.assertEquals;
+
+                    class SessionTest {
+                      @Test void sessionExpires() throws Exception {
+                        Session session = Session.open(10);
+                        Thread.sleep(20);
+                        assertEquals("expired", session.state());
+                      }
+                    }
+                    """, """
+                    import org.junit.jupiter.api.Test;
+                    import static org.junit.jupiter.api.Assertions.assertEquals;
+
+                    class SessionTest {
+                      @Test void sessionExpires() {
+                        FakeClock clock = new FakeClock(100);
+                        Session session = Session.open(30, clock);
+                        clock.advance(31);
+                        assertEquals("expired", session.state());
+                      }
+                    }
+                    """),
+            },
+        ),
+        command="lint",
+        level="advisory",
+    ),
+    "skip-no-reason": Rule(
+        "The test is skipped, or marked as an expected failure, without a reason.",
+        "The reason is recorded where the skip cannot carry it, such as a tracked issue the suppression names.",
+        Recipe(
+            (
+                "Restore the test, or say at the skip what has to change before it can run.",
+                "Keep its outcome check, so the restored test still has something to prove.",
+            ),
+            "Reject a reason that repeats the word skip, such as \"disabled\" or \"flaky\".",
+            {
+                "py": ("""
+                    import pytest
+
+                    @pytest.mark.skip
+                    def test_port():
+                        assert read_port() == 8080
+                    """, """
+                    import pytest
+
+                    @pytest.mark.skip(reason="needs the USB serial adapter")
+                    def test_port():
+                        assert read_port() == 8080
+                    """),
+                "rs": ("""
+                    #[test]
+                    #[ignore]
+                    fn port() {
+                        assert_eq!(read_port(), 8080);
+                    }
+                    """, """
+                    #[test]
+                    #[ignore = "needs the USB serial adapter"]
+                    fn port() {
+                        assert_eq!(read_port(), 8080);
+                    }
+                    """),
+                "ts": ("""
+                    test.skip("port", () => {
+                      expect(readPort()).toBe(8080);
+                    });
+                    """, """
+                    // tq: allow skip-no-reason needs the USB serial adapter
+                    test.skip("port", () => {
+                      expect(readPort()).toBe(8080);
+                    });
+                    """),
+                "dart": ("""
+                    import 'package:test/test.dart';
+
+                    void main() {
+                      test('port', () {
+                        expect(readPort(), 8080);
+                      }, skip: true);
+                    }
+                    """, """
+                    import 'package:test/test.dart';
+
+                    void main() {
+                      test('port', () {
+                        expect(readPort(), 8080);
+                      }, skip: 'needs the USB serial adapter');
+                    }
+                    """),
+                "java": ("""
+                    import org.junit.jupiter.api.Disabled;
+                    import org.junit.jupiter.api.Test;
+                    import static org.junit.jupiter.api.Assertions.assertEquals;
+
+                    class PortTest {
+                      @Disabled
+                      @Test void port() { assertEquals(8080, readPort()); }
+                    }
+                    """, """
+                    import org.junit.jupiter.api.Disabled;
+                    import org.junit.jupiter.api.Test;
+                    import static org.junit.jupiter.api.Assertions.assertEquals;
+
+                    class PortTest {
+                      @Disabled("needs the USB serial adapter")
+                      @Test void port() { assertEquals(8080, readPort()); }
+                    }
+                    """),
+            },
+        ),
+        command="lint",
+        level="advisory",
+    ),
+    "type-only-assert": Rule(
+        "The test only checks existence, type or a non-empty bound; check an outcome value.",
+        "Existence or the selected concrete type is the behavior under test.",
+        Recipe(
+            (
+                "Check the promised outcome against a known value.",
+                "Keep a type-only check when choosing that type is the behavior under test, and say so in an allow note.",
+            ),
+            "Reject a second existence check presented as stronger evidence.",
+            {
+                "py": ("""
+                    def test_port():
+                        assert read_port() is not None
+                    """, """
+                    def test_port():
+                        assert read_port() == 8080
+                    """),
+                "rs": ("""
+                    #[test]
+                    fn port() {
+                        assert!(read_port().is_some());
+                    }
+                    """, """
+                    #[test]
+                    fn port() {
+                        assert_eq!(read_port(), Some(8080));
+                    }
+                    """),
+                "ts": ("""
+                    test("port", () => {
+                      expect(readPort()).toBeDefined();
+                    });
+                    """, """
+                    test("port", () => {
+                      expect(readPort()).toBe(8080);
+                    });
+                    """),
+                "dart": ("""
+                    import 'package:test/test.dart';
+
+                    void main() {
+                      test('port', () {
+                        expect(readPort(), isNotNull);
+                      });
+                    }
+                    """, """
+                    import 'package:test/test.dart';
+
+                    void main() {
+                      test('port', () {
+                        expect(readPort(), 8080);
+                      });
+                    }
+                    """),
+                "java": ("""
+                    import org.junit.jupiter.api.Test;
+                    import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+                    class PortTest {
+                      @Test void port() { assertNotNull(readPort()); }
+                    }
+                    """, """
+                    import org.junit.jupiter.api.Test;
+                    import static org.junit.jupiter.api.Assertions.assertEquals;
+
+                    class PortTest {
+                      @Test void port() { assertEquals(8080, readPort()); }
+                    }
+                    """),
+            },
+        ),
+        command="lint",
+        level="advisory",
+    ),
     "missing-witness": Rule(
         "A conditional test has no evidence that its condition is reached.",
         "Name another scanned test that reaches the condition, or measure coverage in this test.",

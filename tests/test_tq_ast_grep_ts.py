@@ -222,7 +222,11 @@ class AstGrepTypeScript(TqCase):
               for (const seed of seeds(0)) expect(out(seed)).toBeDefined();
             });
         """)
-        self.assertEqual(self.locations(path.name), [(line, "guarded-assert") for line in (15, 18, 21, 28)])
+        self.assertEqual(self.locations(path.name), [
+            (3, "type-only-assert"), (6, "type-only-assert"), (15, "guarded-assert"), (15, "type-only-assert"),
+            (18, "guarded-assert"), (21, "guarded-assert"), (25, "type-only-assert"), (28, "guarded-assert"),
+            (28, "type-only-assert"),
+        ])
 
     def test_absence_controls_require_positive_evidence_on_the_recorder(self):
         # WHY: import-parser.test.ts:15, ElectronCaptureCleanup.test.ts:196 and staging.test.ts:66
@@ -345,7 +349,8 @@ class AstGrepTypeScript(TqCase):
             });
         """)
         self.assertEqual(self.locations(path.name), [
-            (16, "absence-no-control"), (21, "absence-no-control"), (30, "absence-no-control"),
+            (9, "type-only-assert"), (16, "absence-no-control"), (21, "absence-no-control"),
+            (30, "absence-no-control"),
         ])
 
     def test_imported_assertions_require_repo_source(self):
@@ -402,7 +407,8 @@ class AstGrepTypeScript(TqCase):
             test("helper empties its input", () => checkAfterClear(["test.ts"]));
         """)
         self.assertEqual(self.locations(path.name), [
-            (12, "guarded-assert"), (13, "guarded-assert"), (18, "guarded-assert"),
+            (6, "type-only-assert"), (12, "guarded-assert"), (13, "guarded-assert"),
+            (18, "guarded-assert"),
         ])
 
     def test_indexed_mock_observation_controls_the_factory_collection(self):
@@ -815,7 +821,9 @@ class AstGrepTypeScript(TqCase):
                 } })
               ));
         """)
-        self.assertEqual(self.locations(path.name), [(11, "no-assert")])
+        self.assertEqual(self.locations(path.name), [
+            (4, "type-only-assert"), (11, "no-assert"), (11, "type-only-assert"),
+        ])
 
     def test_prompt_absence_uses_the_parts_supplied_to_the_model(self):
         # WHY: the lifecycle test supplies approval parts and pins the incremental prompt.

@@ -1,0 +1,760 @@
+Each case is one test file. "== RULE .EXT" opens a case that must report RULE and nothing else from the
+three assertion-form rules; "== clean .EXT" must report none of them. A one-line case is a test body and
+gets the language's wrapper. A longer case is the whole file. Clean cases sit beside the form they resemble.
+
+== type-only-assert .py
+assert isinstance(load(), dict)
+== type-only-assert .py
+assert isinstance(load(), dict) and load() is not None
+== clean .py
+assert isinstance(load(), dict) and load()['port'] == 8080
+== clean .py
+assert load() is not None or load() == 4
+== type-only-assert .py
+assert type(load()) is dict
+== clean .py
+assert load() is dict
+== type-only-assert .py
+assert hasattr(load(), 'port')
+== type-only-assert .py
+assert len(load())
+== clean .py
+assert is_valid(load())
+== type-only-assert .py
+assert len(load()) >= 1
+== clean .py
+assert len(load()) >= 2
+== type-only-assert .py
+assert 0 < load()
+== clean .py
+assert load() > 0.5
+== clean .py
+assert total // 2 == 5
+== type-only-assert .py
+self.assertIsNotNone(load())
+== type-only-assert .py
+self.assertIsInstance(load(), dict)
+== type-only-assert .py
+self.assertTrue(load() is not None)
+== clean .py
+self.assertTrue(load().enabled)
+== type-only-assert .py
+self.assertGreater(load(), 0)
+== clean .py
+self.assertGreater(load(), 7)
+== type-only-assert .py
+self.assertNotEqual(load(), None)
+== clean .py
+self.assertNotEqual(load(), 4)
+== clean .py
+self.assertIs(parse('yes'), True)
+== clean .py
+def test_case():
+    assert make() is not None
+    with pytest.raises(ValueError):
+        make().run(-1)
+== clean .py
+def test_case():
+    assert frame() is not None
+    assert_allclose(frame(), [1.0, 2.0])
+== clean .py
+def test_case():
+    assert load() is not None
+    client.assert_called_once_with(4)
+
+== clean .py
+assert load() is not None; _assert_open(load())
+== type-only-assert .py
+checkout(4); assert load() is not None
+
+== type-only-assert .rs
+assert!(load().is_some());
+== type-only-assert .rs
+assert!(load().is_ok()); assert!(!rows().is_empty());
+== clean .rs
+assert!(rows().is_empty());
+== type-only-assert .rs
+assert!(load() > 0);
+== clean .rs
+assert!(load() > 5);
+== clean .rs
+assert!(load().is_some() && load() == Some(4));
+== clean .rs
+assert!(load().is_some()); assert_eq!(load(), Some(4));
+== clean .rs
+#[test]
+#[should_panic(expected = "closed")]
+fn case() { assert!(load().is_some()); load().unwrap().send(4); }
+
+== type-only-assert .ts
+expect(load()).toBeInstanceOf(Array);
+== type-only-assert .ts
+expect(load()).toBeDefined();
+== type-only-assert .ts
+expect(load()).toBeTruthy();
+== type-only-assert .ts
+expect(load()).not.toBeNull();
+== type-only-assert .ts
+expect(load()).toBeGreaterThan(0);
+== clean .ts
+expect(load()).toBeGreaterThan(5);
+== type-only-assert .ts
+expect(typeof load()).toBe('string');
+== clean .ts
+expect(load()).toBe('string');
+== type-only-assert .ts
+expect(load() !== null).toBe(true);
+== clean .ts
+expect(load().enabled).toBe(true);
+== clean .ts
+expect(load()).toBeDefined(); expect(() => load(-1)).toThrow();
+== clean .ts
+expect(load()).toBeDefined(); assert.equal(load(), 4);
+
+== type-only-assert .dart
+expect(load(), isA<int>());
+== clean .dart
+expect(load(), isA<Port>().having((port) => port.number, 'number', 8080));
+== type-only-assert .dart
+expect(load(), isNotNull);
+== type-only-assert .dart
+expect(load(), isNotEmpty);
+== type-only-assert .dart
+expect(load(), greaterThan(0));
+== clean .dart
+expect(load(), greaterThan(7));
+== type-only-assert .dart
+expect(load() != null, isTrue);
+== clean .dart
+expect(load().enabled, isTrue);
+== clean .dart
+expect(load(), isNotNull); verify(sink.add(4)).called(1);
+
+== clean .dart
+expect(load(), isNotNull); _expectOpen(load());
+== type-only-assert .dart
+final wanted = ExpectedPort(4); expect(load(), isNotNull);
+
+== type-only-assert .java
+assertNotNull(load());
+== type-only-assert .java
+assertTrue("loaded", load() != null);
+== clean .java
+assertTrue("loaded", load().enabled());
+== type-only-assert .java
+assertThat(load()).isNotNull();
+== clean .java
+assertThat(load()).isNotNull().isEqualTo(4);
+== type-only-assert .java
+assertTrue(load() instanceof Port);
+== clean .java
+assertNotNull(load()); assertThrows(Closed.class, () -> load(-1));
+== type-only-assert .kt
+assertTrue(load().isNotEmpty())
+== clean .kt
+assertNotNull(load()); assertFailsWith<Closed> { load(-1) }
+
+== type-only-assert .c
+assert(load() != NULL);
+== type-only-assert .c
+ASSERT_NE(load(), nullptr);
+== clean .c
+ASSERT_NE(load(), 4);
+== clean .c
+assert(load() != NULL); assert(load()->port == 4);
+
+== real-time .py
+time.sleep(0.01); assert load() == 4
+== clean .py
+time.sleep(0); assert load() == 4
+== clean .py
+time.sleep(-1); assert load() == 4
+== clean .py
+time.sleep(DELAY); assert load() == 4
+== real-time .py
+now = time.time(); assert load().stamp <= now
+== real-time .py
+start = time.monotonic(); run(); assert time.monotonic() - start < 5
+== real-time .py
+assert load().stamp <= datetime.datetime.utcnow()
+== clean .py
+now = datetime.now(); assert load() == 4
+== clean .py
+now = datetime.now(); row = make(now); assert row.created == now
+== clean .py
+now = clock.now(); assert load().stamp == now
+== clean .py
+@freeze_time('2026-01-01')
+def test_case():
+    now = datetime.now()
+    assert load().stamp == now
+== real-time .py
+@freezegun.freeze_time('2026-01-01')
+def test_case():
+    time.sleep(0.01)
+    assert load() == 4
+== clean .py
+@freezegun.freeze_time('2026-01-01')
+class TestCases:
+    def test_case(self):
+        assert load().stamp == datetime.now()
+== clean .py
+class TestCases(unittest.TestCase):
+    def setUp(self):
+        freeze_time('2026-01-01').start()
+    def test_case(self):
+        assert load().stamp == datetime.now()
+== real-time .py
+class TestOthers(unittest.TestCase):
+    def setUp(self):
+        freeze_time('2026-01-01').start()
+def test_case():
+    assert load().stamp == datetime.now()
+
+== real-time .rs
+std::thread::sleep(Duration::from_millis(1)); assert_eq!(load(), 4);
+== real-time .rs
+let start = Instant::now(); run(); assert!(start.elapsed() < LIMIT);
+== real-time .rs
+let start: Instant = std::time::Instant::now(); run(); assert!(start.elapsed() < LIMIT);
+== real-time .rs
+let now = SystemTime::now(); assert_eq!(load(), now);
+== clean .rs
+let now = SystemTime::now(); assert_eq!(load(), Some(4));
+== real-time .rs
+tokio::time::sleep(Duration::from_millis(1)).await; assert_eq!(load(), 4);
+== clean .rs
+tokio::time::pause(); tokio::time::sleep(Duration::from_millis(1)).await; assert_eq!(load(), 4);
+
+== real-time .ts
+setTimeout(run, 10); expect(load()).toEqual([4]);
+== clean .ts
+setTimeout(run, 0); expect(load()).toEqual([4]);
+== clean .ts
+vi.useFakeTimers(); setTimeout(run, 10); expect(load()).toEqual([4]);
+== real-time .ts
+const start = performance.now(); run(); expect(performance.now() - start).toBeLessThan(50);
+== real-time .ts
+const now = new Date(); expect(load()).toEqual(now);
+== clean .ts
+const now = new Date('2026-01-01'); expect(load()).toEqual(now);
+== clean .ts
+const now = Date.now(); const row = make({ at: 4 }, now); expect(row.created).toBe(now);
+== clean .ts
+const now = Date.now(); expect(load().now).toBe(4);
+== clean .ts
+describe("timers", () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+});
+== real-time .ts
+describe("timers", () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+});
+test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+== clean .ts
+jest.useFakeTimers();
+test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+== real-time .ts
+function fake() { jest.useFakeTimers(); }
+test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+
+== real-time .dart
+await Future<void>.delayed(const Duration(milliseconds: 1)); expect(load(), 4);
+== clean .dart
+fakeAsync((async) { Future.delayed(const Duration(seconds: 1)); expect(load(), 4); });
+== real-time .dart
+withClock(fixed, () { Future.delayed(const Duration(seconds: 1)); expect(load(), 4); });
+== real-time .dart
+fakeAsync((async) { expect(load(), DateTime.now()); });
+== clean .dart
+withClock(fixed, () { expect(load(), DateTime.now()); });
+== real-time .dart
+final watch = Stopwatch()..start(); run(); expect(watch.elapsed, lessThan(limit));
+== clean .dart
+final now = DateTime.now(); final row = make(now); expect(row.created, now);
+== clean .dart
+expect(load(), 'Future.delayed(Duration(seconds: 1))');
+== clean .dart
+import 'package:flutter_test/flutter_test.dart';
+void main() { testWidgets('case', (tester) async { await Future.delayed(const Duration(seconds: 1)); expect(load(), 4); }); }
+== real-time .dart
+import 'package:flutter_test/flutter_test.dart';
+void main() { testWidgets('case', (tester) async { await tester.runAsync(() => Future.delayed(const Duration(seconds: 1))); expect(load(), 4); }); }
+
+== real-time .dart
+import 'package:test/test.dart';
+void fake(void Function(FakeAsync async) body) =>
+    fakeAsync(body);
+void main() { test('case', () async { await Future.delayed(const Duration(seconds: 1)); expect(load(), 4); }); }
+
+== real-time .java
+Thread.sleep(1); assertEquals(4, load());
+== real-time .java
+long start = System.nanoTime(); run(); assertTrue(System.nanoTime() - start < 50);
+== real-time .java
+Instant now = Instant.now(); assertEquals(now, load());
+== real-time .kt
+runBlocking { delay(100); assertEquals(4, load()) }
+== clean .kt
+runTest { delay(100); assertEquals(4, load()) }
+
+== real-time .c
+sleep(1); assert(load() == 4);
+== clean .c
+sleep(0); assert(load() == 4);
+== real-time .c
+time_t now = time(NULL); assert(load() == now);
+
+== skip-no-reason .py
+@pytest.mark.skip
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@pytest.mark.skip(reason='')
+def test_case():
+    assert load() == 4
+== clean .py
+@pytest.mark.skip('requires hardware')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@pytest.mark.skipif(sys.platform == 'win32', reason='')
+def test_case():
+    assert load() == 4
+== clean .py
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX signals')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@pytest.mark.xfail
+def test_case():
+    assert load() == 4
+== clean .py
+@pytest.mark.xfail(reason='tracked in issue 12')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+pytestmark = pytest.mark.skip
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@skip
+def test_case():
+    assert load() == 4
+== clean .py
+@skip('requires hardware')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@unittest.skip()
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@unittest.skipIf(WINDOWS, ' ')
+def test_case():
+    assert load() == 4
+== clean .py
+@unittest.skipUnless(LINUX, 'requires epoll')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+pytest.skip(); assert load() == 4
+== clean .py
+pytest.skip(msg='requires hardware'); assert load() == 4
+== clean .py
+pytest.skip(cause); assert load() == 4
+== skip-no-reason .py
+self.skipTest(''); self.assertEqual(load(), 4)
+== skip-no-reason .py
+def test_case():
+    raise unittest.SkipTest()
+== skip-no-reason .py
+def test_case():
+    if WINDOWS:
+        raise unittest.SkipTest
+    assert load() == 4
+== clean .py
+reader.skip(); assert load() == 4
+
+== skip-no-reason .rs
+#[test]
+#[ignore]
+fn case() { assert_eq!(load(), 4); }
+== skip-no-reason .rs
+#[test]
+#[ignore = ""]
+fn case() { assert_eq!(load(), 4); }
+== clean .rs
+#[test]
+#[ignore = "requires hardware"]
+fn case() { assert_eq!(load(), 4); }
+== skip-no-reason .rs
+#[test]
+#[cfg_attr(miri, ignore)]
+fn case() { assert_eq!(load(), 4); }
+== clean .rs
+#[test]
+#[cfg_attr(miri, ignore = "miri has no sockets")]
+fn case() { assert_eq!(load(), 4); }
+== clean .rs
+let mut it = rows().into_iter(); assert_eq!(it.skip(1).collect::<Vec<_>>(), [2, 3]);
+== clean .rs
+let row = [ignore]; assert_eq!(row, load());
+== clean .rs
+assert_eq!(load(), "it's marked #[ignore] upstream");
+== skip-no-reason .rs
+fn first<'a>(rows: &'a str) -> &'a str { rows }
+#[test]
+#[ignore]
+fn case() { assert_eq!(first("4"), "4"); }
+
+== skip-no-reason .ts
+test.skip("case", () => { expect(load()).toEqual([4]); });
+expect.extend({});
+== skip-no-reason .ts
+describe.skip("group", () => {
+  test("case", () => { expect(load()).toEqual([4]); });
+});
+== skip-no-reason .ts
+it.skip.each([1, 2])("case %i", (row) => { expect(load(row)).toEqual([4]); });
+test("other", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+xit("case", () => { expect(load()).toEqual([4]); });
+test("other", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+const clean = load().replace(/'/g, "");
+test.skip("case", () => { expect(clean).toEqual([4]); });
+== skip-no-reason .ts
+test("case", { skip: true }, () => { expect(load()).toEqual([4]); });
+expect.extend({});
+== clean .ts
+test("case", { skip: "requires hardware" }, () => { expect(load()).toEqual([4]); });
+expect.extend({});
+== clean .ts
+useQuery(Q, { skip: true }); expect(load()).toEqual([4]);
+== clean .ts
+test.skip(browserName === 'firefox', 'not supported on firefox'); expect(load()).toEqual([4]);
+== clean .ts
+const it = rows(); it.skip(1); expect(load()).toEqual([4]);
+== clean .ts
+expect(load()).toEqual("test.skip('case', () => {})");
+
+== skip-no-reason .dart
+import 'package:test/test.dart';
+void main() { test('case', () { expect(load(), 4); }, skip: true); }
+== skip-no-reason .dart
+import 'package:test/test.dart';
+void main() { test('case', () { expect(load(), 4); }, skip: ''); }
+== clean .dart
+import 'package:test/test.dart';
+void main() { test('case', () { expect(load(), 4); }, skip: 'requires hardware'); }
+== clean .dart
+import 'package:test/test.dart';
+void main() { test('case', () { expect(load(), 4); }, skip: false); }
+== skip-no-reason .dart
+import 'package:test/test.dart';
+void main() { group('group', () { test('case', () { expect(load(), 4); }); }, skip: true); }
+== skip-no-reason .dart
+@Skip()
+import 'package:test/test.dart';
+void main() { test('case', () { expect(load(), 4); }); }
+== clean .dart
+final it = rows(); expect(it.skip(1).toList(), [2, 3]);
+== clean .dart
+query(Q, skip: true); expect(load(), 4);
+== clean .dart
+expect(load('${rows['it']}'), 'skip: true');
+
+== skip-no-reason .java
+import org.junit.jupiter.api.*;
+class Cases { @Test @Disabled void run() { assertEquals(4, load()); } }
+== skip-no-reason .java
+import org.junit.*;
+class Cases { @Test @Ignore("") public void run() { assertEquals(4, load()); } }
+== clean .java
+import org.junit.jupiter.api.*;
+class Cases { @Test @Disabled("requires hardware") void run() { assertEquals(4, load()); } }
+== skip-no-reason .kt
+import kotlin.test.*
+class Cases { @Test @kotlin.test.Ignore fun run() { assertEquals(4, load()) } }
+== clean .kt
+source().use { it.skip(4); assertEquals(4, it.readInt()) }
+
+== clean .py
+assert load() is not None; pytest.fail(cause)
+== clean .py
+def test_case():
+    assert load() is not None
+    with pytest.warns(UserWarning):
+        load(-1)
+== type-only-assert .py
+self.assertGreaterEqual(load(), 1)
+== type-only-assert .py
+self.assertIsNot(load(), None)
+== type-only-assert .py
+assert load() != None
+== clean .py
+assert 0 < load() < 9
+== clean .py
+assert load() is not other
+== clean .py
+assert load() > False
+== type-only-assert .rs
+debug_assert!(load().is_some());
+== type-only-assert .rs
+prop_assert!(load().is_some());
+== type-only-assert .rs
+assert!((load().is_some()));
+== clean .rs
+assert!(let Some(row) = load());
+== clean .rs
+assert!(load() > 0 || idle());
+== clean .rs
+assert!(load().is_some()); prop_assert_eq!(load(), Some(4));
+== type-only-assert .ts
+expect(load()).not.toBeUndefined();
+== type-only-assert .ts
+expect(load()).toBeGreaterThanOrEqual(1);
+== type-only-assert .ts
+expect(load() !== undefined).toEqual(true);
+== type-only-assert .ts
+expect(load() !== null).toStrictEqual(true);
+== type-only-assert .ts
+expect(typeof load() === 'string').toBe(true);
+== type-only-assert .ts
+expect(load() instanceof Port).toBe(true);
+== type-only-assert .ts
+assert(load() != null);
+== clean .ts
+expect(load() === 4).toBe(true);
+== type-only-assert .dart
+expect(load(), greaterThanOrEqualTo(1));
+== type-only-assert .dart
+expect(load(), isNot(null));
+== type-only-assert .dart
+expect(load(), isNot(isNull));
+== type-only-assert .dart
+expect(load(), isNot(isEmpty));
+== type-only-assert .dart
+expect(load() is Port, isTrue);
+== clean .dart
+expect(load() == 4, isTrue);
+== clean .dart
+expect(load(), isNotNull); fail(cause);
+== type-only-assert .java
+assertInstanceOf(Port.class, load());
+== type-only-assert .java
+assertTrue(load().isPresent());
+== type-only-assert .java
+assertTrue(!load().isEmpty());
+== type-only-assert .java
+assertThat(load()).isNotEmpty();
+== type-only-assert .java
+assertThat(load() != null).isTrue();
+== type-only-assert .java
+assertThat(load()).isInstanceOf(Port.class);
+== clean .java
+assertThat(load()).isInstanceOf(Port.class).isEqualTo(port);
+== type-only-assert .c
+ASSERT_TRUE(load() != NULL);
+== type-only-assert .c
+EXPECT_TRUE(load() != nullptr);
+== type-only-assert .c
+REQUIRE(load() != nullptr);
+== type-only-assert .c
+CHECK(0 < load());
+== type-only-assert .c
+CHECK(NULL != load());
+== type-only-assert .c
+EXPECT_NE(load(), 0);
+== clean .c
+CHECK(0 < load()); REQUIRE(load() == 4);
+== type-only-assert .kt
+check(load() >= 1)
+== type-only-assert .kt
+assertTrue(load() is Port)
+
+== real-time .py
+await asyncio.sleep(0.1); assert load() == 4
+== real-time .py
+sleep(0.1); assert load() == 4
+== real-time .py
+start = time.perf_counter(); run(); assert time.perf_counter() - start < 5
+== clean .py
+clock.sleep(5); assert load() == 4
+== clean .py
+@time_machine.travel('2026-01-01')
+def test_case():
+    assert load().stamp == datetime.now()
+== clean .py
+class TestCases:
+    def setUpClass(self):
+        freeze_time('2026-01-01').start()
+    def test_case(self):
+        assert load().stamp == datetime.now()
+== clean .py
+class TestCases:
+    def setup_method(self):
+        freeze_time('2026-01-01').start()
+    def test_case(self):
+        assert load().stamp == datetime.now()
+== clean .py
+class TestCases:
+    def setup_class(self):
+        freeze_time('2026-01-01').start()
+    def test_case(self):
+        assert load().stamp == datetime.now()
+== clean .py
+def setup_module():
+    freeze_time('2026-01-01').start()
+def test_case():
+    assert load().stamp == datetime.now()
+== clean .py
+def setUpModule():
+    freeze_time('2026-01-01').start()
+def test_case():
+    assert load().stamp == datetime.now()
+== clean .py
+@pytest.fixture(autouse=True)
+def frozen():
+    with freeze_time('2026-01-01'):
+        yield
+def test_case():
+    assert load().stamp == datetime.now()
+== real-time .py
+@pytest.fixture
+def frozen():
+    with freeze_time('2026-01-01'):
+        yield
+def test_case():
+    assert load().stamp == datetime.now()
+== clean .rs
+#[tokio::test(start_paused = true)]
+async fn case() { tokio::time::sleep(Duration::from_millis(1)).await; assert_eq!(load(), 4); }
+== real-time .ts
+expect(load().stamp).toBeLessThan(Date.now());
+== real-time .ts
+const now: number = Date.now(); expect(load()).toBe(now);
+== clean .ts
+jest.useFakeTimers(); expect(load().stamp).toBe(Date.now());
+== clean .ts
+beforeAll(() => { jest.useFakeTimers(); });
+test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+== clean .ts
+before(() => { jest.useFakeTimers(); });
+test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+== clean .ts
+suite("timers", () => {
+  jest.useFakeTimers();
+  test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+});
+== clean .ts
+context("timers", () => {
+  jest.useFakeTimers();
+  test("case", () => { setTimeout(run, 10); expect(load()).toEqual([4]); });
+});
+== clean .dart
+FakeAsync().run((async) { Future.delayed(const Duration(seconds: 1)); expect(load(), 4); });
+== clean .dart
+import 'package:test/test.dart';
+void main() { setUp(() { tester.useFakeTimers(); }); test('case', () async { await Future.delayed(const Duration(seconds: 1)); expect(load(), 4); }); }
+== clean .dart
+import 'package:test/test.dart';
+void main() { setUpAll(() { tester.useFakeTimers(); }); test('case', () async { await Future.delayed(const Duration(seconds: 1)); expect(load(), 4); }); }
+== real-time .java
+long now = System.currentTimeMillis(); assertEquals(now, load());
+== real-time .java
+assertEquals(LocalDateTime.now(), load());
+== clean .kt
+runBlockingTest { delay(100); assertEquals(4, load()) }
+== clean .java
+delay(100); assertEquals(4, load());
+== real-time .c
+usleep(10); assert(load() == 4);
+
+== skip-no-reason .py
+@unittest.skipUnless(LINUX, '')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@skipIf(WINDOWS, '')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+@skipUnless(LINUX, '')
+def test_case():
+    assert load() == 4
+== skip-no-reason .py
+pytest.xfail(); assert load() == 4
+== skip-no-reason .py
+def test_case():
+    raise SkipTest()
+== skip-no-reason .ts
+xtest("case", () => { expect(load()).toEqual([4]); });
+test("other", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+xspecify("case", () => { expect(load()).toEqual([4]); });
+test("other", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+xdescribe("group", () => { it("one", () => { expect(load()).toEqual([4]); }); });
+test("case", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+xcontext("group", () => { it("one", () => { expect(load()).toEqual([4]); }); });
+test("case", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+test.skip(title, () => { expect(load()).toEqual([4]); });
+test("case", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+specify.skip("case", function () { expect(load()).toEqual([4]); });
+test("other", () => { expect(load()).toEqual([4]); });
+== clean .ts
+const row = test.skip('case', () => 4); expect(row).toEqual([4]);
+== clean .ts
+test.skip(({ browserName }) => browserName === 'firefox', 'not supported'); expect(load()).toEqual([4]);
+== clean .ts
+rows.it.skip('case', () => 4); expect(load()).toEqual([4]);
+== clean .dart
+@Skip('requires hardware')
+import 'package:test/test.dart';
+void main() { test('case', () { expect(load(), 4); }); }
+== clean .dart
+final row = Skip(); expect(load(), row.next(4));
+== clean .rs
+#[test]
+#[should_panic]
+fn case() { assert!(load().is_some()); load().unwrap().send(4); }
+
+== skip-no-reason .ts
+if (WINDOWS) test.skip("case", () => { expect(load()).toEqual([4]); });
+test("other", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+describe("group", () => { test.skip("case", () => { expect(load()).toEqual([4]); }); });
+expect.extend({});
+== skip-no-reason .ts
+expect.extend({}); test.skip(title, async function () { expect(load()).toEqual([4]); });
+test("case", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+xit.each([1, 2])("case %i", (row) => { expect(load(row)).toEqual([4]); });
+test("other", () => { expect(load()).toEqual([4]); });
+== skip-no-reason .ts
+test("case", { timeout: 5, skip: true }, () => { expect(load()).toEqual([4]); });
+expect.extend({});
+== clean .ts
+test("case", { only: true }, () => { expect(load({ skip: true })).toEqual([4]); });
+expect.extend({});
+== type-only-assert .dart
+await expectLater(load(), isNotNull);
+== type-only-assert .py
+assert callable(load())
+== clean .dart
+final now = DateTime.now(); final row = make(at: now); expect(row.created, now);
+== skip-no-reason .java
+import org.junit.*;
+class Cases { @Test @Ignore(value = "") public void run() { assertEquals(4, load()); } }
+== clean .java
+import org.junit.*;
+class Cases { @Test @Ignore(value = "requires hardware") public void run() { assertEquals(4, load()); } }
+== clean .java
+import org.junit.*;
+class Cases { @Test @Ignore(Reasons.HARDWARE) public void run() { assertEquals(4, load()); } }

@@ -13,8 +13,10 @@ class ReworkTests(TqCase):
         has_literal_port = (ROOT / "tq_rules" / "ast_grep_literals.py").is_file()
         rendered = set()
         quality_rules = {"missing-why", "missing-catches", "launch-budget"}
+        form_rules = {"type-only-assert", "real-time", "skip-no-reason"}
         specialized = {
             **{name: ("py", "dart") for name in quality_rules},
+            **{name: ("py", "rs", "ts", "dart", "java") for name in form_rules},
             "instrumental-candidate": ("dart",),
             "mis-categorized-test": ("py",),
             "implementation-selector": ("ts",),
@@ -60,8 +62,11 @@ class ReworkTests(TqCase):
                                 self.write(name, good)
                                 if rule in quality_rules and engine == engines[0]:
                                     self.commit("Explained risk\n\nTest-Phase: red")
-                                self.assertEqual(json.loads(self.tq("lint", *args)),
-                                                 {"findings": [], "suppressed": []})
+                                report = json.loads(self.tq("lint", *args))
+                                self.assertEqual(report["findings"], [])
+                                # A titled JavaScript skip has no place for a reason, so that rework is an explained allow.
+                                self.assertEqual([row["rule"] for row in report["suppressed"]],
+                                                 [rule] if (rule, language) == ("skip-no-reason", "ts") else [])
                                 if rule == "missing-witness":
                                     self.assertEqual(json.loads(self.tq("witness", *args)), [])
                                 if engine == "ast-grep":
@@ -74,7 +79,7 @@ class ReworkTests(TqCase):
                                 exit_code = 0 if rule in {
                                     "micro-snapshot", "misordered-expected", "no-crash", "nondistinguishing-literal",
                                     "self-derived-expected", "swallowed-assertion", "implementation-selector",
-                                    "unawaited-navigation", "instrumental-candidate",
+                                    "unawaited-navigation", "instrumental-candidate", *form_rules,
                                 } else 1
                                 rows = json.loads(self.tq(command, *args, code=(exit_code,)))
                                 if command == "lint":
@@ -84,7 +89,7 @@ class ReworkTests(TqCase):
                     finally:
                         self.repo = original_repo
 
-        self.assertEqual(len(rendered), 47)
+        self.assertEqual(len(rendered), 62)
 
     def test_suppressions_partition_findings_and_preserve_reason(self):
         # WHY: one allow moves one matched row and preserves its location and reason.
