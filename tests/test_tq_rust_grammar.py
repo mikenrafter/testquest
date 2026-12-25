@@ -97,7 +97,7 @@ class RustGrammarFailsClosed(TqCase):
         self.git("init", "-q")
         self.write("fixture.rs", "fn broken( {\n")
         self.commit("fixture")
-        self.write("bad.rs", SELF_COMPARE)
+        self.write("bad.rs", SELF_COMPARE.replace("fn t() {", "fn t() { // why: isolate changed-file selection"))
         self.assertEqual([row[:3] for row in self.since_rows("ast-grep")], [("bad.rs", 3, "self-compare")])
 
     def test_catches_reports_an_unrelated_unreadable_rust_file_as_advisory(self):
