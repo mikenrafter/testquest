@@ -1,4 +1,4 @@
-"""Rationale and fault annotations owned by Python and Dart test declarations."""
+"""Rationale and fault annotations owned by Python, Dart and Rust test declarations."""
 
 import ast
 import textwrap

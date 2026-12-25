@@ -156,9 +156,9 @@ class TestVersion:
         return {"test": self.test, "hash": self.hash}
 
 
-def inventory(repository, files):
+def inventory(repository, files, *, require_parse=True):
     versions = {}
-    for path, tests, comments, lines in scan_blobs(repository, files):
+    for path, tests, comments, lines in scan_blobs(repository, files, require_parse=require_parse):
         for test in tests:
             name = f"{path}::{test.qualified}"
             from .quality_notes import annotations
@@ -220,7 +220,7 @@ def commits(repository, base, head, *, first_parent=False):
                build_loop.strip() or None)
 
 
-def versions_in_commit(repository, commit, parents, *, suffixes=None):
+def versions_in_commit(repository, commit, parents, *, suffixes=None, require_parse=True):
     def included(path):
         return path.suffix in suffixes if suffixes is not None else source_path(path)
 
@@ -233,7 +233,7 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None):
                 path = Path(os.fsdecode(name))
                 if included(path) and (blob := repo.regular_blob(mode, blob)):
                     files[path] = blob
-        return {}, inventory(repository, files), {}
+        return {}, inventory(repository, files, require_parse=require_parse), {}
     before, after, moves = {}, {}, {}
     for old, new, old_blob, new_blob in repo.differences(repository, parents[0], commit, renames=True):
         if old_blob and included(old):
@@ -242,7 +242,8 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None):
             after[new] = new_blob
         if old != new:
             moves[old] = new
-    return inventory(repository, before), inventory(repository, after), moves
+    return (inventory(repository, before, require_parse=require_parse),
+            inventory(repository, after, require_parse=require_parse), moves)
 
 
 def commit_generations(repository, base, head):

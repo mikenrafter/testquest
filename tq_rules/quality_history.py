@@ -7,7 +7,7 @@ from .quality_notes import annotations, words
 from .rules import RULES
 from .source import finding
 
-QUALITY_SUFFIXES = frozenset({'.py', '.dart'})
+QUALITY_SUFFIXES = frozenset({'.py', '.dart', '.rs'})
 
 RULE_NAMES = ('missing-why', 'missing-catches', 'launch-budget')
 
@@ -22,7 +22,8 @@ class QualityHistory:
         for order, (commit, _, _, phase, _, _) in enumerate(
                 history.commits(repository, selection.ref, 'HEAD', first_parent=True)):
             parents = repo.git(repository, 'rev-list', '--parents', '-n', '1', commit).decode().split()[1:]
-            before, after, moves = history.versions_in_commit(repository, commit, parents, suffixes=QUALITY_SUFFIXES)
+            before, after, moves = history.versions_in_commit(repository, commit, parents, suffixes=QUALITY_SUFFIXES,
+                                                               require_parse=False)
             for old, new in history.compare(before, after, moves):
                 if old is None:
                     if new.test not in legacy:
@@ -41,7 +42,7 @@ class QualityHistory:
         from .source import scan_paths
 
         paths = [repository / path for path in selection.changed.keys() | selection.untracked
-                 if path.suffix in EXTENDED_LANGUAGES and path.suffix not in {'.py', '.dart', '.rs'}
+                 if path.suffix in EXTENDED_LANGUAGES and path.suffix not in QUALITY_SUFFIXES
                  and (repository / path).is_file()]
         if paths:
             from .ast_grep_lint import parse
