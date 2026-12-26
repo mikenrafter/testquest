@@ -57,6 +57,25 @@ class JvmQualityTests(TqCase):
         self.assertEqual([(Path(r["path"]).name, r["rule"]) for r in result["findings"]],
                          [("Broken.kt", "parse-error"), ("Unparsed.kt", "parse-error")])
 
+    def test_mixed_ledger_keeps_python_findings_with_unreadable_kotlin(self):
+        # why: a JVM grammar gap must not discard another language's evidence.
+        # catches: aborting record or lint before persisting Python tests
+        self.write("test_a.py", "def test_a():\n    assert True\n")
+        self.write("Product.kt", "val e = failure<Exception> { open() }\n")
+        self.commit("Mixed tests\n\nTest-Phase: red")
+        local, shared = self.scratch / "local.jsonl", self.scratch / "shared.jsonl"
+        args = ("--ledger", local, "--global-ledger", shared)
+        output = self.tq("log", "record", "--since", self.base, *args, code=(3,))
+        self.assertIn("inconclusive", output)
+        events = [json.loads(line) for line in local.read_text().splitlines()]
+        self.assertTrue(any(e["event"] == "born" and e["test"] == "test_a.py::test_a" for e in events))
+        result = json.loads(self.tq("log", "lint", "--since", self.base, "--json", *args, code=(1,)))
+        self.assertTrue(any(r["rule"] == "const-truth" and r["path"].endswith("test_a.py")
+                            for r in result["findings"]))
+        self.assertTrue(any(r["rule"] == "parse-error" for r in result["findings"]))
+        events = [json.loads(line) for line in local.read_text().splitlines()]
+        self.assertTrue(any(e["event"] == "lint" and e["test"] == "test_a.py::test_a" for e in events))
+
     def test_catches_discovers_jvm_notes_by_default(self):
         # why: the normal catches command must list JVM notes outside function bodies.
         # catches: a JVM test suite silently returning an empty catches list

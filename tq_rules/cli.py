@@ -187,7 +187,11 @@ def run_log(options, parser):
 
     log = ledger.RepositoryLedger(local.path, shared.path, repository, main)
     if command == "record":
-        log.update(lambda existing: ledger.record(repository, main.name, options.since, existing))
+        diagnostics = []
+        log.update(lambda existing: ledger.record(repository, main.name, options.since, existing,
+                                                  diagnostics=diagnostics))
+        return print_findings([], False, suppressed=[], skipped=[
+            dict(rule="history", path=row["path"], reason=row["message"]) for row in diagnostics])
     elif command == "lint":
         select = history.ChangedTests(repository, options.since, parser=parser)
         owners = {}

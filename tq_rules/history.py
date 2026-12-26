@@ -58,7 +58,7 @@ def read_blobs(repository, blobs):
     return result
 
 
-def scan_blobs(repository, files, *, require_parse=True, parser=None):
+def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_errors=None):
     """Read Git blobs into an isolated scan directory and return tests with their source."""
     blobs = read_blobs(repository, list(files.values()))
     with tempfile.TemporaryDirectory(prefix="tq-history-") as directory:
@@ -71,9 +71,14 @@ def scan_blobs(repository, files, *, require_parse=True, parser=None):
         for path, tests, comments in scan_paths([base / path for path in files], errors, inventory=True, parser=parser):
             if tests:
                 yield path.relative_to(base), tests, comments, read_source(path).splitlines()
-        if errors and require_parse:
-            row = errors[0]
-            relative = Path(row["path"]).relative_to(base)
+        for row in errors:
+            row["path"] = str(Path(row["path"]).relative_to(base))
+        if parse_errors is not None:
+            parse_errors.extend(errors)
+        fatal = [row for row in errors if parse_errors is None or Path(row["path"]).suffix not in {".kt", ".kts", ".java"}]
+        if fatal and require_parse:
+            row = fatal[0]
+            relative = Path(row["path"])
             raise ValueError(f'Unable to inventory {relative}:{row["line"]}: {row["message"]}')
 
 
@@ -156,9 +161,9 @@ class TestVersion:
         return {"test": self.test, "hash": self.hash}
 
 
-def inventory(repository, files, *, require_parse=True):
+def inventory(repository, files, *, require_parse=True, parse_errors=None):
     versions = {}
-    for path, tests, comments, lines in scan_blobs(repository, files, require_parse=require_parse):
+    for path, tests, comments, lines in scan_blobs(repository, files, require_parse=require_parse, parse_errors=parse_errors):
         for test in tests:
             name = f"{path}::{test.qualified}"
             from .quality_notes import annotations
@@ -220,7 +225,7 @@ def commits(repository, base, head, *, first_parent=False):
                build_loop.strip() or None)
 
 
-def versions_in_commit(repository, commit, parents, *, suffixes=None, require_parse=True):
+def versions_in_commit(repository, commit, parents, *, suffixes=None, require_parse=True, parse_errors=None):
     def included(path):
         return path.suffix in suffixes if suffixes is not None else source_path(path)
 
@@ -233,7 +238,7 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
                 path = Path(os.fsdecode(name))
                 if included(path) and (blob := repo.regular_blob(mode, blob)):
                     files[path] = blob
-        return {}, inventory(repository, files, require_parse=require_parse), {}
+        return {}, inventory(repository, files, require_parse=require_parse, parse_errors=parse_errors), {}
     before, after, moves = {}, {}, {}
     for old, new, old_blob, new_blob in repo.differences(repository, parents[0], commit, renames=True):
         if old_blob and included(old):
@@ -242,8 +247,8 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
             after[new] = new_blob
         if old != new:
             moves[old] = new
-    return (inventory(repository, before, require_parse=require_parse),
-            inventory(repository, after, require_parse=require_parse), moves)
+    return (inventory(repository, before, require_parse=require_parse, parse_errors=parse_errors),
+            inventory(repository, after, require_parse=require_parse, parse_errors=parse_errors), moves)
 
 
 def commit_generations(repository, base, head):

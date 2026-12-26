@@ -22,6 +22,8 @@ EFFECT_VERBS = {"prints", "writes", "sends", "truncates", "rejects", "retries", 
 EFFECT_CONTEXTS = ("_after_", "_before_", "_when_", "_while_", "_without_")
 
 
+from pathlib import Path
+
 def letter_runs(text):
     normalized = text.translate(LOWER_LETTERS).lower()
     return [(letters, "".join(run)) for letters, run in groupby(normalized, WORD_LETTERS.__contains__)]
@@ -474,8 +476,9 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
             if owners is not None:
                 owners[row["path"], row["line"]] = owner
 
-    if owners is not None and scan_errors:
-        error = scan_errors[0]
+    fatal_errors = [row for row in scan_errors if Path(row["path"]).suffix not in {".kt", ".kts", ".java"}]
+    if owners is not None and fatal_errors:
+        error = fatal_errors[0]
         raise ValueError(f'{error["path"]}:{error["line"]}: {error["message"]}')
     findings, suppressed = [], []
     for row in sorted(rows + scan_errors, key=lambda row: (row["path"], row["line"], row["rule"])):
