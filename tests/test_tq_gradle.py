@@ -154,6 +154,23 @@ class JvmQualityTests(TqCase):
         self.commit("Unreadable JVM pin candidate")
         self.tq("catches", code=(2,))
 
+    def test_jvm_notes_before_annotations_and_inside_kdoc_belong_to_test(self):
+        # why: annotations and KDoc are one declaration header for note ownership.
+        # catches: starting at Test instead of the first annotation or skipping block terminators
+        headers = (
+            '// why: pins output\n// catches: wrong constant\n@DisplayName("q")\n@Test',
+            '/**\n * why: pins output\n *\n * catches: wrong constant\n */\n@Test',
+        )
+        for header in headers:
+            with self.subTest(header=header):
+                self.write("Notes.kt", 'import org.junit.jupiter.api.Test\n'
+                           'import org.junit.jupiter.api.DisplayName\n'
+                           'import org.junit.jupiter.api.Assertions.assertEquals\nclass Notes {\n' +
+                           header + '\nfun value() { assertEquals(37, actual()) }\n}\n')
+                self.commit("Noted test\n\nTest-Phase: red")
+                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0,)))
+                self.assertEqual(result["findings"], [])
+
 
 class GradleReplayTests(TqCase):
     def setUp(self):

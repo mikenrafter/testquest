@@ -1151,7 +1151,7 @@ class File:
                     and target.text().split(".", 1)[0] != "None"
                     and not target.text().endswith(("None.class", "None::class"))
                     for entry in query(test_annotation, "value_argument" if kotlin else "element_value_pair"))
-                test = make_test(title, namespace, line(test_annotation), body)
+                test = make_test(title, namespace, line(node), body)
                 class_name = "$".join(namespace)
                 test.identifier = ".".join(part for part in (self.package, class_name, title) if part)
                 yield test, body, ignored, expected_exception
@@ -1199,7 +1199,7 @@ def comments(syntax):
         content = raw[2:-2] if raw.startswith("/*") else raw[2:]
         for index, entry in enumerate(content.splitlines()):
             text = entry.strip().removeprefix("*").strip().removeprefix("#").strip()
-            if text:
+            if text or raw.startswith("/*"):
                 yield Comment(site.line + index + 1, site.column if index == 0 else len(entry) - len(entry.lstrip()),
                               text, standalone or index > 0)
 
