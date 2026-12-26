@@ -400,3 +400,11 @@ class GradleReplayTests(TqCase):
         with patch.object(pinned_mutants, "apply", raised), self.assertRaisesRegex(OSError, "apply interrupted"):
             self.replay()
         self.assertEqual(product.read_bytes(), original)
+
+    def test_gradle_attributes_coroutine_frames_to_the_written_assertion(self):
+        # why: runTest assertions execute in a synthetic continuation for the selected method.
+        # catches: rejecting invokeSuspend or accepting another coroutine's assertion
+        self.assertEqual(self.run_case("coroutine").outcome, "assertion")
+        for mode in ("coroutine-wrong-method", "coroutine-wrong-site"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_case(mode).outcome, "error")

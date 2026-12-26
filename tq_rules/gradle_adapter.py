@@ -116,7 +116,10 @@ def run(argv, directory, path, selector, environment):
             if not frames:
                 return "error", "Gradle assertion has no attributable source frame."
             owner, function, filename, number = frames[0]
-            if (owner != class_name or function != method or filename != path.name
+            direct = owner == class_name and function == method
+            continuation = (function == "invokeSuspend" and owner.startswith(class_name + "$" + method + "$")
+                            and all(part.isdecimal() for part in owner[len(class_name + "$" + method + "$"):].split("$")))
+            if (not (direct or continuation) or filename != path.name
                     or int(number) not in assertion_sites(directory, path, selector)):
                 return "error", "Gradle failure is not at a written assertion in the selected test. " + detail
             return "assertion", detail
