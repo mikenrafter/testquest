@@ -15,6 +15,8 @@ ASSERTIONS = {"java.lang.AssertionError", "org.junit.ComparisonFailure",
 FRAMEWORKS = ("org.junit.", "org.junit.jupiter.", "org.opentest4j.", "kotlin.test.", "io.kotest.")
 
 
+import shlex
+
 def task_name(value):
     parts = value.removeprefix(":").split(":")
     return not value.startswith("-") and all(
@@ -146,7 +148,9 @@ def replay_pins(base, files, tests, template, environment, *, inventory=False):
                 status, detail = "error", f"Unknown or ambiguous JVM test: {name}"
                 if len(matches) == 1:
                     test_path, test = matches[0]
-                    runner = Runner(template or command(test_path))
+                    gradle_template = template if any(Path(part).name in {"gradle", "gradlew", "gradlew.bat"}
+                                                       for part in shlex.split(template or "")) else None
+                    runner = Runner(gradle_template or command(test_path))
                     clean = runner.run(base, test_path, test.identifier)
                     if clean.outcome != "pass":
                         detail = "Baseline did not pass. " + clean.detail

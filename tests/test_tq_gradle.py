@@ -133,6 +133,31 @@ class JvmQualityTests(TqCase):
         self.assertTrue(any(r["rule"] == "no-assert" for r in result["findings"]))
         self.assertTrue(any("unreadable JVM history" in r["reason"] for r in result.get("skipped", [])))
 
+    def test_jvm_notes_before_annotations_and_inside_kdoc_belong_to_test(self):
+        # why: annotations and KDoc are one declaration header for note ownership.
+        # catches: starting at Test instead of the first annotation or skipping block terminators
+        headers = (
+            '// why: pins output\n// catches: wrong constant\n@DisplayName("q")\n@Test',
+            '/**\n * why: pins output\n *\n * catches: wrong constant\n */\n@Test',
+        )
+        for header in headers:
+            with self.subTest(header=header):
+                self.write("Notes.kt", 'import org.junit.jupiter.api.Test\n'
+                           'import org.junit.jupiter.api.DisplayName\n'
+                           'import org.junit.jupiter.api.Assertions.assertEquals\nclass Notes {\n' +
+                           header + '\nfun value() { assertEquals(37, actual()) }\n}\n')
+                self.commit("Noted test\n\nTest-Phase: red")
+                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0,)))
+                self.assertEqual(result["findings"], [])
+
+    def test_unreadable_production_diagnostic_names_its_scope(self):
+        # why: a grammar limitation in product code must explain which scope is inconclusive.
+        # catches: presenting a production parse error as an unqualified test failure
+        self.write("Product.kt", "val e = failure<Exception> { open() }\n")
+        self.commit("Product syntax")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertIn("production code", result["findings"][0]["message"])
+
     def test_catches_discovers_jvm_notes_by_default(self):
         # why: the normal catches command must list JVM notes outside function bodies.
         # catches: a JVM test suite silently returning an empty catches list
@@ -153,23 +178,6 @@ class JvmQualityTests(TqCase):
         self.write("Broken.kt", "// tq-mutant placeholder\nclass Broken { @Test fun (\n")
         self.commit("Unreadable JVM pin candidate")
         self.tq("catches", code=(2,))
-
-    def test_jvm_notes_before_annotations_and_inside_kdoc_belong_to_test(self):
-        # why: annotations and KDoc are one declaration header for note ownership.
-        # catches: starting at Test instead of the first annotation or skipping block terminators
-        headers = (
-            '// why: pins output\n// catches: wrong constant\n@DisplayName("q")\n@Test',
-            '/**\n * why: pins output\n *\n * catches: wrong constant\n */\n@Test',
-        )
-        for header in headers:
-            with self.subTest(header=header):
-                self.write("Notes.kt", 'import org.junit.jupiter.api.Test\n'
-                           'import org.junit.jupiter.api.DisplayName\n'
-                           'import org.junit.jupiter.api.Assertions.assertEquals\nclass Notes {\n' +
-                           header + '\nfun value() { assertEquals(37, actual()) }\n}\n')
-                self.commit("Noted test\n\nTest-Phase: red")
-                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0,)))
-                self.assertEqual(result["findings"], [])
 
 
 class GradleReplayTests(TqCase):
@@ -343,6 +351,14 @@ class GradleReplayTests(TqCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.run_case(mode).outcome, "error")
 
+    def test_gradle_attributes_coroutine_frames_to_the_written_assertion(self):
+        # why: runTest assertions execute in a synthetic continuation for the selected method.
+        # catches: rejecting invokeSuspend or accepting another coroutine's assertion
+        self.assertEqual(self.run_case("coroutine").outcome, "assertion")
+        for mode in ("coroutine-wrong-method", "coroutine-wrong-site"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_case(mode).outcome, "error")
+
     def test_gradle_passes_timeout_and_disables_build_cache(self):
         # why: replay cannot reuse cached outcomes or wait without its configured bound.
         # catches: omitting the timeout or the no-build-cache flag
@@ -418,10 +434,10 @@ class GradleReplayTests(TqCase):
             self.replay()
         self.assertEqual(product.read_bytes(), original)
 
-    def test_gradle_attributes_coroutine_frames_to_the_written_assertion(self):
-        # why: runTest assertions execute in a synthetic continuation for the selected method.
-        # catches: rejecting invokeSuspend or accepting another coroutine's assertion
-        self.assertEqual(self.run_case("coroutine").outcome, "assertion")
-        for mode in ("coroutine-wrong-method", "coroutine-wrong-site"):
-            with self.subTest(mode=mode):
-                self.assertEqual(self.run_case(mode).outcome, "error")
+    def test_jvm_pin_uses_gradle_default_for_another_languages_command(self):
+        # why: a mixed-language command override must not route JVM pins to unittest.
+        # catches: applying a Python command template to Gradle-only replay
+        self.pin()
+        self.commit("Pinned JVM fault")
+        rows = json.loads(self.tq("catches", "--cmd", "python3 -m unittest {test}", "--json", code=(0,)))
+        self.assertEqual([row["status"] for row in rows], ["red"])

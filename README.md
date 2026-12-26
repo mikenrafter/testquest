@@ -113,8 +113,8 @@ test failures. C replay is supported by `tq catches`, not the slice runner.
 The default scanner discovers JUnit 4, JUnit 5, `kotlin.test` and supported
 Kotest registrations in `.kt`, `.kts` and `.java` files. With `--since`, they
 receive `missing-why`, `missing-catches` and `launch-budget` checks. Put
-`// why:` and `// catches:` immediately above the test annotation or registration,
-or inside the test body. Unreadable JVM syntax produces a gating `parse-error`
+`// why:` and `// catches:` above the first annotation or registration, inside a
+KDoc block above it, or inside the test body. Unreadable JVM syntax produces a gating `parse-error`
 with an inconclusive message.
 
 `tq catches --json` lists those notes. A description without a `[patch: PATH]`
@@ -133,7 +133,9 @@ forces tasks to rerun with the build cache disabled and clears that task's old
 JUnit XML reports.
 
 Replay requires a passing baseline, exactly one matching test result, and an
-assertion failure at a written assertion in that test's source. Compilation
+assertion failure at a written assertion in that test's source. Kotlin `runTest`
+continuation frames count when their owner names the selected method and their
+file and line identify its written assertion. Compilation
 failures, skipped tests, missing reports, product crashes and assertions in
 product code produce errors. Standard `module/src/...` layouts and
 `module/build/test-results/TASK/TEST-*.xml` reports are supported. Custom build
@@ -142,8 +144,10 @@ and arbitrary wrappers can remain inconclusive. The replay copies restore
 mutated source even when verification fails; the original checkout is never
 mutated.
 
-`tq log kill` records JVM kills too. Supply its Gradle command explicitly with
-`--cmd`; its default remains the Python unittest command.
+`tq log kill` records JVM kills too. JVM inline pins use the Gradle default when
+`--cmd` names another language's runner, including the default Python command.
+A direct Gradle `--cmd` overrides it. Patch-based replay still uses the supplied
+command.
 
 ### Walk-through
 
