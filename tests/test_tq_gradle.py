@@ -160,32 +160,67 @@ class GradleReplayTests(TqCase):
         super().setUp()
         self.git("init", "-q")
         self.path = Path("app/src/test/kotlin/example/ValueTest.kt")
-        self.write(str(self.path), "package example\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass ValueTest {\n@Test fun value() { assertEquals(37, product()) }\n}\n")
+        self.write(str(self.path), "package example\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass ValueTest {\n@Test fun value() { assertEquals(37, product()) }\n@Test fun second() { assertEquals(37, product()) }\n}\n")
         self.write("app/src/main/kotlin/example/Product.kt", "fun product() = 37\n")
-        script = self.write("gradlew", '''
+        script = self.write("gradlew", r'''
             import json
             from pathlib import Path
             import sys
+            import time
             from xml.sax.saxutils import escape
             args = sys.argv[1:]
             Path("invocation.json").write_text(json.dumps(args))
             mode = Path("mode").read_text().strip() if Path("mode").exists() else "auto"
             broken = "= 41" in Path("app/src/main/kotlin/example/Product.kt").read_text().splitlines()[-1]
+            with Path("observations.jsonl").open("a") as stream:
+                stream.write(json.dumps({"broken": broken, "args": args}) + "\n")
             if mode == "compile":
                 print("Compilation failed")
                 sys.exit(1)
             if mode == "missing":
                 sys.exit(0)
-            name = "other" if mode == "wrong-test" else "value"
+            if mode == "timeout" and broken:
+                time.sleep(3)
+            selector = args[args.index("--tests") + 1]
+            owner, method = selector.rsplit(".", 1)
+            name = "other" if mode == "wrong-test" else method
             failure = ""
-            if broken or mode in {"assertion", "runtime", "product-assertion"}:
+            failing = broken or mode in {"assertion", "runtime", "product-assertion", "not-assertion-site",
+                "wrong-owner", "wrong-method", "exit-zero-failure", "coroutine", "coroutine-wrong-method",
+                "coroutine-wrong-site"}
+            if failing:
                 kind = "java.lang.IllegalStateException" if mode == "runtime" else "java.lang.AssertionError"
-                site = "Product.kt:1" if mode == "product-assertion" else "ValueTest.kt:5"
-                failure = '<failure type="' + kind + '">' + escape("expected 37 but was 41\\n\\tat example.ValueTest.value(" + site + ")") + '</failure>'
-            report = Path("app/build/test-results/testDebugUnitTest/TEST-example.ValueTest.xml")
+                line = 6 if method == "second" else 5
+                site = "Product.kt:1" if mode == "product-assertion" else "ValueTest.kt:" + str(line)
+                frame_owner, frame_method = owner, method
+                if mode == "wrong-owner":
+                    frame_owner = "example.OtherTest"
+                if mode == "wrong-method":
+                    frame_method = "helper"
+                if mode == "not-assertion-site":
+                    site = "ValueTest.kt:4"
+                if mode.startswith("coroutine"):
+                    frame_owner += "$" + ("other" if mode == "coroutine-wrong-method" else method) + "$1"
+                    frame_method = "invokeSuspend"
+                    if mode == "coroutine-wrong-site":
+                        site = "ValueTest.kt:4"
+                detail = "expected 37 but was 41\n\tat " + frame_owner + "." + frame_method + "(" + site + ")"
+                failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
+            if mode == "skipped":
+                failure = "<skipped/>"
+            if mode == "errored":
+                failure = '<error type="java.lang.Exception">fixture failure</error>'
+            case = '<testcase classname="' + owner + '" name="' + name + '">' + failure + '</testcase>'
+            task = next(a for a in args if a.startswith(":"))
+            report = Path(*task.strip(":").split(":")[:-1], "build", "test-results",
+                          task.rsplit(":", 1)[-1], "TEST-example.ValueTest.xml")
             report.parent.mkdir(parents=True, exist_ok=True)
-            report.write_text('<testsuite tests="1"><testcase classname="example.ValueTest" name="' + name + '">' + failure + '</testcase></testsuite>')
-            sys.exit(1 if failure else 0)
+            report.write_text('<testsuite>' + case * (2 if mode == "duplicate-case" else 1) + '</testsuite>')
+            if mode == "exit-zero-failure":
+                sys.exit(0)
+            if mode == "exit-one-pass":
+                sys.exit(1)
+            sys.exit(1 if failing else 0)
         ''')
         script.write_text("#!" + sys.executable + "\n" + script.read_text())
         script.chmod(0o755)
@@ -244,3 +279,124 @@ class GradleReplayTests(TqCase):
         self.tq("log", "kill", "--cmd", "./gradlew :app:testDebugUnitTest --tests {test}",
                 "--ledger", local, "--global-ledger", global_path, code=(2,))
         self.assertEqual(len(local.read_text().splitlines()), 1)
+
+    def pin(self, killers="example.ValueTest.value"):
+        return self.write("app/src/main/kotlin/example/Product.kt",
+                          "// tq-mutant M-1 constant assumes=A-1 killed-by=" + killers +
+                          "\n// | fun product() = 41\nfun product() = 37\n")
+
+    def replay(self):
+        from tq_rules import gradle_adapter
+        from tq_rules.source import scan_paths
+        tests = [(path.relative_to(self.repo), test)
+                 for path, found, _ in scan_paths([self.repo / self.path], [], inventory=True)
+                 for test in found]
+        product = Path("app/src/main/kotlin/example/Product.kt")
+        return gradle_adapter.replay_pins(self.repo, [product], tests, None, {})
+
+    def test_gradle_rejects_failed_baseline(self):
+        # why: a mutant is killed only when its named test passed before the edit.
+        # catches: crediting a pre-existing assertion failure
+        self.pin()
+        self.write("mode", "assertion")
+        rows = self.replay()
+        self.assertEqual(rows[0]["status"], "error")
+        self.assertIn("Baseline did not pass", rows[0]["detail"])
+
+    def test_gradle_rejects_skipped_errored_and_inconsistent_reports(self):
+        # why: XML and the process must agree on one executed test.
+        # catches: skipped cases, duplicate XML and contradictory exit status
+        for mode in ("skipped", "errored", "exit-zero-failure", "exit-one-pass", "duplicate-case"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_case(mode).outcome, "error")
+
+    def test_gradle_binds_task_to_selected_module(self):
+        # why: matching test names in another module do not identify the selected source.
+        # catches: accepting a report from a different Gradle module
+        from tq_rules.test_runner import Runner
+        result = Runner("./gradlew :other:testDebugUnitTest --tests {test}").run(
+            self.repo, self.path, "example.ValueTest.value")
+        self.assertEqual(result.outcome, "error")
+        self.assertIn("source module", result.detail)
+
+    def test_gradle_requires_written_site_and_exact_owner_and_method(self):
+        # why: file and line alone cannot attribute an assertion to its selected test.
+        # catches: non-assertion lines and another owner's or helper method's frames
+        for mode in ("not-assertion-site", "wrong-owner", "wrong-method"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_case(mode).outcome, "error")
+
+    def test_gradle_passes_timeout_and_disables_build_cache(self):
+        # why: replay cannot reuse cached outcomes or wait without its configured bound.
+        # catches: omitting the timeout or the no-build-cache flag
+        import os
+        import subprocess
+        from unittest.mock import patch
+        from tq_rules import gradle_adapter
+        report = self.repo / "app/build/test-results/testDebugUnitTest/TEST-value.xml"
+        def invoke(argv, directory, environment, **kwargs):
+            self.assertEqual(kwargs.get("timeout"), 7)
+            self.assertIn("--no-build-cache", argv)
+            self.assertIn("--rerun-tasks", argv)
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text('<testsuite><testcase classname="example.ValueTest" name="value"/></testsuite>')
+            return subprocess.CompletedProcess(argv, 0, "", ""), ""
+        with patch.dict(os.environ, {"TQ_GRADLE_TIMEOUT": "7"}), patch.object(gradle_adapter.catches, "invoke", invoke):
+            self.assertEqual(self.run_case("auto").outcome, "pass")
+
+    def test_gradle_rejects_ambiguous_pin_test_and_duplicate_pin_ids(self):
+        # why: pin identities and named test identities must both be unique.
+        # catches: choosing the first matching test or running a duplicate pin twice
+        from tq_rules import gradle_adapter
+        from tq_rules.source import scan_paths
+        self.pin("value")
+        self.write("app/src/test/kotlin/example/OtherTest.kt",
+                   "package example\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\n"
+                   "class OtherTest { @Test fun value() { assertEquals(37, product()) } }\n")
+        tests = [(path.relative_to(self.repo), test)
+                 for path, found, _ in scan_paths([self.repo / self.path, self.repo / "app/src/test/kotlin/example/OtherTest.kt"], [], inventory=True)
+                 for test in found]
+        product = Path("app/src/main/kotlin/example/Product.kt")
+        rows = gradle_adapter.replay_pins(self.repo, [product], tests, None, {})
+        self.assertEqual(rows[0]["status"], "error")
+        self.assertIn("ambiguous", rows[0]["detail"])
+        self.pin()
+        self.write("app/src/main/kotlin/example/Other.kt",
+                   "// tq-mutant M-1 constant assumes=A-1 killed-by=example.ValueTest.value\n"
+                   "// | fun other() = 41\nfun other() = 37\n")
+        with self.assertRaisesRegex(ValueError, "Duplicate mutant M-1"):
+            gradle_adapter.replay_pins(self.repo, [product, Path("app/src/main/kotlin/example/Other.kt")], tests, None, {})
+
+    def test_gradle_restores_before_each_killers_baseline(self):
+        # why: the second killer needs the original product as its independent baseline.
+        # catches: omitting restoration between killers
+        product = self.pin("example.ValueTest.value,example.ValueTest.second")
+        original = product.read_bytes()
+        rows = self.replay()
+        self.assertEqual([r["status"] for r in rows], ["red", "red"])
+        observations = [json.loads(line) for line in (self.repo / "observations.jsonl").read_text().splitlines()]
+        self.assertEqual([r["broken"] for r in observations], [False, True, False, True])
+        self.assertEqual(product.read_bytes(), original)
+
+    def test_gradle_restores_after_timeout_and_raised_apply(self):
+        # why: abnormal mutant termination must restore bytes as well as successful replay.
+        # catches: restoring only after a successful mutant run
+        import os
+        from unittest.mock import patch
+        from tq_rules import pinned_mutants
+        product = self.pin()
+        original = product.read_bytes()
+        self.write("mode", "timeout")
+        with patch.dict(os.environ, {"TQ_GRADLE_TIMEOUT": "1"}):
+            rows = self.replay()
+        self.assertEqual(rows[0]["status"], "error")
+        self.assertIn("timed out", rows[0]["detail"].lower())
+        self.assertEqual(product.read_bytes(), original)
+        apply = pinned_mutants.apply
+        def raised(base, pin):
+            apply(base, pin)
+            raise OSError("apply interrupted after writing")
+        self.write("mode", "auto")
+        with patch.object(pinned_mutants, "apply", raised), self.assertRaisesRegex(OSError, "apply interrupted"):
+            self.replay()
+        self.assertEqual(product.read_bytes(), original)
