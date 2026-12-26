@@ -1,6 +1,6 @@
 # Rules reference
 
-`tq lint` checks Python and Rust test files. The ast-grep engine also scans TypeScript, JavaScript, Dart, Kotlin, and Java. `tq witness` checks that conditional tests reach the case they claim to verify.
+`tq lint` checks Python, Rust, Dart, Kotlin and Java test files by default. The ast-grep engine also scans TypeScript, JavaScript and C. `tq witness` checks that conditional tests reach the case they claim to verify.
 
 Rules have two levels:
 
@@ -223,7 +223,7 @@ def test_parse_port():
 
 ### `missing-why`
 
-Flags a test born after the base supplied to `tq lint --since BASE` when it has no nonempty `why:` annotation. Applies to Python and Dart, including untracked tests. Editing an older test does not make it new.
+Flags a test born after the base supplied to `tq lint --since BASE` when it has no nonempty `why:` annotation. Applies to Python, Rust, Dart, Kotlin and Java, including untracked tests. Editing an older test does not make it new.
 
 **Why it can pass on broken code.** A test with no stated contract can keep passing after its original purpose disappears.
 
@@ -246,7 +246,7 @@ def test_saved_revision():
 
 ### `missing-catches`
 
-Flags a surviving Python or Dart test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
+Flags a surviving Python, Rust, Dart, Kotlin or Java test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
 
 Annotations begin with case-sensitive `catches:` at the start of a comment's text or a Python docstring line. Mid-sentence mentions do not count. `tq catches` reads the same annotations.
 
@@ -273,7 +273,7 @@ def test_saved_revision():
 
 ### `launch-budget`
 
-Flags each unexplained Python or Dart red-phase test after the twelfth surviving birth since the base. Set a different positive cap with `--launch-budget N`. Births are ordered by first-parent commit order, then path and definition line. Parametrized tests and test declarations inside loops count once.
+Flags each unexplained Python, Rust, Dart, Kotlin or Java red-phase test after the twelfth surviving birth since the base. This is a count of test declarations across the selected history, not test executions or individual parameter values. Set a different positive cap with `--launch-budget N`. Births are ordered by first-parent commit order, then path and definition line. Parametrized tests and test declarations inside loops count once.
 
 **Why it can pass on broken code.** Many similar tests can exhaust review time while leaving the hardest failure paths untested.
 
@@ -490,7 +490,7 @@ Flags a `# tq: allow` (or `// tq: allow`) comment that names an unknown rule or 
 
 ### `parse-error`
 
-Flags a `.py` or `.rs` file that `tq` could not parse or decode as UTF-8.
+Flags a source file that `tq` could not parse or decode as UTF-8. JVM grammar errors remain gating diagnostics with an inconclusive message, even if the parser recovered some tests.
 
 **Fix.** Repair the syntax or file encoding before scanning. This diagnostic cannot be suppressed.
 

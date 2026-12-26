@@ -20,9 +20,10 @@ def rationale(note):
 
 def owned_notes(lines, test, comments, suffix):
     owned = [(comment.line, comment.text) for comment in comments
-             if test.owns_inventory_comment(comment)]
+             if test.owns_inventory_comment(comment)
+             or suffix in {'.kt', '.kts', '.java'} and test.line <= comment.line < test.start]
     preceding = {comment.line: comment for comment in comments if comment.standalone}
-    previous = test.start - 1
+    previous = (test.line if suffix in {'.kt', '.kts', '.java'} else test.start) - 1
     while previous in preceding:
         comment = preceding[previous]
         owned.append((comment.line, comment.text))

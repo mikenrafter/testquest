@@ -133,7 +133,7 @@ Imports judgments from a JSONL file into `verdict` events. Each line must includ
 tq log kill [--repo PATH] [--worktree] [--cmd CMD] [--ledger PATH]
 ```
 
-Replays every `# catches: ... [patch: PATH]` fault patch in the repository and appends one `kill` event per fault patch. `--cmd` defaults to `python3 -m unittest {test}` and must include `{test}` so each replay result can be attributed to its test. Exits with status 1 if any replay stays green, or 2 if a patch fails or the baseline errors.
+Replays every `# catches: ... [patch: PATH]` fault patch in the repository and appends one `kill` event per fault patch. Kotlin and Java use `// catches:` comments and can also replay inline `// tq-mutant` pins. JVM kills record the canonical source test identity and its body hash. `--cmd` defaults to `python3 -m unittest {test}` and must include `{test}` so each replay result can be attributed to its test. For JVM tests, pass a direct Gradle command such as `--cmd './gradlew :app:testDebugUnitTest --tests {test}'`. Exits with status 1 if any replay stays green, or 2 if a patch fails or the baseline errors.
 
 ### `tq log report`
 

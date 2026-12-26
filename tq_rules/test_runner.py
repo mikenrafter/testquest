@@ -100,6 +100,11 @@ class Runner:
             outcome, detail = rust_cargo_adapter.run(
                 self, cargo_command, directory, path, selector, environment)
             return Run(classifier, outcome, detail)
+        if classifier == "junit" and any(Path(part).name in {"gradle", "gradlew", "gradlew.bat"} for part in command):
+            from . import gradle_adapter
+
+            outcome, detail = gradle_adapter.run(command, directory, path, selector, environment)
+            return Run(classifier, outcome, detail)
         result, error = catches.invoke(command, directory, environment)
         if result is None:
             return Run(classifier, "error", error)

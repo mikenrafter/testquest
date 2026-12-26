@@ -1,6 +1,6 @@
 # testquest
 
-`tq` finds Python and Rust tests that cannot fail or that pass while the code is broken, replays the fault each test says it catches, and keeps a ledger (a log file) of what the suite catches over time.
+`tq` finds weak tests, replays the fault each test says it catches, and keeps a ledger of what the suite catches over time. History quality checks cover Python, Rust, Dart, Kotlin and Java.
 
 > Early. The rules were tuned on one corpus of 13 repositories. `tq log` does not yet record test runs, escaped bugs, or cost, and `tq catches` runs `python3 -m unittest` unless you pass `--cmd`.
 
@@ -108,6 +108,43 @@ build failure, launch failure, timeout, or other signal does not. Run the
 test executable directly, or use a runner that reserves nonzero exits for
 test failures. C replay is supported by `tq catches`, not the slice runner.
 
+### Kotlin and Java tests
+
+The default scanner discovers JUnit 4, JUnit 5, `kotlin.test` and supported
+Kotest registrations in `.kt`, `.kts` and `.java` files. With `--since`, they
+receive `missing-why`, `missing-catches` and `launch-budget` checks. Put
+`// why:` and `// catches:` immediately above the test annotation or registration,
+or inside the test body. Unreadable JVM syntax produces a gating `parse-error`
+with an inconclusive message.
+
+`tq catches --json` lists those notes. A description without a `[patch: PATH]`
+remains `unreplayable`. JVM patches and inline `// tq-mutant` pins run the named
+test through Gradle. For `app/src/test/kotlin/example/ValueTest.kt`, the default
+command is:
+
+```sh
+./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --tests example.ValueTest.value
+```
+
+Use `TQ_GRADLE_TASK=:app:test` for a different task, or pass a direct Gradle
+command with `--cmd './gradlew :app:test --tests {test}'`. The default timeout
+is 600 seconds per invocation; `TQ_GRADLE_TIMEOUT` changes it. Every invocation
+forces tasks to rerun with the build cache disabled and clears that task's old
+JUnit XML reports.
+
+Replay requires a passing baseline, exactly one matching test result, and an
+assertion failure at a written assertion in that test's source. Compilation
+failures, skipped tests, missing reports, product crashes and assertions in
+product code produce errors. Standard `module/src/...` layouts and
+`module/build/test-results/TASK/TEST-*.xml` reports are supported. Custom build
+directories, parameterized or dynamic display names, indirect assertion sites
+and arbitrary wrappers can remain inconclusive. The replay copies restore
+mutated source even when verification fails; the original checkout is never
+mutated.
+
+`tq log kill` records JVM kills too. Supply its Gradle command explicitly with
+`--cmd`; its default remains the Python unittest command.
+
 ### Walk-through
 
 Lint tests changed since `HEAD`:
@@ -187,7 +224,7 @@ Gating rules (`error`) exit 1; advisory rules (`advisory`) print without failing
 
 ## Limits
 
-- Python and Rust only.
+- Language coverage varies by rule. JVM history quality checks and direct Gradle replay are supported as described above.
 - Static checks can miss dynamic assertions behind indirect calls and can flag intended patterns until suppressed with `# tq: allow`.
 - Tuned on one corpus (13 repositories, frozen 2026-11-26, model-judged). `self-compare` is below the 15% bar (one real case), `const-truth` had no hits so its accuracy is unmeasured, and the blind perception samples for `absence-no-control` (3), `self-compare` (1), and `self-derived-expected` (4) are small.
 - `tq log` does not yet record `run`, `escape`, or `cost` events.

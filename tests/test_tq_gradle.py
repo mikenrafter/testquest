@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import sys
 
-from test_tq import FIXTURES, TqCase
+from test_tq import FIXTURES, ROOT, TqCase
+
+sys.path.insert(0, str(ROOT))
 
 
 class JvmQualityTests(TqCase):
@@ -49,9 +51,11 @@ class JvmQualityTests(TqCase):
         # why: unsupported syntax must retain a visible gating diagnostic.
         # catches: passing an empty JVM inventory after syntax recovery
         self.write("Broken.kt", "import org.junit.Test\nclass Broken { @Test fun bad( { }\n")
-        self.commit("Broken test\n\nTest-Phase: red")
+        self.fixture("Unparsed.kt")
+        self.commit("Broken and unsupported tests\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-        self.assertIn("parse-error", [r["rule"] for r in result["findings"]])
+        self.assertEqual([(Path(r["path"]).name, r["rule"]) for r in result["findings"]],
+                         [("Broken.kt", "parse-error"), ("Unparsed.kt", "parse-error")])
 
     def test_catches_discovers_jvm_notes_by_default(self):
         # why: the normal catches command must list JVM notes outside function bodies.
@@ -80,7 +84,7 @@ class GradleReplayTests(TqCase):
             args = sys.argv[1:]
             Path("invocation.json").write_text(json.dumps(args))
             mode = Path("mode").read_text().strip() if Path("mode").exists() else "auto"
-            broken = "= 41" in Path("app/src/main/kotlin/example/Product.kt").read_text()
+            broken = "= 41" in Path("app/src/main/kotlin/example/Product.kt").read_text().splitlines()[-1]
             if mode == "compile":
                 print("Compilation failed")
                 sys.exit(1)
@@ -135,3 +139,22 @@ class GradleReplayTests(TqCase):
         self.assertEqual([(r["mutant"], r["test"], r["status"]) for r in rows],
                          [("M-1", "example.ValueTest.value", "red")])
         self.assertEqual(product.read_bytes(), original)
+
+    def test_inline_jvm_kills_keep_ledger_identity_and_errors(self):
+        # why: the kill ledger needs a source hash and canonical test identity, including failed baselines.
+        # catches: crashing log kill on a JVM pin or recording a failed baseline as a kill
+        self.write("app/src/main/kotlin/example/Product.kt", "// tq-mutant M-1 constant assumes=A-1 killed-by=example.ValueTest.value\n// | fun product() = 41\nfun product() = 37\n")
+        self.commit("Pinned fault")
+        local, global_path = self.scratch / "kills.jsonl", self.scratch / "global.jsonl"
+        self.tq("log", "kill", "--cmd", "./gradlew :app:testDebugUnitTest --tests {test}",
+                "--ledger", local, "--global-ledger", global_path)
+        events = [json.loads(line) for line in local.read_text().splitlines()]
+        self.assertEqual(len(events), 1)
+        identity = "app/src/test/kotlin/example/ValueTest.kt::ValueTest::value"
+        self.assertEqual(events[0]["red"], [identity])
+        self.assertEqual(len(events[0]["bodies"][identity]), 64)
+        self.write("mode", "compile")
+        self.commit("Failing baseline")
+        self.tq("log", "kill", "--cmd", "./gradlew :app:testDebugUnitTest --tests {test}",
+                "--ledger", local, "--global-ledger", global_path, code=(2,))
+        self.assertEqual(len(local.read_text().splitlines()), 1)

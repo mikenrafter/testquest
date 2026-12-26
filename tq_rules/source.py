@@ -98,7 +98,7 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
     cwd = Path.cwd()
     legacy_suffixes = {".py", ".rs"}
     suffixes = (legacy_suffixes | EXTENDED_LANGUAGES.keys() if parser
-                else legacy_suffixes | {".dart"})
+                else legacy_suffixes | {".dart", ".kt", ".kts", ".java"})
     for item in inputs:
         path = Path(item)
         if not path.exists():
@@ -141,7 +141,9 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                             errors.append(finding(
                                 path, 1, "parse-error",
                                 ("Dart analysis requires ast-grep-py and TQ_DART_GRAMMAR."
-                                 if path.suffix == ".dart" else RUST_PARSER_UNAVAILABLE),
+                                 if path.suffix == ".dart" else
+                                 "JVM analysis requires ast-grep-py." if path.suffix in {".kt", ".kts", ".java"}
+                                 else RUST_PARSER_UNAVAILABLE),
                             ))
                             continue
                     source = path.read_text(encoding="utf-8")

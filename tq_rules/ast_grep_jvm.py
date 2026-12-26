@@ -1152,9 +1152,8 @@ class File:
                     and not target.text().endswith(("None.class", "None::class"))
                     for entry in query(test_annotation, "value_argument" if kotlin else "element_value_pair"))
                 test = make_test(title, namespace, line(test_annotation), body)
-                if not kotlin:
-                    class_name = "$".join(namespace)
-                    test.identifier = ".".join(part for part in (self.package, class_name, title) if part)
+                class_name = "$".join(namespace)
+                test.identifier = ".".join(part for part in (self.package, class_name, title) if part)
                 yield test, body, ignored, expected_exception
             elif owners and (style := self.style(owners[0])):
                 parents = []
@@ -1364,6 +1363,9 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
     from .ast_grep_jvm_profiles import disabled_output, observed_mock_controls
 
     syntax = parse_syntax(source, language)
+    errors = syntax_errors(syntax.root, missing=True)
+    if errors:
+        raise SyntaxError('inconclusive: unsupported JVM syntax', (str(path), errors[0], 0, ''))
     resolved = path.resolve()
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))
     notes = list(comments(syntax))

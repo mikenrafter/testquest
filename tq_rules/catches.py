@@ -146,7 +146,8 @@ def may_hold_notes(path):
     """Whether a file tq could not read may hold a `catches:` note. A broken file that a replayed test
     imports still fails that test's baseline run."""
     try:
-        return b"catches:" in path.read_bytes()
+        source = path.read_bytes()
+        return b"catches:" in source or b"tq-mutant" in source
     except OSError:
         return True
 
@@ -169,9 +170,13 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         errors = []
         with chdir(base):
             notes = []
+            jvm_files, jvm_tests = [], []
             for path, tests, comments in scan_paths([Path(".")], errors, inventory=inventory, parser=parser,
                                                     include_dart=may_hold_notes):
-                if path.suffix in {'.py', '.dart'}:
+                if path.suffix in {'.kt', '.kts', '.java'}:
+                    jvm_files.append(path)
+                    jvm_tests.extend((path, test) for test in tests)
+                if path.suffix in {'.py', '.dart', '.kt', '.kts', '.java'}:
                     lines = path.read_text(encoding="utf-8").splitlines()
                     notes.extend((path, line, test.identifier, description, patch, test.qualified, test.body_hash)
                                  for test in tests
@@ -197,13 +202,15 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 is_c = path.suffix in C_LANGUAGES
                 if is_c and (build_template is None or command is None):
                     status, detail = "error", "C fault replay requires --build-cmd and a test executable in --cmd."
-                elif path.suffix == ".java":
+                elif path.suffix in {".kt", ".kts", ".java"}:
                     from .test_runner import Runner
 
-                    if command is None or not any("{test}" in part for part in template):
-                        status, detail = "error", "Java fault replay requires --cmd with a {test} placeholder."
+                    from .gradle_adapter import command as gradle_command
+                    jvm_command = command or gradle_command(path)
+                    if not any("{test}" in part for part in shlex.split(jvm_command)):
+                        status, detail = "error", "JVM fault replay requires --cmd with a {test} placeholder."
                     else:
-                        run_junit = partial(Runner(command).run, path=path, selector=test)
+                        run_junit = partial(Runner(jvm_command).run, path=path, selector=test)
                         build = [part.replace("{test}", test) for part in build_template] if build_template else None
                         status, detail = replay(base, patch.strip(), [], temp, environment,
                                                 build=build, run_test=run_junit)
@@ -221,4 +228,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 row["test"] = f"{path}::{qualified}"
                 row["body_hash"] = body_hash
             rows.append(row)
+        if jvm_files:
+            from .gradle_adapter import replay_pins
+            rows.extend(replay_pins(base, jvm_files, jvm_tests, command, environment, inventory=inventory))
     return rows

@@ -7,7 +7,7 @@ from .quality_notes import annotations, words
 from .rules import RULES
 from .source import finding
 
-QUALITY_SUFFIXES = frozenset({'.py', '.dart', '.rs'})
+QUALITY_SUFFIXES = frozenset({'.py', '.dart', '.rs', '.kt', '.kts', '.java'})
 
 RULE_NAMES = ('missing-why', 'missing-catches', 'launch-budget')
 
