@@ -68,6 +68,16 @@ class JvmQualityTests(TqCase):
                          [("JUnit4.kt", "wrong constant", "unreplayable"),
                           ("JavaTest.java", "wrong constant", "unreplayable")])
 
+    def test_unreadable_pin_candidates_only_block_jvm_replay(self):
+        # why: adding JVM pins must preserve advisory handling of unreadable Python files without catches notes.
+        # catches: extending the new JVM pin-blocking policy to existing Python scans
+        self.write("broken.py", "# tq-mutant placeholder\nbroken(\n")
+        self.commit("Unreadable Python without replay notes")
+        self.assertEqual(json.loads(self.tq("catches", "--json")), [])
+        self.write("Broken.kt", "// tq-mutant placeholder\nclass Broken { @Test fun (\n")
+        self.commit("Unreadable JVM pin candidate")
+        self.tq("catches", code=(2,))
+
 
 class GradleReplayTests(TqCase):
     def setUp(self):
