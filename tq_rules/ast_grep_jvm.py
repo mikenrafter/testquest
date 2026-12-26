@@ -1125,9 +1125,9 @@ class File:
         if method not in suites | tests:
             return None
         title = next((title for arg in registration.args if (title := string_title(arg)) is not None), None)
-        if title is not None:
-            return Registration(title, callbacks[-1], method in tests, disabled)
-        return None
+        if title is None:
+            title = f"<dynamic@{line(node)}:{node.range().start.column + 1}>"
+        return Registration(title, callbacks[-1], method in tests, disabled)
 
     def inventory(self):
         kotlin = self.syntax.language == "kotlin"
@@ -1162,7 +1162,12 @@ class File:
                         break
                     if parent.kind() in {"call_expression", "additive_expression"}:
                         registration = self.registrations.get(node_key(parent))
-                        if registration is None or registration.is_test:
+                        if registration is None:
+                            container = call_of(parent)
+                            if container is not None and container.method == "forEach":
+                                continue
+                            break
+                        if registration.is_test:
                             break
                         parents.append(registration)
                     if node_key(parent) == node_key(owners[0]):

@@ -76,6 +76,18 @@ class JvmQualityTests(TqCase):
         events = [json.loads(line) for line in local.read_text().splitlines()]
         self.assertTrue(any(e["event"] == "lint" and e["test"] == "test_a.py::test_a" for e in events))
 
+    def test_dynamic_kotest_titles_remain_in_inventory(self):
+        # why: generated names still declare tests whose empty bodies must be judged.
+        # catches: silently dropping interpolated or constant Kotest titles
+        for title in ('"x $v"', "TITLE"):
+            with self.subTest(title=title):
+                self.write("Dynamic.kt", 'import io.kotest.core.spec.style.FunSpec\n'
+                           'class Dynamic : FunSpec({\nlistOf(1, 2).forEach { v -> test(' + title + ') { } }\n})\n')
+                self.commit("Dynamic tests\n\nTest-Phase: red")
+                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+                self.assertTrue(any(r["rule"] == "no-assert" for r in result["findings"]))
+                self.assertTrue(any(r["rule"] == "missing-catches" for r in result["findings"]))
+
     def test_catches_discovers_jvm_notes_by_default(self):
         # why: the normal catches command must list JVM notes outside function bodies.
         # catches: a JVM test suite silently returning an empty catches list
