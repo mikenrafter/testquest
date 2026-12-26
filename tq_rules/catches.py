@@ -147,7 +147,7 @@ def may_hold_notes(path):
     imports still fails that test's baseline run."""
     try:
         source = path.read_bytes()
-        return b"catches:" in source or b"tq-mutant" in source
+        return b"catches:" in source or (path.suffix in {".kt", ".kts", ".java"} and b"tq-mutant" in source)
     except OSError:
         return True
 
