@@ -1,0 +1,137 @@
+"""JVM history and single-test Gradle replay through the shipped CLI."""
+import json
+from pathlib import Path
+import sys
+
+from test_tq import FIXTURES, TqCase
+
+
+class JvmQualityTests(TqCase):
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+        self.write("README", "fixture")
+        self.commit("Base")
+        self.base = self.git("rev-parse", "HEAD").strip()
+
+    def fixture(self, name):
+        return self.copy(FIXTURES / "jvm_quality" / name)
+
+    def test_framework_history_rules_and_comment_ownership(self):
+        # why: each JVM framework must get birth rules and own notes above its registration.
+        # catches: silently skipping Kotlin or assigning the preceding test's notes
+        for name in ("JUnit4.kt", "JUnit5.kt", "KotlinTest.kts", "Kotest.kt", "JavaTest.java"):
+            self.fixture(name)
+        self.commit("Tests\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        quality = [r for r in result["findings"] if r["rule"] in {"missing-why", "missing-catches"}]
+        self.assertEqual(sorted((Path(r["path"]).name, r["rule"]) for r in quality),
+                         sorted((name, rule) for name in ("JUnit4.kt", "JUnit5.kt", "KotlinTest.kts", "Kotest.kt", "JavaTest.java")
+                                for rule in ("missing-why", "missing-catches")))
+        self.assertEqual(result.get("skipped", []), [])
+
+    def test_jvm_launch_budget_and_legacy_edits(self):
+        # why: a changed old JVM test is not a birth, while the thirteenth red birth needs a reason.
+        # catches: charging legacy edits or skipping the JVM launch budget
+        prefix = "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass Budget {\n"
+        old = "@Test fun old() { assertEquals(37, actual()) }\n"
+        self.write("Budget.kt", prefix + old + "}\n")
+        self.commit("Old tests")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        tests = "".join("// why: pins output\n// catches: wrong constant\n@Test fun t%02d() { assertEquals(37, actual()) }\n" % n for n in range(13))
+        self.write("Budget.kt", prefix + old.replace("37", "41") + tests + "}\n")
+        self.commit("New tests\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual([r["rule"] for r in result["findings"] if r["rule"] in
+                          {"missing-why", "missing-catches", "launch-budget"}], ["launch-budget"])
+
+    def test_unparseable_kotlin_never_passes(self):
+        # why: unsupported syntax must retain a visible gating diagnostic.
+        # catches: passing an empty JVM inventory after syntax recovery
+        self.write("Broken.kt", "import org.junit.Test\nclass Broken { @Test fun bad( { }\n")
+        self.commit("Broken test\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertIn("parse-error", [r["rule"] for r in result["findings"]])
+
+    def test_catches_discovers_jvm_notes_by_default(self):
+        # why: the normal catches command must list JVM notes outside function bodies.
+        # catches: a JVM test suite silently returning an empty catches list
+        self.fixture("JUnit4.kt")
+        self.fixture("JavaTest.java")
+        self.commit("Tests")
+        rows = json.loads(self.tq("catches", "--json"))
+        self.assertEqual([(Path(r["path"]).name, r["description"], r["status"]) for r in rows],
+                         [("JUnit4.kt", "wrong constant", "unreplayable"),
+                          ("JavaTest.java", "wrong constant", "unreplayable")])
+
+
+class GradleReplayTests(TqCase):
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+        self.path = Path("app/src/test/kotlin/example/ValueTest.kt")
+        self.write(str(self.path), "package example\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass ValueTest {\n@Test fun value() { assertEquals(37, product()) }\n}\n")
+        self.write("app/src/main/kotlin/example/Product.kt", "fun product() = 37\n")
+        script = self.write("gradlew", '''
+            import json
+            from pathlib import Path
+            import sys
+            from xml.sax.saxutils import escape
+            args = sys.argv[1:]
+            Path("invocation.json").write_text(json.dumps(args))
+            mode = Path("mode").read_text().strip() if Path("mode").exists() else "auto"
+            broken = "= 41" in Path("app/src/main/kotlin/example/Product.kt").read_text()
+            if mode == "compile":
+                print("Compilation failed")
+                sys.exit(1)
+            if mode == "missing":
+                sys.exit(0)
+            name = "other" if mode == "wrong-test" else "value"
+            failure = ""
+            if broken or mode in {"assertion", "runtime", "product-assertion"}:
+                kind = "java.lang.IllegalStateException" if mode == "runtime" else "java.lang.AssertionError"
+                site = "Product.kt:1" if mode == "product-assertion" else "ValueTest.kt:5"
+                failure = '<failure type="' + kind + '">' + escape("expected 37 but was 41\\n\\tat example.ValueTest.value(" + site + ")") + '</failure>'
+            report = Path("app/build/test-results/testDebugUnitTest/TEST-example.ValueTest.xml")
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text('<testsuite tests="1"><testcase classname="example.ValueTest" name="' + name + '">' + failure + '</testcase></testsuite>')
+            sys.exit(1 if failure else 0)
+        ''')
+        script.write_text("#!" + sys.executable + "\n" + script.read_text())
+        script.chmod(0o755)
+
+    def run_case(self, mode):
+        from tq_rules.test_runner import Runner
+        self.write("mode", mode)
+        return Runner("./gradlew :app:testDebugUnitTest --tests {test}").run(
+            self.repo, self.path, "example.ValueTest.value")
+
+    def test_gradle_requires_matching_fresh_test_result(self):
+        # why: successful process exit without the selected test is not a passing test.
+        # catches: trusting Gradle exit status, stale XML, or a different test's result
+        self.assertEqual(self.run_case("auto").outcome, "pass")
+        for mode in ("missing", "wrong-test", "compile"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_case(mode).outcome, "error")
+
+    def test_gradle_only_credits_assertions_written_in_selected_test(self):
+        # why: compilation and runtime crashes cannot count as mutation assertion kills.
+        # catches: crediting a product assertion or arbitrary nonzero exit as a killed mutant
+        self.assertEqual(self.run_case("assertion").outcome, "assertion")
+        for mode in ("runtime", "product-assertion"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_case(mode).outcome, "error")
+        args = json.loads((self.repo / "invocation.json").read_text())
+        self.assertEqual(args[args.index("--tests") + 1], "example.ValueTest.value")
+        self.assertIn("--rerun-tasks", args)
+
+    def test_catches_replays_inline_jvm_mutant_and_preserves_source(self):
+        # why: the normal catches command must prove named inline faults on disposable source.
+        # catches: listing pins without execution or leaving the source mutated after replay
+        product = self.write("app/src/main/kotlin/example/Product.kt", "// tq-mutant M-1 constant assumes=A-1 killed-by=example.ValueTest.value\n// | fun product() = 41\nfun product() = 37\n")
+        original = product.read_bytes()
+        self.commit("Pinned fault")
+        rows = json.loads(self.tq("catches", "--json", code=(0,)))
+        self.assertEqual([(r["mutant"], r["test"], r["status"]) for r in rows],
+                         [("M-1", "example.ValueTest.value", "red")])
+        self.assertEqual(product.read_bytes(), original)
