@@ -99,6 +99,7 @@ class ChangedTests:
         self.repository = repository
         self.parser = parser
         self.ref = repo.resolve(repository, ref)
+        self.unreadable = set()
         self.untracked = repo.untracked(repository)
         self.changed = {
             new: (old, blob) for old, new, blob, _ in
@@ -118,6 +119,8 @@ class ChangedTests:
             return tests
         if not tests or relative not in self.changed:
             return []
+        if relative in self.unreadable:
+            return tests
         old, blob = self.changed[relative]
         paths = [relative] if old == relative else [old, relative]
         # Pin the prefixes and quoting: user settings such as diff.noprefix change the headers parsed below.
@@ -132,9 +135,14 @@ class ChangedTests:
                                                  for _, _, start, count in hunks)]
         old_hunks = [(start, count) for start, count, _, _ in hunks if count]
         if old_hunks and blob and len(selected) < len(tests):
-            previous_files = scan_blobs(self.repository, {old: blob}, require_parse=False, parser=self.parser)
+            errors = []
+            previous_files = scan_blobs(self.repository, {old: blob}, require_parse=False,
+                                       parser=self.parser, parse_errors=errors)
             previous = {test.qualified for _, old_tests, _, _ in previous_files for test in old_tests
                         if any(overlaps(test, start, count) for start, count in old_hunks)}
+            if any(Path(row['path']).suffix in {'.kt', '.kts', '.java'} for row in errors):
+                self.unreadable.add(relative)
+                return tests
             selected.extend(test for test in tests if test not in selected and test.qualified in previous)
         return selected
 

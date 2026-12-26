@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 import json
 import subprocess
 import sys
@@ -201,7 +202,9 @@ def run_log(options, parser):
         log.write(entries)
         for row, entry in zip(rows, entries, strict=True):
             row.update(row=entry["row"], rule_version=entry["rule_version"])
-        return print_findings(result.findings, options.json, suppressed=result.suppressed)
+        return print_findings(result.findings, options.json, suppressed=result.suppressed,
+                              skipped=[row for row in result.skipped
+                                       if Path(row["path"]).suffix in {".kt", ".kts", ".java"}])
     elif command == "verdict":
         log.update(lambda existing: [ledger.judgment(existing, options)])
     elif command == "import-verdicts":

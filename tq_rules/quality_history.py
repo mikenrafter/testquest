@@ -22,8 +22,12 @@ class QualityHistory:
         for order, (commit, _, _, phase, _, _) in enumerate(
                 history.commits(repository, selection.ref, 'HEAD', first_parent=True)):
             parents = repo.git(repository, 'rev-list', '--parents', '-n', '1', commit).decode().split()[1:]
+            errors = []
             before, after, moves = history.versions_in_commit(repository, commit, parents, suffixes=QUALITY_SUFFIXES,
-                                                               require_parse=False)
+                                                               require_parse=False, parse_errors=errors)
+            selection.unreadable.update(Path(row['path']) for row in errors
+                                        if Path(row['path']).suffix in {'.kt', '.kts', '.java'})
+            selection.unreadable.update(new for old, new in moves.items() if old in selection.unreadable)
             for old, new in history.compare(before, after, moves):
                 if old is None:
                     if new.test not in legacy:
@@ -62,6 +66,10 @@ class QualityHistory:
                 self.skipped.extend(dict(rule=rule, path=str(path), reason='unsupported language')
                                     for rule in RULE_NAMES)
             return []
+        uncertain = relative in self.selection.unreadable
+        if selected and uncertain and not any(row['path'] == str(path) for row in self.skipped):
+            self.skipped.extend(dict(rule=rule, path=str(path), reason='unreadable JVM history; birth and span evidence is inconclusive')
+                                for rule in RULE_NAMES)
         lines = history.read_source(path).splitlines()
         rows = []
         for test in tests:
@@ -69,10 +77,12 @@ class QualityHistory:
             why, catches = annotations(lines, test, comments, relative.suffix)
             birth = self.births.get(identity)
             untracked = relative in self.selection.untracked
-            if test not in selected or (birth is None and not untracked):
+            if test not in selected or (birth is None and not untracked and not uncertain):
                 continue
             if not any(why):
                 rows.append(finding(path, test.line, 'missing-why', RULES['missing-why'].message))
+            if uncertain:
+                continue
             if untracked:
                 self.skipped.extend(dict(rule=rule, path=str(path), reason='not committed')
                                     for rule in ('missing-catches', 'launch-budget'))

@@ -103,6 +103,36 @@ class JvmQualityTests(TqCase):
                 result = json.loads(self.tq("lint", "--since", self.base, path, "--json", code=(1,)))
                 self.assertTrue(any("inconclusive" in r["message"] for r in result["findings"]))
 
+    def test_unreadable_birth_keeps_current_quality_and_history_diagnostics(self):
+        # why: repairing parser-hostile syntax cannot erase birth obligations.
+        # catches: losing catches and budget verdicts when a red revision was unreadable
+        self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
+                   'class History { @Test fun value() { open(); assertEquals(37, actual()) } }\n')
+        self.commit("Birth\n\nTest-Phase: red")
+        self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
+                   'class History { @Test fun value() { openFile(); assertEquals(37, actual()) } }\n')
+        self.commit("Parseable\n\nTest-Phase: green")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1, 3)))
+        self.assertTrue(any(r["rule"] == "missing-why" for r in result["findings"]))
+        skipped = result.get("skipped", [])
+        self.assertEqual({r["rule"] for r in skipped if "History.kt" in r["path"]},
+                         {"missing-why", "missing-catches", "launch-budget"})
+        self.assertTrue(all("unreadable JVM history" in r["reason"] for r in skipped))
+
+    def test_unreadable_previous_span_selects_test_after_assertion_removal(self):
+        # why: an old parse error cannot hide the removal of the only assertion.
+        # catches: filtering the surviving test out when only old lines changed
+        self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
+                   'class History {\n@Test fun value() {\n    open()\n    assertEquals(37, actual())\n}\n}\n')
+        self.commit("Old tests")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
+                   'class History {\n@Test fun value() {\n}\n}\n')
+        self.commit("Remove assertion")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertTrue(any(r["rule"] == "no-assert" for r in result["findings"]))
+        self.assertTrue(any("unreadable JVM history" in r["reason"] for r in result.get("skipped", [])))
+
     def test_catches_discovers_jvm_notes_by_default(self):
         # why: the normal catches command must list JVM notes outside function bodies.
         # catches: a JVM test suite silently returning an empty catches list
