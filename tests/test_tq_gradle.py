@@ -88,6 +88,21 @@ class JvmQualityTests(TqCase):
                 self.assertTrue(any(r["rule"] == "no-assert" for r in result["findings"]))
                 self.assertTrue(any(r["rule"] == "missing-catches" for r in result["findings"]))
 
+    def test_unrecognised_jvm_frameworks_are_inconclusive(self):
+        # why: missing framework support must remain visible instead of certifying zero tests.
+        # catches: silently ignoring TestNG and inherited Kotest specifications
+        sources = {
+            "Ng.java": "import org.testng.annotations.Test;\nclass Ng { @Test public void value() {} }\n",
+            "Abstract.java": "import org.junit.Test;\nabstract class Abstract { @Test abstract void value(); }\n",
+            "Inherited.kt": 'import io.kotest.core.spec.style.FunSpec\nopen class Base(body: Base.() -> Unit) : FunSpec(body)\nclass Inherited : Base({ test("x") { } })\n',
+        }
+        for path, source in sources.items():
+            with self.subTest(path=path):
+                self.write(path, source)
+                self.commit("Framework tests\n\nTest-Phase: red")
+                result = json.loads(self.tq("lint", "--since", self.base, path, "--json", code=(1,)))
+                self.assertTrue(any("inconclusive" in r["message"] for r in result["findings"]))
+
     def test_catches_discovers_jvm_notes_by_default(self):
         # why: the normal catches command must list JVM notes outside function bodies.
         # catches: a JVM test suite silently returning an empty catches list

@@ -1388,6 +1388,21 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
             for key, size in evidence.sizes:
                 fixed_sizes[key].add(size)
 
+    framework_import = any(
+        (target.rsplit(".", 1)[-1] in TEST_ANNOTATIONS and target.startswith(TEST_NAMESPACES))
+        or target in {prefix.rstrip(".") for prefix in TEST_NAMESPACES}
+        or target.startswith(("io.kotest.core.spec.", "org.testng."))
+        for target in (*file.imports.values(), *file.wildcard_imports))
+    unresolved_spec = any(
+        child(owner, "delegation_specifier") is not None
+        and any((call := call_of(node)) is not None and call.method.lower() in
+                {"test", "it", "should", "expect", "scenario"} and call.callbacks()
+                for node in query(owner, "call_expression"))
+        for owner in file.types.values())
+    if not tests and (framework_import or unresolved_spec):
+        raise SyntaxError("inconclusive: test framework declarations could not be inventoried",
+                          (str(path), 1, 0, ""))
+
     sizes = {key: next(iter(counts)) for key, counts in fixed_sizes.items() if len(counts) == 1}
     controls_by_test = []
     absences = []
