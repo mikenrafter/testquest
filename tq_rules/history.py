@@ -87,11 +87,17 @@ def jvm_annotation_files(repository, revision):
     return files
 
 
+def ancestor_module_files(repository, revision, path):
+    files = jvm_annotation_files(repository, revision)
+    return {candidate: files[candidate] for parent in path.parents for marker in JVM_MODULE_MARKERS
+            if (candidate := parent / marker) in files}
+
+
 @lru_cache(maxsize=None)
 def jvm_specification_files(repository, revision):
-    # Avoid reading or materializing JVM blobs in revisions without Kotest text.
+    # Avoid reading or materializing JVM blobs in revisions without a specification-import seed.
     try:
-        repo.git(repository, "grep", "-q", "-e", "kotest", revision, "--", "*.kt", "*.kts", "*.java")
+        repo.git(repository, "grep", "-q", "-E", "-e", "kotest.*core.*spec", revision, "--", "*.kt", "*.kts", "*.java")
     except subprocess.CalledProcessError as error:
         if error.returncode != 1:
             raise
@@ -112,12 +118,15 @@ def jvm_specification_files(repository, revision):
 def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_errors=None, jvm_context=None, kotest_context=None):
     """Read Git blobs into isolated language scopes and return tests with their source."""
     selected_jvm = {path: blob for path, blob in files.items() if path.suffix in JVM_LANGUAGES}
-    context = (jvm_context or {}) if selected_jvm else {}
+    ancestors = {parent for path in selected_jvm for parent in path.parents}
+    context = {path: blob for path, blob in (jvm_context or {}).items()
+               if path.name not in JVM_MODULE_MARKERS
+               or path.parent in ancestors} if selected_jvm else {}
     blobs = read_blobs(repository, [*files.values(), *context.values()])
     with tempfile.TemporaryDirectory(prefix="tq-history-") as directory:
         base = Path(directory)
         with tempfile.TemporaryDirectory(prefix="tq-jvm-history-") as jvm_directory:
-            jvm_base = Path(jvm_directory)
+            jvm_base = Path(jvm_directory).resolve()
             if selected_jvm:
                 # Bound JVM sibling lookup to this materialized revision.
                 repo.git(jvm_base, "init", "-q")
@@ -207,8 +216,7 @@ class ChangedTests:
             errors = []
             previous_files = scan_blobs(self.repository, {old: blob}, require_parse=False,
                                        parser=self.parser, parse_errors=errors,
-                                       jvm_context={path: value for path, value in jvm_annotation_files(self.repository, self.ref).items()
-                                                     if path.name in JVM_MODULE_MARKERS} if old.suffix in JVM_LANGUAGES else None,
+                                       jvm_context=ancestor_module_files(self.repository, self.ref, old) if old.suffix in JVM_LANGUAGES else None,
                                         kotest_context=jvm_specification_files(self.repository, self.ref) if old.suffix in JVM_LANGUAGES else None)
             previous = {test.qualified for _, old_tests, _, _ in previous_files for test in old_tests
                         if any(overlaps(test, start, count) for start, count in old_hunks)}

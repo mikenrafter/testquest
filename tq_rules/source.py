@@ -243,12 +243,28 @@ def has_project_marker(directory, markers):
     return False
 
 
+def nearest_project_marker(directory, markers, boundary=None):
+    """Share ancestor answers for the duration of a source scan."""
+    context = JVM_SCAN_CONTEXT.get()
+    cache = context.setdefault("markers", {}) if context is not None else {}
+    marker_set = frozenset(markers)
+    visited = []
+    result = None
+    for parent in project_ancestors(directory):
+        key = parent, marker_set, boundary
+        if key in cache:
+            result = cache[key]
+            break
+        visited.append(key)
+        if has_project_marker(parent, markers) or parent == boundary:
+            result = parent
+            break
+    for key in visited:
+        cache[key] = result
+    return result
+
+
 def project_root(path, scan_root, markers):
     """Bound sibling resolution to a marked project, scan directory or replay ceiling."""
     path = path.resolve()
-    for parent in project_ancestors(path.parent):
-        if has_project_marker(parent, markers):
-            return parent
-        if parent == scan_root:
-            return parent
-    return path.parent
+    return nearest_project_marker(path.parent, markers, scan_root) or path.parent

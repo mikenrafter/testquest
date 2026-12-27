@@ -983,6 +983,28 @@ class JvmQualityTests(TqCase):
 
 
 
+    def test_main_map_container_retains_both_nested_test_inventories(self):
+        # why: a supported test remains visible inside a collection callback.
+        # catches: limiting inventory container walking to forEach
+        self.write("src/main/kotlin/Nested.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   "class Nested : FunSpec({ listOf(1).map { value ->\n"
+                   'test("first") { }\ntest("second") { }\n} })\n')
+        self.commit("Mapped tests\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual(sum(row["rule"] == "missing-why" for row in result["findings"]), 2)
+        self.assertFalse(any(row["rule"] == "parse-error" for row in result["findings"]))
+
+    def test_main_spec_lifecycle_callbacks_do_not_declare_tests(self):
+        # why: lifecycle hooks prepare specifications without adding tests.
+        # catches: confusing afterSpec with a specification factory
+        self.write("src/main/kotlin/Base.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   "abstract class Base : FunSpec() { init { "
+                   "beforeTest { reset() }; afterSpec { close() } } }\n")
+        result = json.loads(self.tq("lint", "src/main/kotlin/Base.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+
+
 class GradleReplayTests(TqCase):
     def setUp(self):
         super().setUp()

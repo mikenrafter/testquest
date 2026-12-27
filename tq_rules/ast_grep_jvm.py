@@ -10,7 +10,7 @@ import re
 from . import lint
 from .ast_grep import Syntax, children, line, location, offset, query, shape, syntax_errors, text, unwrap
 from .ast_grep_languages import JVM_LANGUAGES
-from .source import Comment, Test, project_root, project_ancestors, has_project_marker, JVM_SCAN_CONTEXT
+from .source import Comment, Test, project_root, project_ancestors, has_project_marker, nearest_project_marker, JVM_SCAN_CONTEXT
 
 
 FUNCTIONS = {"method_declaration", "function_declaration"}
@@ -392,7 +392,8 @@ def kotest_files(snapshot):
     qualified = defaultdict(list)
     seeds = set()
     contexts = {}
-    if not any(b"kotest" in source for path, source in snapshot):
+    if not any(b"spec" in line.partition(b"kotest")[2].partition(b"core")[2]
+               for path, source in snapshot for line in source.split(b"\n")):
         return frozenset()
     interfaces, private = set(), set()
     value_names = set()
@@ -1356,11 +1357,22 @@ class File:
             import os
             import subprocess
             try:
-                result = subprocess.run(["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "-z"],
+                spec = ["--", "*.kt", "*.kts", "*.java"]
+                found = subprocess.run(["git", "-C", str(root), "grep", "-q", "-I", "--untracked", "-E",
+                                        "-e", "kotest.*core.*spec", *spec], capture_output=True)
+                if found.returncode == 1:
+                    context[root] = frozenset()
+                    return None
+                found.check_returncode()
+                result = subprocess.run(["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "-z", *spec],
                                         capture_output=True, check=True)
                 paths = {root / os.fsdecode(name) for name in result.stdout.split(b"\0") if name}
-                paths = {path for path in paths if not any((parent / ".git").exists()
-                         for parent in path.parents if parent != root and parent.is_relative_to(root))}
+                nested = {root: False}
+                def inside(directory):
+                    if directory not in nested:
+                        nested[directory] = (directory / ".git").exists() or inside(directory.parent)
+                    return nested[directory]
+                paths = {path for path in paths if not inside(path.parent)}
             except (OSError, subprocess.CalledProcessError):
                 paths = set()
                 for directory, directories, names in os.walk(root):
@@ -1887,12 +1899,10 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))
     context = JVM_SCAN_CONTEXT.get() or {}
     snapshot_root = context.get("boundary")
-    file.kotest_root = snapshot_root or next((parent for parent in project_ancestors(resolved.parent)
-                              if has_project_marker(parent, {".git"})),
-                             scan_root.resolve() if scan_root is not None and scan_root.is_dir() else file.module)
-    boundary = next((parent for parent in project_ancestors(resolved.parent)
-                     if has_project_marker(parent, MODULE_MARKERS | {"module.yaml", "settings.gradle", "settings.gradle.kts"})),
-                    snapshot_root or file.module or (scan_root or Path.cwd()).resolve())
+    file.kotest_root = snapshot_root or nearest_project_marker(resolved.parent, {".git"}) or (
+        scan_root.resolve() if scan_root is not None and scan_root.is_dir() else file.module)
+    boundary = nearest_project_marker(resolved.parent, MODULE_MARKERS | {"module.yaml", "settings.gradle", "settings.gradle.kts"}) or (
+        snapshot_root or file.module or (scan_root or Path.cwd()).resolve())
     try:
         parts = resolved.relative_to(boundary).parts
     except ValueError:

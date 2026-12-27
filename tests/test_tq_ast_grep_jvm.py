@@ -1246,3 +1246,114 @@ class AstGrepJvm(TqCase):
         rows = self.findings(".")
         named = [row["path"] for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
         self.assertEqual(sorted(named), ["src/test/kotlin/p/Base.kt", "src/test/kotlin/p/T.kt"])
+
+    def test_matcher_only_snapshot_never_parses_declarations(self):
+        # why: only specification imports can seed the ancestry graph.
+        # catches: parsing a repository merely because a test imports a matcher
+        from pathlib import Path
+        from unittest.mock import patch
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from tq_rules import ast_grep_jvm as jvm
+        source = b"import io.kotest.matchers.shouldBe\nclass MatcherOnly {}\n"
+        with patch.object(jvm, "parse_syntax", wraps=jvm.parse_syntax) as parse:
+            self.assertEqual(jvm.kotest_files(((Path("MatcherOnly.kt"), source),)), frozenset())
+            self.assertEqual(parse.call_count, 0)
+
+    def test_live_seed_check_precedes_jvm_listing(self):
+        # why: listing a monorepo is unnecessary without a specification import.
+        # catches: inspecting every tracked path before ruling out Kotest ancestry
+        from pathlib import Path
+        from unittest.mock import patch
+        import subprocess
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from tq_rules import ast_grep_jvm as jvm
+        from tq_rules.source import JVM_SCAN_CONTEXT
+        self.git("init", "-q")
+        path = self.write("T.kt", "import org.junit.Test\nclass T { @Test fun a() {} }\n")
+        file = jvm.File(jvm.parse_syntax(path.read_text(), "kotlin"), path, self.repo)
+        file.kotest_root = self.repo
+        token = JVM_SCAN_CONTEXT.set({})
+        try:
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                file.kotest_specification()
+                self.assertFalse(any("ls-files" in call.args[0] for call in run.call_args_list))
+        finally:
+            JVM_SCAN_CONTEXT.reset(token)
+        self.write("Seed.kt", "import io.kotest.core.spec.style.FunSpec\nclass Seed : FunSpec()\n")
+        token = JVM_SCAN_CONTEXT.set({})
+        try:
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                file.kotest_specification()
+                listings = [call.args[0] for call in run.call_args_list if "ls-files" in call.args[0]]
+                self.assertEqual(len(listings), 1)
+                self.assertEqual(listings[0][-4:], ["--", "*.kt", "*.kts", "*.java"])
+        finally:
+            JVM_SCAN_CONTEXT.reset(token)
+
+    def test_history_marker_context_is_limited_to_ancestors(self):
+        # why: only ancestor markers determine a changed file's source set.
+        # catches: copying every module marker for each file's old hunks
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from tq_rules import history
+        self.git("init", "-q")
+        self.write("settings.gradle.kts", "")
+        self.write("foo/build.gradle.kts", "")
+        self.write("other/module.yaml", "")
+        path = self.write("foo/src/test/kotlin/T.kt", "class T {\nfun a() { f(1) }\n\n\n\n\n\n\n\nfun b() {}\n}\n")
+        self.commit("Old tests")
+        revision = self.git("rev-parse", "HEAD").strip()
+        path.write_text(path.read_text().replace("f(1)", "f(2)"))
+        tests = [SimpleNamespace(start=1, line=1, end=4, qualified="T.a"), SimpleNamespace(start=10, line=10, end=11, qualified="T.b")]
+        with patch.object(history, "scan_blobs", return_value=iter(())) as scan:
+            history.ChangedTests(self.repo, revision)(path, tests)
+            self.assertEqual(set(scan.call_args.kwargs["jvm_context"]), {Path("settings.gradle.kts"), Path("foo/build.gradle.kts")})
+
+    def test_chain_history_with_a_symlinked_temporary_directory(self):
+        # why: snapshot membership and file paths must share a resolved root.
+        # catches: losing old chain-only classification when TMPDIR is a symlink
+        import os
+        self.git("init", "-q")
+        self.write("src/test/kotlin/p/Base.kt", "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n")
+        source = "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        path = self.write("src/test/kotlin/p/T.kt", source)
+        self.commit("Old specification")
+        revision = self.git("rev-parse", "HEAD").strip()
+        path.write_text(source.replace(" : Base()", ""))
+        target = self.scratch / "temporary"
+        target.mkdir()
+        link = self.scratch / "temporary-link"
+        os.symlink(target, link)
+        data = json.loads(self.tq("lint", "--since", revision, "--json", code=(1,), env={**os.environ, "TMPDIR": str(link)}))
+        self.assertEqual(sorted(row["rule"] for row in data["findings"]), ["missing-catches", "missing-catches", "missing-why", "missing-why"])
+        self.assertEqual(data.get("skipped", []), [])
+
+    def test_main_kotest_styles_and_immutable_fixture_sizes(self):
+        # WHY: disabled DSL registrations and mutable fixture lengths require distinct handling.
+        # catches: applying a mutable list initializer's size after the list has been cleared
+        path = self.write("src/main/kotlin/Styles.kt", (FIXTURES / "kotlin/Styles.kt").read_text())
+        self.assertEqual(self.locations(path), [
+            (9, "no-assert"), (15, "no-assert"), (20, "no-assert"), (26, "no-assert"),
+            (35, "guarded-assert"),
+        ])
+
+    def test_project_marker_answers_are_shared_per_scan(self):
+        # why: files in the same package share the same ancestor search.
+        # catches: repeating filesystem probes for every JVM file on deep paths
+        from pathlib import Path
+        from unittest.mock import patch
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from tq_rules import source
+        self.write("build.gradle.kts", "")
+        token = source.JVM_SCAN_CONTEXT.set({})
+        try:
+            with patch.object(source, "has_project_marker", wraps=source.has_project_marker) as marker:
+                first = source.project_root(self.repo / "a/b/c/One.kt", self.repo, {"build.gradle.kts"})
+                count = marker.call_count
+                second = source.project_root(self.repo / "a/b/c/Two.kt", self.repo, {"build.gradle.kts"})
+                self.assertEqual((first, second), (self.repo, self.repo))
+                self.assertEqual(marker.call_count, count)
+        finally:
+            source.JVM_SCAN_CONTEXT.reset(token)
