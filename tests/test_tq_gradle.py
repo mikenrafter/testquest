@@ -88,6 +88,21 @@ class JvmQualityTests(TqCase):
                 self.assertTrue(any(r["rule"] == "no-assert" for r in result["findings"]))
                 self.assertTrue(any(r["rule"] == "missing-catches" for r in result["findings"]))
 
+    def test_dynamic_test_inserted_above_keeps_its_own_birth(self):
+        # why: source line movement must not transfer an old test's identity.
+        # catches: a new generated title inheriting its predecessor's notes exemption
+        prefix = ('import io.kotest.core.spec.style.FunSpec\n'
+                  'import io.kotest.matchers.shouldBe\nclass Dynamic : FunSpec({\n')
+        old = 'listOf(1).forEach { v -> test("old $v") { f(v) shouldBe 37 } }\n'
+        self.write("Dynamic.kt", prefix + old + '})\n')
+        self.commit("Old test")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("Dynamic.kt", prefix + old.replace("old $v", "new $v") + old + '})\n')
+        self.commit("New test\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual(sorted(row["rule"] for row in result["findings"]),
+                         ["missing-catches", "missing-why"])
+
     def test_kotest_nested_registrations_cannot_silently_pass(self):
         # why: every registration must be inventoried or explicitly inconclusive.
         # catches: a recognised sibling hiding nested tests or data registrations

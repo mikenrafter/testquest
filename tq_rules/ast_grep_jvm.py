@@ -395,6 +395,7 @@ class File:
         self.bindings = defaultdict(list)
         self.styles = {}
         self.registrations = {}
+        self.dynamic_titles = defaultdict(int)
         self.packages = {}
         self.resolved_types = {}
         self.callback_origins = None
@@ -1126,7 +1127,9 @@ class File:
             return None
         title = next((title for arg in registration.args if (title := string_title(arg)) is not None), None)
         if title is None:
-            title = f"<dynamic@{line(node)}:{node.range().start.column + 1}>"
+            expression = ", ".join(arg.text() for arg in registration.args)
+            self.dynamic_titles[expression] += 1
+            title = f"<dynamic:{expression}#{self.dynamic_titles[expression]}>"
         return Registration(title, callbacks[-1], method in tests, disabled)
 
     def inventory(self):
