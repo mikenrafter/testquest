@@ -322,6 +322,22 @@ class QualityRuleTests(TqCase):
         self.assertEqual([(r["line"], r["rule"]) for r in self.lint()["findings"]],
                          [(4, "missing-catches"), (4, "missing-why")])
 
+    def test_python_rename_then_reused_name_keeps_legacy_history_verdict(self):
+        # why: JVM identity tracking must not change established Python birth verdicts.
+        # catches: charging notes to a reused name after a legacy Python test is renamed
+        def source(name, value):
+            return (f"def {name}():\n    assert f({value}) == {value}\n"
+                    f"    assert g({value}) == 1\n")
+        padding = "".join(f"# ctx {i}\n" for i in range(15))
+        self.write("test_a.py", source("test_x", 37) + padding)
+        self.phase("green")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("test_a.py", source("test_y", 37) + padding)
+        self.phase("red")
+        self.write("test_a.py", source("test_y", 37) + "\n\n" + source("test_x", 99) + padding)
+        self.phase("red")
+        self.assertEqual(self.lint()["findings"], [])
+
     def test_dart_group_notes_only_cover_ancestors(self):
         # why: past the launch budget because a closed sibling group's notes covered the next group's tests and hid all three rules (S8).
         # catches: brace counts borrow notes from closed siblings or loops lose ancestor notes

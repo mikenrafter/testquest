@@ -36,10 +36,23 @@ class QualityHistory:
             comparisons = list(history.compare(before, after, moves))
             previous_births = self.births.copy()
             for old, new in comparisons:
-                if old is not None and new is not None and old.test != new.test:
+                if (old is not None and new is not None and old.test != new.test
+                        and Path(new.test.split("::", 1)[0]).suffix in {".kt", ".kts", ".java"}):
                     self.births.pop(old.test, None)
                     legacy.discard(old.test)
             for old, new in comparisons:
+                version = new if new is not None else old
+                if Path(version.test.split("::", 1)[0]).suffix not in {".kt", ".kts", ".java"}:
+                    if old is None:
+                        if new.test not in legacy:
+                            self.births.setdefault(new.test, (order, phase))
+                    elif old.test not in self.births:
+                        legacy.add(old.test)
+                        if new is not None:
+                            legacy.add(new.test)
+                    elif new is not None:
+                        self.births[new.test] = self.births.pop(old.test)
+                    continue
                 if old is None:
                     if new.test not in legacy:
                         self.births.setdefault(new.test, (order, phase))
