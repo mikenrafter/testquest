@@ -37,6 +37,57 @@ print(json.dumps({
 """, str(path)], cwd=ROOT, check=True, capture_output=True, text=True)
         return json.loads(result.stdout)
 
+    def test_dart_uses_the_configured_grammar_when_ast_grep_bundles_one(self):
+        # why: The configured Dart grammar has a sibling-based expression shape used by the adapter.
+        # catches: A newly bundled Dart grammar shadowing the explicitly registered library.
+        import os
+        if not os.environ.get("TQ_DART_GRAMMAR"):
+            self.skipTest("Dart requires TQ_DART_GRAMMAR")
+        sys.path.insert(0, str(ROOT))
+        from tq_rules.ast_grep import Syntax
+        from tq_rules.ast_grep_dart_syntax import register_grammar
+        register_grammar()
+        root = Syntax.parse("void main() { work(); }", "dart").root
+        self.assertEqual(root.kind(), "source_file")
+        self.assertEqual([node.kind() for node in root.children()],
+                         ["function_signature", "function_body"])
+
+    def test_queries_filter_only_kinds_known_in_another_supported_grammar(self):
+        # why: Shared query alternatives may name a valid kind absent from the current grammar.
+        # catches: New ast-grep releases rejecting a cross-language query or hiding a misspelt kind.
+        sys.path.insert(0, str(ROOT))
+        from ast_grep_py import SgRoot
+        from tq_rules.ast_grep import query
+        root = SgRoot("def value():\n    return 37\n", "python").root()
+        nodes = query(root, "function_definition", "function_item")
+        self.assertEqual([node.kind() for node in nodes], ["function_definition"])
+        self.assertEqual(query(root, "function_item"), [])
+        with self.assertRaisesRegex(ValueError, "Unknown syntax kind: function_definitoin"):
+            query(root, "function_definition", "function_definitoin")
+
+    def test_literal_query_kinds_exist_in_a_supported_grammar(self):
+        # why: Dead alternatives and typos must not silently disappear from shared queries.
+        # catches: Filtering a kind that no supported grammar understands.
+        import ast
+        sys.path.insert(0, str(ROOT))
+        from tq_rules.ast_grep import supported_kind
+        for path in (ROOT / "tq_rules").glob("*.py"):
+            for call in ast.walk(ast.parse(path.read_text())):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                        and call.func.id == "query"):
+                    continue
+                for argument in call.args[1:]:
+                    pending = [argument]
+                    while pending:
+                        part = pending.pop()
+                        if isinstance(part, ast.IfExp):
+                            pending.extend((part.body, part.orelse))
+                        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+                            self.assertTrue(supported_kind(part.value),
+                                            f"{path.name}:{call.lineno}: {part.value}")
+                        else:
+                            pending.extend(ast.iter_child_nodes(part))
+
     def test_rust_operand_reparse_and_template_locations(self):
         # WHY: the commas in turbofish and closures belong to the first operand.
         # catches: splitting macro arguments at a generic parameter or closure comma

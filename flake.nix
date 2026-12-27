@@ -27,6 +27,16 @@
       pythonFor = pkgs: pkgs.python3.withPackages (ps: [
         (ps.ast-grep-py.override { ast-grep = astGrep pkgs; })
       ]);
+      # Preserve the Dart tree shape consumed by the existing adapter.
+      dartGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
+        language = "dart";
+        version = "0.1.0";
+        src = pkgs.fetchCrate {
+          pname = "tree-sitter-dart";
+          version = "0.1.0";
+          hash = "sha256-sSkESm66S8OVy8QnIBZMN7eTco1nJSa3NgLd6eHCXxQ=";
+        };
+      };
       # The upstream grammar rejects a trailing comma in closure parameters (`|x,|`), which
       # Rust accepts. tq loads this patched copy through ast-grep's dynamic languages.
       rustGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
@@ -55,7 +65,7 @@
             checkPhase = ''
               runHook preCheck
               export HOME=$TMPDIR
-              export TQ_DART_GRAMMAR=${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser
+              export TQ_DART_GRAMMAR=${dartGrammar pkgs}/parser
               export TQ_RUST_GRAMMAR=${rust-grammar}/parser
               export TQ_TEST_UNPATCHED_RUST_GRAMMAR=${pkgs.tree-sitter-grammars.tree-sitter-rust}/parser
               git config --global user.name check
@@ -70,7 +80,7 @@
               printf '%s\n' "${self.rev or self.dirtyRev or "unknown"}" > $out/share/testquest/revision
               makeWrapper ${python}/bin/python3 $out/bin/tq \
                 --add-flags "-I $out/share/testquest/tq" \
-                --set TQ_DART_GRAMMAR ${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser \
+                --set TQ_DART_GRAMMAR ${dartGrammar pkgs}/parser \
                 --set TQ_RUST_GRAMMAR ${rust-grammar}/parser \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
               runHook postInstall
@@ -92,7 +102,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [ (pythonFor pkgs) (astGrep pkgs) pkgs.git ];
-          TQ_DART_GRAMMAR = "${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser";
+          TQ_DART_GRAMMAR = "${dartGrammar pkgs}/parser";
           TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";
         };
       });
