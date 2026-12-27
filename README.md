@@ -122,8 +122,15 @@ the declaration. Unreadable test syntax also gates. Unreadable production files
 under `src/main` or another main source set, without test imports, produce an
 advisory finding.
 
-`tq catches --json` lists those notes. A description without a `[patch: PATH]`
-remains `unreplayable`. An unreadable file needed for a note or pin produces a
+`tq catches --json` lists those notes. Kotlin `.kt` descriptions without a
+`[patch: PATH]` select bounded source faults with the versioned `kotlin-source-v1`
+operator set. Direct asserted calls precede other calls and one-hop helpers;
+ambiguous or unsupported targets are reported. Candidates replace returns with
+typed defaults, flip booleans, change comparison boundaries, negate conditions,
+or remove statement calls. Exact source bytes and changes determine their IDs.
+This measures sensitivity to generated faults; the note's prose relationship
+remains unverified. Java and Kotlin script notes without patches remain
+`unreplayable`. An unreadable file needed for a note or pin produces a
 named `inconclusive` row while readable files still return their rows. These
 rows gate with exit status 3 unless another result requires status 1 or 2.
 Production files unrelated to any replay are omitted. JVM patches and inline

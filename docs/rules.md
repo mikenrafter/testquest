@@ -250,6 +250,14 @@ Flags a surviving Python, Rust, Dart, Kotlin or Java test born in a commit whose
 
 Annotations begin with case-sensitive `catches:` at the start of a comment's text or a Python docstring line. Mid-sentence mentions do not count. `tq catches` reads the same annotations.
 
+For Kotlin `.kt` unit tests, a note without an explicit patch selects deterministic
+source faults from resolved production calls in the same module's `src/main`.
+The `kotlin-source-v1` operators cover default returns, boolean swaps, comparison
+boundaries, condition negation and dropped statement calls. Direct asserted calls
+come first, then other direct calls and one-hop helpers. Ambiguous overloads and
+unsupported source targets remain visible as gaps. Source faults measure the
+named test's sensitivity; they do not verify the fault described in prose.
+
 **Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
 
 Bad:
