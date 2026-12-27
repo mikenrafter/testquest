@@ -22,6 +22,10 @@ NEW_PATH = re.compile(rb"^(?:\+\+\+ b/|rename to |copy to )(.+?)\t?$", re.MULTIL
 CLAIM = re.compile(r"\bCLAIM\(([^)]+)\)")
 
 
+JVM_MODULE_MARKERS = {"pom.xml", "build.gradle", "build.gradle.kts",
+                      "settings.gradle", "settings.gradle.kts", "module.yaml"}
+
+
 def source_path(path):
     return path.suffix in {".py", ".rs", ".dart", ".kt", ".kts", ".java"}
 
@@ -71,7 +75,6 @@ def jvm_annotation_files(repository, revision):
         matches = b""
     names = {Path(os.fsdecode(entry.split(b":", 1)[1]))
              for entry in matches.split(b"\0") if entry}
-    markers = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
     files = {}
     for entry in repo.git(repository, "ls-tree", "-r", "-z", revision).split(b"\0"):
         if not entry:
@@ -79,11 +82,20 @@ def jvm_annotation_files(repository, revision):
         header, name = entry.split(b"\t", 1)
         mode, _, blob = header.decode().split()
         path = Path(os.fsdecode(name))
-        if (path in names or path.name in markers) and (blob := repo.regular_blob(mode, blob)):
+        if (path in names or path.name in JVM_MODULE_MARKERS) and (blob := repo.regular_blob(mode, blob)):
             files[path] = blob
     return files
 
+
+@lru_cache(maxsize=None)
 def jvm_specification_files(repository, revision):
+    # Avoid reading or materializing JVM blobs in revisions without Kotest text.
+    try:
+        repo.git(repository, "grep", "-q", "-e", "kotest", revision, "--", "*.kt", "*.kts", "*.java")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        return frozenset()
     files = {}
     for entry in repo.git(repository, "ls-tree", "-r", "-z", revision).split(b"\0"):
         if entry:
@@ -92,14 +104,16 @@ def jvm_specification_files(repository, revision):
             path = Path(os.fsdecode(name))
             if path.suffix in JVM_LANGUAGES and (blob := repo.regular_blob(mode, blob)):
                 files[path] = blob
-    return files
+    from .ast_grep_jvm import kotest_files
+    blobs = read_blobs(repository, files.values())
+    return kotest_files(tuple(sorted((path, blobs[blob]) for path, blob in files.items())))
 
 
 def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_errors=None, jvm_context=None, kotest_context=None):
     """Read Git blobs into isolated language scopes and return tests with their source."""
     selected_jvm = {path: blob for path, blob in files.items() if path.suffix in JVM_LANGUAGES}
     context = (jvm_context or {}) if selected_jvm else {}
-    blobs = read_blobs(repository, [*files.values(), *context.values(), *(kotest_context or {}).values()])
+    blobs = read_blobs(repository, [*files.values(), *context.values()])
     with tempfile.TemporaryDirectory(prefix="tq-history-") as directory:
         base = Path(directory)
         with tempfile.TemporaryDirectory(prefix="tq-jvm-history-") as jvm_directory:
@@ -111,11 +125,6 @@ def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_erro
                 output = jvm_base / path
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(blobs[blob])
-            for path, blob in (kotest_context or {}).items():
-                # Keep classifier-only repo sources out of ordinary package/type lookup.
-                output = jvm_base / ".tq-kotest-index" / path
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_bytes(blobs[blob])
             roots = {}
             for path, blob in files.items():
                 root = jvm_base if path.suffix in JVM_LANGUAGES else base
@@ -125,7 +134,7 @@ def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_erro
                 roots[output] = root
             errors = []
             for path, tests, comments in scan_paths(list(roots), errors, inventory=True, parser=parser,
-                                                    jvm_root=jvm_base):
+                                                    jvm_root=jvm_base, jvm_specifications=kotest_context):
                 if tests:
                     yield path.relative_to(roots[path]), tests, comments, read_source(path).splitlines()
             for row in errors:
@@ -198,7 +207,9 @@ class ChangedTests:
             errors = []
             previous_files = scan_blobs(self.repository, {old: blob}, require_parse=False,
                                        parser=self.parser, parse_errors=errors,
-                                       kotest_context=jvm_specification_files(self.repository, self.ref))
+                                       jvm_context={path: value for path, value in jvm_annotation_files(self.repository, self.ref).items()
+                                                     if path.name in JVM_MODULE_MARKERS} if old.suffix in JVM_LANGUAGES else None,
+                                        kotest_context=jvm_specification_files(self.repository, self.ref) if old.suffix in JVM_LANGUAGES else None)
             previous = {test.qualified for _, old_tests, _, _ in previous_files for test in old_tests
                         if any(overlaps(test, start, count) for start, count in old_hunks)}
             if errors and all("Kotest specification styles are not supported yet" in row.get("message", "")

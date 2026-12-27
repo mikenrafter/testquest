@@ -575,3 +575,5 @@ Additional cases reproduced in `r2-repros/native.py`:
 - S9. A product assertion in a shared file can earn credit when the product reaches the file through an inline module's `#[path]` or a workspace path dependency.
 
 For Kotlin and Java, the outermost `src/<set>` segment is module-relative: the nearest build file establishes the module boundary, including fixture projects under `src/test/resources`. Under Amper, `src/` and `src@*/` are main roots except Maven-like `src/<set>/{kotlin,java}` layouts; `test/` and `test@*/` are test roots.
+
+A Kotest file containing a syntax error receives the generic syntax diagnostic instead of the named unsupported-style row.

@@ -496,34 +496,49 @@ class JvmQualityTests(TqCase):
                 result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
                 self.assert_kotest_inconclusive(result, "Dynamic.kt")
 
-    def test_dynamic_body_edits_remain_inconclusive(self):
+    def test_main_dynamic_body_edit_keeps_its_history_identity(self):
         # why: editing a generated test body changes a test instead of creating one.
         # catches: trailing callbacks leaking into dynamic titles and causing false births
         prefix = ("import io.kotest.core.spec.style.FunSpec\n"
                   "import io.kotest.matchers.shouldBe\nclass Dynamic : FunSpec({\n")
         body = 'listOf(1).forEach { v -> test("$v") { f(v) shouldBe 37 } }\n'
-        self.write("Dynamic.kt", prefix + body + "})\n")
+        self.write("src/main/kotlin/Dynamic.kt", prefix + body + "})\n")
         self.commit("Old generated test")
         self.base = self.git("rev-parse", "HEAD").strip()
-        self.write("Dynamic.kt", prefix + body.replace("37", "41") + "})\n")
+        self.write("src/main/kotlin/Dynamic.kt", prefix + body.replace("37", "41") + "})\n")
         self.commit("Edit generated check\n\nTest-Phase: red")
-        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-        self.assert_kotest_inconclusive(result, "Dynamic.kt")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+        ledger = self.scratch / "ledger.jsonl"
+        self.tq("log", "record", "--since", self.base, "--ledger", ledger,
+                "--global-ledger", self.scratch / "shared.jsonl", code=(0,))
+        events = [json.loads(row) for row in ledger.read_text().splitlines()]
+        self.assertEqual([row["event"] for row in events
+                          if row["event"] in {"born", "died", "changed"}], ["changed"])
 
-    def test_inserting_a_repeated_dynamic_title_remains_inconclusive(self):
+    def test_main_same_dynamic_title_matches_existing_body_before_ordinal(self):
         # why: inserting an identical title above an old body must keep the new test new.
         # catches: ordinal matching transferring a legacy exemption to the inserted test
         prefix = ("import io.kotest.core.spec.style.FunSpec\n"
                   "import io.kotest.matchers.shouldBe\nclass Dynamic : FunSpec({\n")
         old = 'listOf(1).forEach { v -> test("$v") { f(v) shouldBe 37 } }\n'
         added = old.replace("37", "41")
-        self.write("Dynamic.kt", prefix + old + "})\n")
+        self.write("src/main/kotlin/Dynamic.kt", prefix + old + "})\n")
         self.commit("Old generated test")
         self.base = self.git("rev-parse", "HEAD").strip()
-        self.write("Dynamic.kt", prefix + added + old + "})\n")
+        self.write("src/main/kotlin/Dynamic.kt", prefix + added + old + "})\n")
         self.commit("Insert generated test\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-        self.assert_kotest_inconclusive(result, "Dynamic.kt")
+        self.assertEqual(sorted(row["rule"] for row in result["findings"]),
+                         ["missing-catches", "missing-why"])
+        self.assertTrue(all(row["line"] == 4 for row in result["findings"]))
+        ledger = self.scratch / "ledger.jsonl"
+        self.tq("log", "record", "--since", self.base, "--ledger", ledger,
+                "--global-ledger", self.scratch / "shared.jsonl", code=(0,))
+        events = [json.loads(row) for row in ledger.read_text().splitlines()]
+        born = [row for row in events if row["event"] == "born"]
+        self.assertEqual(len(born), 1)
+        self.assertIn("#1>", str(born[0]))
 
     def test_inserting_a_generated_test_remains_inconclusive(self):
         # why: source line movement must not transfer an old test's identity.

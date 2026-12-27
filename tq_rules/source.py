@@ -93,7 +93,7 @@ RUST_PARSER_UNAVAILABLE = "Rust analysis, including source-reading and removed-a
 
 
 def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None, inventory=False, parser=None,
-               include_dart=None, jvm_root=None):
+               include_dart=None, jvm_root=None, kotest_root=None, jvm_specifications=None):
     """Yield parsed files and append a diagnostic for each skipped file."""
     if parser is None:
         from . import python
@@ -141,7 +141,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
             paths.update(dict.fromkeys(unignored_scripts(path, scripts), directory_root))
         elif path.suffix in suffixes and not path.is_symlink():
             paths.setdefault(path, cwd if refine_guards else None)
-    scan_token = JVM_SCAN_CONTEXT.set({})
+    index_root = kotest_root or jvm_root
+    scan_token = JVM_SCAN_CONTEXT.set({index_root: jvm_specifications} if jvm_specifications is not None else {})
     try:
         for path in sorted(paths, key=str):
             if path.suffix == ".dart" and include_dart is not None and not include_dart(path):
@@ -172,6 +173,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                             continue
                     source = path.read_text(encoding="utf-8")
                 root = jvm_root if jvm_root is not None and path.suffix in {".kt", ".kts", ".java"} else paths[path]
+                if index_root is not None and path.suffix in {".kt", ".kts", ".java"}:
+                    JVM_SCAN_CONTEXT.get()["boundary"] = index_root
                 parsed = parse(source, path, scan_root=root,
                                collection_controls=controls, inventory=inventory)
             except (RecursionError, MemoryError):

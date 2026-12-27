@@ -1133,3 +1133,116 @@ class AstGrepJvm(TqCase):
                     main = "main spec" in case["name"]
                     rows = json.loads(self.tq("catches", "--json", code=(0,) if main else (3,)))
                     self.assertEqual(any("Kotest specification styles are not supported yet" in row.get("detail", "") for row in rows), not main)
+
+    def test_revision_resolution_forms(self):
+        # why: source-level name binding, constructors and source sets determine Kotest membership.
+        # catches: accidental global-name matches and missing implicit/anonymous subclasses
+        cases = json.loads((FIXTURES / "kotlin/revision_resolution_cases.json").read_text())
+        for index, case in enumerate(cases):
+            with self.subTest(case=case["name"]):
+                self.repo = self.scratch / f"revision-{index}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                for path, source in case["files"].items():
+                    target = self.repo / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+                rows = self.findings(".")
+                named = [row for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
+                self.assertEqual(sorted(row["path"] for row in named), sorted(case["named"]))
+
+
+    def test_revision_history_layouts_and_catches_lookup(self):
+        # why: revision markers must preserve main sources and ordinary catches lookup.
+        # catches: treating an old main spec as unsupported or widening annotation lookup
+        cases = json.loads((FIXTURES / "kotlin/revision_history_cases.json").read_text())
+        for index, case in enumerate(cases):
+            with self.subTest(case=case["name"]):
+                self.repo = self.scratch / f"revision-history-{index}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                base = None
+                for tree, committed in case["steps"]:
+                    for path, source in tree.items():
+                        self.write(path, source)
+                    if committed:
+                        self.commit("Fixture\n\nTest-Phase: red")
+                    if base is None:
+                        base = self.git("rev-parse", "HEAD").strip()
+                if case["name"].startswith("history main"):
+                    data = json.loads(self.tq("lint", "--since", base, "--json", code=(1,)))
+                    self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
+                    self.assertEqual(data.get("skipped", []), [])
+                elif "stale" in case["name"] or "old Kotest" in case["name"] or "control:" in case["name"]:
+                    data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                    self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
+                elif case["name"].startswith("none:") and "helper and plain" not in case["name"]:
+                    rows = json.loads(self.tq("catches", "--json", code=(0,)))
+                    self.assertEqual(rows, [])
+                else:
+                    rows = json.loads(self.tq("catches", "--json", code=(0, 3)))
+                    self.assertFalse(any("Kotest specification styles" in r.get("detail", "") for r in rows))
+
+    def test_revision_index_is_shared_and_absent_without_kotest(self):
+        # why: each revision needs at most one classification across its changed files.
+        # catches: copying and rebuilding repository context per changed file
+        from unittest.mock import patch
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from tq_rules import history, ast_grep_jvm
+        self.git("init", "-q")
+        self.write("src/test/kotlin/Base.kt", "import io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n")
+        self.commit("Base")
+        revision = self.git("rev-parse", "HEAD").strip()
+        with patch.object(ast_grep_jvm, "kotest_files", wraps=ast_grep_jvm.kotest_files) as build:
+            for _ in range(4):
+                history.jvm_specification_files(self.repo, revision)
+            self.assertEqual(build.call_count, 1)
+        self.write("src/test/kotlin/Base.kt", "class Base\n")
+        self.commit("Plain")
+        revision = self.git("rev-parse", "HEAD").strip()
+        with patch.object(history, "read_blobs", wraps=history.read_blobs) as copy:
+            self.assertEqual(history.jvm_specification_files(self.repo, revision), frozenset())
+            self.assertEqual(copy.call_count, 0)
+
+    def test_symlink_directory_uses_its_own_index_root(self):
+        # why: a symlinked argument may resolve beyond the selected scan boundary.
+        # catches: replacing a plain JUnit verdict with a relative_to parse failure
+        import os
+        real = self.scratch / "real/p"
+        real.mkdir(parents=True)
+        (real / "T.kt").write_text("import org.junit.Test\nclass T { @Test fun e() {} }\n")
+        os.symlink(real.parent, self.repo / "link")
+        for argument in ("link", "link/p/T.kt"):
+            with self.subTest(argument=argument):
+                rows = self.findings(argument)
+                self.assertEqual([r["rule"] for r in rows], ["no-assert"])
+
+    def test_index_scope_excludes_outputs_and_nested_checkouts(self):
+        # why: stale declarations outside the scan's file set cannot classify live tests.
+        # catches: ignored outputs or another checkout making a plain JUnit file Kotest
+        for git_repo in (False, True):
+            with self.subTest(git_repo=git_repo):
+                self.repo = self.scratch / f"scope-{git_repo}"
+                self.repo.mkdir()
+                if git_repo:
+                    self.git("init", "-q")
+                    self.write(".gitignore", "build/\n.worktrees/\nnode_modules/\n")
+                self.write("src/test/kotlin/p/Base.kt", "package p\nopen class Base\n")
+                self.write("src/test/kotlin/p/T.kt", "package p\nimport org.junit.Test\nclass T : Base() { @Test fun e() {} }\n")
+                for prefix in ("build/old", ".worktrees/old", "node_modules/old", "nested"):
+                    self.write(prefix + "/Base.kt", "package p\nimport io.kotest.core.spec.style.FunSpec\nopen class Base : FunSpec()\n")
+                self.git("init", "-q", "nested")
+                rows = self.findings(".")
+                self.assertEqual([row["rule"] for row in rows if row["path"].endswith("/T.kt")], ["no-assert"])
+
+    def test_property_import_does_not_hide_a_superclass_type(self):
+        # why: a value-only import cannot bind a supertype name.
+        # catches: an imported property hiding the package's Kotest base
+        self.git("init", "-q")
+        self.write("src/test/kotlin/p/Base.kt", "package p\nimport io.kotest.core.spec.style.FunSpec\nopen class Base : FunSpec()\n")
+        self.write("src/test/kotlin/r/Value.kt", "package r\nval Base = 37\n")
+        self.write("src/test/kotlin/p/T.kt", "package p\nimport r.Base\nclass T : Base()\n")
+        rows = self.findings(".")
+        named = [row["path"] for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
+        self.assertEqual(sorted(named), ["src/test/kotlin/p/Base.kt", "src/test/kotlin/p/T.kt"])
