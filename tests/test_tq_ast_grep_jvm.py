@@ -686,6 +686,72 @@ class AstGrepJvm(TqCase):
                 self.write("Config.kt", imported + "\nobject Config : " + base + "() { }\n")
                 self.assertEqual(json.loads(self.tq("lint", "Config.kt", "--json"))["findings"], [])
 
+    def test_kotest_registration_helper_histories_gate(self):
+        # why: registration-bearing extensions declare tests even when no caller changes with them.
+        # catches: silently accepting uncalled, noted or rewritten registration helpers
+        cases = json.loads((FIXTURES / "kotlin" / "registration_helper_cases.json").read_text())
+        for index, case in enumerate(cases):
+            with self.subTest(case=case["name"]):
+                self.repo = self.scratch / f"registration-{index}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                base = None
+                for commit in case["commits"]:
+                    for path, source in commit["tree"].items():
+                        self.write(path, source)
+                    message = commit["subject"]
+                    if commit["trailer"]:
+                        message += "\n\nTest-Phase: " + commit["trailer"]
+                    self.commit(message)
+                    if base is None:
+                        base = self.git("rev-parse", "HEAD").strip()
+                result = json.loads(self.tq("lint", "--since", base, "--json", code=(1,)))
+                matching = [row for row in result["findings"] if row["path"] == case["gating_file"]]
+                self.assertEqual(len(matching), 1)
+                self.assertEqual(matching[0]["rule"], "parse-error")
+                self.assertIn("Kotest specification styles are not supported yet:", matching[0]["message"])
+                if case["noted"]:
+                    rows = json.loads(self.tq("catches", "--json", code=(3,)))
+                    matching = [row for row in rows if row["path"] == case["gating_file"]]
+                    self.assertEqual(len(matching), 1)
+                    self.assertEqual(matching[0]["status"], "inconclusive")
+                    self.assertIn("Kotest specification styles are not supported yet:", matching[0]["detail"])
+
+    def test_kotest_typed_registration_helpers_are_inconclusive(self):
+        # why: receiver imports, aliases and wildcard scopes identify registration helpers.
+        # catches: requiring a concrete class or an exact named import to notice a test declaration
+        cases = [
+            ("import io.kotest.core.spec.style.FunSpec", 'fun FunSpec.register() { test("x") { } }'),
+            ("import io.kotest.core.spec.style.*", 'fun FunSpec.register() { xtest("x") { } }'),
+            ("import io.kotest.core.spec.style.FunSpec as Base", 'fun Base.register() { context("x") { } }'),
+            ("import io.kotest.core.spec.style.scopes.FunSpecContainerScope",
+             'suspend fun FunSpecContainerScope.register() { test("x") { } }'),
+            ("import io.kotest.core.spec.style.scopes.*",
+             'suspend fun FunSpecContainerScope.register() { test("x") { } }'),
+            ("import io.kotest.core.spec.style.StringSpec", 'fun StringSpec.register() { "x" { } }'),
+            ("import io.kotest.core.spec.style.WordSpec",
+             'fun WordSpec.register() { val title = currentTitle(); "group" should { title { } } }'),
+            ("import io.kotest.core.spec.style.FunSpec", 'fun register(spec: FunSpec) { spec.test("x") { } }'),
+            ("import io.kotest.core.spec.style.FunSpec", 'fun register(spec: FunSpec?) { spec?.test("x") { } }'),
+        ]
+        for imported, declaration in cases:
+            with self.subTest(imported=imported, declaration=declaration):
+                self.write("Register.kt", imported + "\n" + declaration + "\n")
+                rows = self.findings("Register.kt")
+                self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+                self.assertIn("Kotest specification styles are not supported yet:", rows[0]["message"])
+
+    def test_kotest_lifecycle_only_helpers_stay_quiet(self):
+        # why: hooks prepare tests without registering new test declarations.
+        # catches: treating a Test suffix or a framework receiver as a registration by itself
+        for hook in ("beforeTest", "afterTest", "beforeSpec", "afterSpec", "beforeEach", "afterEach",
+                     "beforeContainer", "afterContainer", "beforeAny", "afterAny",
+                     "beforeInvocation", "afterInvocation"):
+            with self.subTest(hook=hook):
+                self.write("Hooks.kt", "import io.kotest.core.spec.style.*\n"
+                           f"fun FunSpec.install() {{ {hook} {{ reset() }} }}\n")
+                self.assertEqual(json.loads(self.tq("lint", "Hooks.kt", "--json"))["findings"], [])
+
     def test_java_kotest_specification_is_named_inconclusive(self):
         # why: an unsupported specification remains unsupported when declared in Java.
         # catches: narrowing only Kotlin syntax while silently accepting a Java subclass

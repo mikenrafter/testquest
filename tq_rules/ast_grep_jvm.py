@@ -24,6 +24,8 @@ TEST_NAMESPACES = ("org.junit.", "kotlin.test.", "androidx.test.", "android.test
 MODULE_MARKERS = {"build.gradle", "build.gradle.kts", "pom.xml", ".git"}
 STYLES = {"AnnotationSpec", "BehaviorSpec", "DescribeSpec", "ExpectSpec", "FeatureSpec",
           "FreeSpec", "FunSpec", "ShouldSpec", "StringSpec", "WordSpec"}
+KOTEST_REGISTRATIONS = {"test", "it", "should", "describe", "context", "given", "when", "then",
+                        "and", "feature", "scenario", "expect", "withdata", "include"}
 
 
 def child(node, *kinds):
@@ -1190,6 +1192,82 @@ class File:
         return any(file.framework_specifier(parent, seen | {key})
                    for parent in children(declaration) if parent.kind() in {"delegation_specifier", "superclass"})
 
+    def kotest_receiver_type(self, identifier, seen=frozenset()):
+        identifier = identifier.split("<", 1)[0].strip("()? ")
+        qualified = self.imports.get(identifier, identifier)
+        if qualified.startswith("io.kotest.core.spec."):
+            return True
+        key = self.path, qualified
+        if key in seen:
+            return False
+        if (resolved := self.type_named(identifier)) is not None:
+            file, declaration = resolved
+            for specifier in children(declaration):
+                if specifier.kind() not in {"delegation_specifier", "superclass"}:
+                    continue
+                target = (child(child(specifier, "constructor_invocation"), "user_type")
+                          or child(specifier, "user_type", "type_identifier",
+                                   "scoped_type_identifier", "generic_type"))
+                if target is not None and file.kotest_receiver_type(target.text(), seen | {key}):
+                    return True
+            return False
+        return ("." not in qualified
+                and (qualified in STYLES or qualified.endswith("Scope"))
+                and any(package.startswith("io.kotest.core.spec") for package in self.wildcard_imports))
+
+    def kotest_registration_call(self, node):
+        if node.kind() == "infix_expression":
+            parts = children(node)
+            return (len(parts) == 3 and parts[-1].kind() in LAMBDAS
+                    and self.resolve_name(name(parts[1])).lower().removeprefix("x") in KOTEST_REGISTRATIONS)
+        call = call_of(node)
+        if call is None:
+            return (node.kind() == "additive_expression"
+                    and any(token.kind() == "-" for token in node.children())
+                    and any(part.kind() == "string_literal" for part in children(node))
+                    and any(part.kind() in LAMBDAS for part in children(node)))
+        method = self.resolve_name(call.method).lower()
+        if method.startswith("x"):
+            method = method[1:]
+        if method in KOTEST_REGISTRATIONS:
+            return True
+        title = call.receiver if call.method in {"config", "invoke"} else call.callee
+        return title is not None and title.kind() == "string_literal" and bool(call.callbacks())
+
+    def kotest_registration_helper(self):
+        for function in query(self.syntax.root, "function_declaration"):
+            body = body_of(function)
+            if body is None:
+                continue
+            receiver_type = next((entry for entry in children(function) if entry.kind() in {
+                "user_type", "receiver_type", "nullable_type", "parenthesized_type"}), None)
+            extension = (_is_kotlin_extension(function) and receiver_type is not None
+                         and self.kotest_receiver_type(receiver_type.text()))
+            for node in query(body, "call_expression", "additive_expression", "infix_expression"):
+                if not self.kotest_registration_call(node):
+                    continue
+                if extension:
+                    return node
+                call = call_of(node)
+                receiver = call.receiver if call is not None else None
+                receiver = receiver or self.implicit_receiver(node)
+                if (constructed := self.constructed_type(receiver)) is not None:
+                    origin, identifier = constructed
+                    if origin.kotest_receiver_type(identifier):
+                        return node
+                if (identifier := name(receiver)):
+                    _, binding = self.visible_binding(receiver, identifier)
+                    nullable = child(binding, "nullable_type", "parenthesized_type") if binding is not None else None
+                    if nullable is not None and self.kotest_receiver_type(nullable.text()):
+                        return node
+                if receiver is not None and receiver.kind() == "navigation_expression":
+                    owner, field_name = member(receiver)
+                    if owner is not None and owner.text() == "this":
+                        _, binding = self.visible_binding(node, field_name)
+                        if binding is not None and self.kotest_receiver_type(self.declared_type(binding)):
+                            return node
+        return None
+
     def kotest_specification(self):
         """Identify concrete specifications and builders before inventorying tests."""
         kotlin = self.syntax.language == "kotlin"
@@ -1210,6 +1288,8 @@ class File:
                 return node
         if not kotlin:
             return None
+        if (helper := self.kotest_registration_helper()) is not None:
+            return helper
         # An unresolved base with registration syntax in its initializer cannot be
         # proved to be an ordinary class, even when its dependency is unavailable.
         for specifier in specifiers:

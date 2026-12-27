@@ -662,9 +662,6 @@ class JvmQualityTests(TqCase):
         for label, (source, declaration) in cases.items():
             with self.subTest(case=label):
                 self.write("Unknown.kt", source)
-                if label == "extension":
-                    self.assertEqual(json.loads(self.tq("lint", "Unknown.kt", "--json"))["findings"], [])
-                    continue
                 result = json.loads(self.tq("lint", "Unknown.kt", "--json", code=(1,)))
                 rows = result["findings"]
                 self.assertEqual([row["rule"] for row in rows], ["parse-error"])
