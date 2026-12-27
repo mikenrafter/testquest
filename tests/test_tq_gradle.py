@@ -270,6 +270,22 @@ class JvmQualityTests(TqCase):
                 self.assertTrue(any(row["rule"] == "parse-error"
                                     and "inconclusive" in row["message"] for row in result["findings"]))
 
+    def test_framework_helpers_without_test_declarations_do_not_gate(self):
+        # why: framework imports and production methods do not declare tests.
+        # catches: treating a helper import, abstract base, or ordinary expect call as a suite
+        sources = {
+            "imports": "import kotlin.test.*\nfun helper() = 37\n",
+            "abstract": "import io.kotest.core.spec.style.FunSpec\n"
+                        "abstract class Base(body: Base.() -> Unit) : FunSpec(body)\n",
+            "method": 'class Product : Base() { fun work() { expect("a") { } } }\n',
+        }
+        for label, source in sources.items():
+            with self.subTest(case=label):
+                self.write("Helper.kt", source)
+                self.commit("Helper")
+                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0,)))
+                self.assertEqual(result["findings"], [])
+
     def test_unreadable_birth_keeps_current_quality_and_history_diagnostics(self):
         # why: repairing parser-hostile syntax cannot erase birth obligations.
         # catches: losing catches and budget verdicts when a red revision was unreadable

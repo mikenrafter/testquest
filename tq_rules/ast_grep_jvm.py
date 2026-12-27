@@ -1426,7 +1426,8 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
             unresolved_spec |= any(
                 (call := call_of(node)) is not None and call.callbacks()
                 and (call.method.lower() in registration_methods or string_title(call.callee) is not None)
-                for node in query(owner, "call_expression"))
+                for node in query(owner, "call_expression")
+                if not any(parent.kind() in FUNCTIONS for parent in node.ancestors()))
         for node in query(owner, "function_declaration" if language == "kotlin" else "method_declaration"):
             if any(test.line <= line(node) <= test.end for test in tests):
                 continue
@@ -1437,7 +1438,11 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
                 qualified = file.imports.get(target.text(), target.text()) if target is not None else ""
                 if qualified.rsplit(".", 1)[-1] in TEST_ANNOTATIONS:
                     unresolved_spec = True
-    if unresolved_spec or (not tests and framework_import):
+    framework_declaration = language == "kotlin" and any(
+        query(specifier, "lambda_literal", "anonymous_function")
+        for owner in file.types.values() for specifier in children(owner)
+        if specifier.kind() == "delegation_specifier")
+    if unresolved_spec or (not tests and framework_import and framework_declaration):
         raise SyntaxError("inconclusive: test framework declarations could not be inventoried",
                           (str(path), 1, 0, ""))
 
