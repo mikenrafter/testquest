@@ -252,3 +252,23 @@ class ValueTest {
         self.assertEqual(rows[0]["status"], "red")
         self.assertEqual(rows[0]["derived"]["attempted"], 1)
         self.assertEqual(json.loads(self.tq("catches", "--test", "example.ValueTest.absent", "--json")), [])
+
+    def test_raised_compiler_error_keeps_compile_and_execution_counts_separate(self):
+        # why: compilation and test-execution failures have different denominators.
+        # catches: reporting a raised compiler error as a named-test execution failure.
+        # reaches: a passing baseline is followed by a compiler exception before any mutant test.
+        from unittest.mock import patch
+        from tq_rules import gradle_adapter, kotlin_mutants
+        from tq_rules.test_runner import Run, Runner
+        manifest = kotlin_mutants.plan(self.repo, self.test_path, "example.ValueTest.value")
+        self.assertTrue(manifest["mutants"])
+        with patch.object(gradle_adapter, "compile_source_set",
+                          side_effect=[("pass", ""), RuntimeError("compiler unavailable")]), \
+                patch.object(Runner, "run", return_value=Run("junit", "pass", "")) as run_test:
+            status, _, evidence = catches.derived_replay(
+                self.repo, self.test_path, "example.ValueTest.value", manifest, {})
+        self.assertEqual(status, "inconclusive")
+        self.assertEqual(evidence["compile"], dict(passed=0, rejected=0, errors=1))
+        self.assertEqual(evidence["execution_errors"], 0)
+        self.assertEqual(run_test.call_count, 1)
+        self.assertEqual((self.repo / self.product).read_bytes(), self.original)
