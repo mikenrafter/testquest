@@ -42,6 +42,13 @@ def command(path, task=None):
     return f"./gradlew {task} --no-daemon --max-workers=2 --tests {{test}}"
 
 
+def compilation_task(argv, path, selector, *, explicit=None):
+    return None
+
+
+def compile_source_set(argv, directory, path, selector, environment, *, explicit=None):
+    return "error", "Compilation gate is not available"
+
 def assertion_sites(directory, path, selector):
     from .ast_grep import line
     from .ast_grep_jvm import File, MODULE_MARKERS, parse_syntax
