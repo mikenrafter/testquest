@@ -32,6 +32,50 @@ class JvmQualityTests(TqCase):
                                 for rule in ("missing-why", "missing-catches")))
         self.assertEqual(result.get("skipped", []), [])
 
+    def test_compose_semantics_assertions_count_as_checks(self):
+        # why: Compose semantics assertions fail on UI contract violations.
+        # catches: reporting no-assert for imported extensions or semantics member checks
+        cases = (
+            ("import androidx.compose.ui.test.assertContentDescriptionEquals\n",
+             'compose.onNodeWithTag("x").assertContentDescriptionEquals("description")'),
+            ("import androidx.compose.ui.test.assertContentDescriptionEquals\n",
+             'val ring = compose.onNodeWithTag("x"); ring.assertContentDescriptionEquals("description")'),
+            ("import androidx.compose.ui.test.*\n",
+             'val ring = compose.onNodeWithTag("x"); ring.assert(hasText("label"))'),
+            ("import androidx.compose.ui.test.assertIsDisplayed\n",
+             'compose.onNodeWithTag("x").assertIsDisplayed()'),
+            ("import androidx.compose.ui.test.assertTextEquals\n",
+             'compose.onNodeWithTag("x").assertTextEquals("label")'),
+            ("import androidx.compose.ui.test.assertCountEquals\n",
+             'compose.onAllNodesWithTag("x").assertCountEquals(2)'),
+            ("import androidx.compose.ui.test.*\n",
+             'compose.onNodeWithTag("x").assert(hasText("label"))'),
+            ("import androidx.compose.ui.test.assertTextEquals as textMatches\n",
+             'compose.onNodeWithTag("x").textMatches("label")'),
+            ("import androidx.compose.ui.test.SemanticsNodeInteraction\n",
+             'node.assert(hasText("label"))'),
+            ("import androidx.compose.ui.test.SemanticsNodeInteractionCollection\n",
+             'nodes.assertCountEquals(2)'),
+        )
+        for imports, assertion in cases:
+            with self.subTest(assertion=assertion):
+                self.write("ComposeTest.kt", 'import org.junit.Test\n' + imports +
+                           'import androidx.compose.ui.test.onNodeWithTag\n'
+                           'import androidx.compose.ui.test.onAllNodesWithTag\nclass ComposeTest {\n'
+                           'lateinit var node: SemanticsNodeInteraction\n'
+                           'lateinit var nodes: SemanticsNodeInteractionCollection\n'
+                           '@Test fun renders() { ' + assertion + ' }\n}\n')
+                result = json.loads(self.tq("lint", "ComposeTest.kt", "--json", code=(0,)))
+                self.assertEqual(result["findings"], [])
+
+    def test_compose_imports_do_not_certify_foreign_assertion_methods(self):
+        # why: a UI framework import cannot certify arbitrary lookalike methods.
+        # catches: counting every assert-prefixed call when Compose happens to be imported
+        self.write("Foreign.kt", 'import org.junit.Test\nimport androidx.compose.ui.test.*\n'
+                   'class Foreign {\n@Test fun renders() { val product = Product(); product.assertInvented() }\n}\n')
+        result = json.loads(self.tq("lint", "Foreign.kt", "--json", code=(1,)))
+        self.assertTrue(any(row["rule"] == "no-assert" for row in result["findings"]))
+
     def test_jvm_launch_budget_and_legacy_edits(self):
         # why: a changed old JVM test is not a birth, while the thirteenth red birth needs a reason.
         # catches: charging legacy edits or skipping the JVM launch budget
