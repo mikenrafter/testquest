@@ -273,6 +273,7 @@ class JvmQualityTests(TqCase):
             "run": 'run { test("nested") { } }',
             "with": 'with(1) { test("nested") { } }',
             "local": 'fun register() { test("nested") { } }; register()',
+            "local_config": 'fun register() { test("nested").config { } }; register()',
             "withData": 'withData(1, 2) { v -> }',
         }
         for name, nested in containers.items():
@@ -294,6 +295,21 @@ class JvmQualityTests(TqCase):
                    'class Inline : FunSpec({ test("ok") { actual() shouldBe 37 }; withData(1, 2) { v -> } })\n')
         result = json.loads(self.tq("lint", "Inline.kt", "--json", code=(1,)))
         self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_uninventoried_dynamic_string_registration_is_inconclusive(self):
+        # why: interpolated StringSpec-style calls remain registrations without a static title.
+        # catches: dropping dynamic string registrations beside a supported sibling
+        sources = (
+            'import io.kotest.core.spec.style.StringSpec\n'
+            'import io.kotest.matchers.shouldBe\nclass Dynamic : StringSpec({\n'
+            '"ok" { actual() shouldBe 37 }\n"x $value" { }\n})\n',
+            'class Dynamic : Base({ "x $value" { } })\n',
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                self.write("Dynamic.kt", source)
+                result = json.loads(self.tq("lint", "Dynamic.kt", "--json", code=(1,)))
+                self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
 
     def test_same_line_classes_have_independent_framework_checks(self):
         # why: a supported method cannot cover another class's annotation.

@@ -1411,8 +1411,9 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
             if any(node_key(parent) in test_bodies for parent in node.ancestors()):
                 continue
             call = call_of(node)
-            if (call is not None and call.callbacks() and call.method.lower() in methods
-                    and node_key(node) not in file.registrations):
+            if (call is not None and call.callbacks() and node_key(node) not in file.registrations
+                    and (call.method.lower() in methods or call.callee.kind() == "string_literal"
+                         or file.registration(node, style) is not None)):
                 raise SyntaxError("inconclusive: test registration could not be inventoried",
                                   (str(path), line(node), 0, ""))
 
@@ -1429,7 +1430,7 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         if child(owner, "delegation_specifier") is not None:
             unresolved_spec |= any(
                 (call := call_of(node)) is not None and call.callbacks()
-                and (call.method.lower() in registration_methods or string_title(call.callee) is not None)
+                and (call.method.lower() in registration_methods or call.callee.kind() == "string_literal")
                 for node in query(owner, "call_expression")
                 if not any(parent.kind() in FUNCTIONS for parent in node.ancestors()))
         for node in query(owner, "function_declaration" if language == "kotlin" else "method_declaration"):
