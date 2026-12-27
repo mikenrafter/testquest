@@ -194,14 +194,14 @@ class JvmQualityTests(TqCase):
                     result = json.loads(self.tq("lint", "Dynamic.kt", "--json", code=(1,)))
                     self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
 
-    def test_spec_lifecycle_callbacks_do_not_declare_tests(self):
+    def test_spec_lifecycle_files_are_named_unsupported(self):
         # why: lifecycle hooks prepare specifications without adding tests.
         # catches: confusing afterSpec with a specification factory
         self.write("Base.kt", "import io.kotest.core.spec.style.FunSpec\n"
                    "abstract class Base : FunSpec() { init { "
                    "beforeTest { reset() }; afterSpec { close() } } }\n")
-        result = json.loads(self.tq("lint", "Base.kt", "--json"))
-        self.assertEqual(result["findings"], [])
+        result = json.loads(self.tq("lint", "Base.kt", "--json", code=(1,)))
+        self.assert_kotest_inconclusive(result, "Base.kt")
 
     def test_compose_constructor_receiver_is_not_a_node_interaction(self):
         # why: constructing a product object cannot give it Compose assertion semantics.

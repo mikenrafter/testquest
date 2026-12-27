@@ -22,10 +22,11 @@ class AstGrepJvm(TqCase):
         # why: mixed specification files are unsupported, while annotated functions retain their checks.
         # catches: counting a deferred lambda or an uncalled assertion helper as evidence
         path = self.fixture("kotlin", "Spec.kt")
-        self.assertEqual(self.locations(path.name), [(6, "parse-error")])
+        self.assertEqual(self.locations(path.name), [(1, "parse-error")])
         source = path.read_text()
         before, specification = source.split("class Spec", 1)
         removed, annotated = specification.split("class Annotated", 1)
+        before = before.replace("import io.kotest.core.spec.style.FunSpec", "")
         path.write_text(before + "\n" * removed.count("\n") + "class Annotated" + annotated)
         self.assertEqual(self.locations(path.name), [
             (21, "no-assert"), (24, "self-compare"), (25, "const-truth"), (26, "self-compare"),
