@@ -1414,13 +1414,27 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         or target in {prefix.rstrip(".") for prefix in TEST_NAMESPACES}
         or target.startswith(("io.kotest.core.spec.", "org.testng."))
         for target in (*file.imports.values(), *file.wildcard_imports))
-    unresolved_spec = any(
-        child(owner, "delegation_specifier") is not None
-        and any((call := call_of(node)) is not None and call.method.lower() in
-                {"test", "it", "should", "expect", "scenario"} and call.callbacks()
+    registration_methods = set().union(*(suites | cases for suites, cases in STYLES.values())) | {"withdata"}
+    unresolved_spec = False
+    for owner in file.types.values():
+        if file.style(owner):
+            continue
+        if child(owner, "delegation_specifier") is not None:
+            unresolved_spec |= any(
+                (call := call_of(node)) is not None and call.callbacks()
+                and (call.method.lower() in registration_methods or string_title(call.callee) is not None)
                 for node in query(owner, "call_expression"))
-        for owner in file.types.values())
-    if not tests and (framework_import or unresolved_spec):
+        for node in query(owner, "function_declaration" if language == "kotlin" else "method_declaration"):
+            if any(test.start <= line(node) <= test.end for test in tests):
+                continue
+            modifiers = child(node, "modifiers")
+            for annotation in (entry for entry in children(modifiers) if entry.kind() in {"annotation", "marker_annotation"}) if modifiers else ():
+                constructor = child(annotation, "constructor_invocation")
+                target = child(constructor or annotation, "user_type", "scoped_identifier", "identifier")
+                qualified = file.imports.get(target.text(), target.text()) if target is not None else ""
+                if qualified.rsplit(".", 1)[-1] in TEST_ANNOTATIONS:
+                    unresolved_spec = True
+    if unresolved_spec or (not tests and framework_import):
         raise SyntaxError("inconclusive: test framework declarations could not be inventoried",
                           (str(path), 1, 0, ""))
 

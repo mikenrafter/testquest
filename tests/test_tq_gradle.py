@@ -141,6 +141,30 @@ class JvmQualityTests(TqCase):
                 result = json.loads(self.tq("lint", "--since", self.base, path, "--json", code=(1,)))
                 self.assertTrue(any("inconclusive" in r["message"] for r in result["findings"]))
 
+    def test_unrecognised_frameworks_are_checked_per_class(self):
+        # why: recognised siblings cannot certify unsupported test declarations.
+        # catches: unknown styles, string registrations, and qualified TestNG annotations
+        known = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
+                 'class Known {\n// why: output\n// catches: wrong output\n'
+                 '@Test fun ok() { assertEquals(37, actual()) }\n}\n')
+        cases = {
+            "behavior": 'class A : Base({ given("x") { `when`("y") { then("z") { } } } })',
+            "string": 'class A : Base({ "x" { } })',
+            "qualified": 'class A { @org.testng.annotations.Test fun bad() { } }',
+            "sibling": known + 'class A : Base({ test("x") { } })',
+            "imported": 'import org.testng.annotations.Test as NgTest\n' + known +
+                        'class A { @NgTest fun bad() { } }',
+            "kotest_import": 'import io.kotest.core.spec.style.CustomSpec\n'
+                             'class A : CustomSpec({ "x" { } })',
+        }
+        for label, source in cases.items():
+            with self.subTest(case=label):
+                self.write("Unknown.kt", source + "\n")
+                self.commit("Unknown tests\n\nTest-Phase: red")
+                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+                self.assertTrue(any(row["rule"] == "parse-error"
+                                    and "inconclusive" in row["message"] for row in result["findings"]))
+
     def test_unreadable_birth_keeps_current_quality_and_history_diagnostics(self):
         # why: repairing parser-hostile syntax cannot erase birth obligations.
         # catches: losing catches and budget verdicts when a red revision was unreadable
