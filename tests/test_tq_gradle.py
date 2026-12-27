@@ -290,8 +290,9 @@ class JvmQualityTests(TqCase):
         # why: open is a valid callable name and must not hide a real test.
         # catches: the older Kotlin grammar treating a soft keyword call as unreadable
         self.write("Keyword.kt", "import org.junit.Test\nimport org.junit.Assert.assertEquals\n"
-                   "class Keyword { @Test fun value() { assertEquals(37, open()) }\n"
-                   'private fun open(): Int = System.getProperty("value", "37").toInt()\n}\n')
+                   "class Keyword { @Test fun value() { open(); assertEquals(37, actual()) }\n"
+                   "private fun open() {}\n"
+                   'private fun actual(): Int = System.getProperty("value", "37").toInt()\n}\n')
         self.commit("Keyword call\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
         rules = {row["rule"] for row in result["findings"]}
