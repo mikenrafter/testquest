@@ -33,10 +33,14 @@ class RustGrammarFailsClosed(TqCase):
         return self.write(name, source)
 
     def refused_catches(self, env=None):
-        result = subprocess.run([sys.executable, "-I", str(ROOT / "tq"), "catches", "--cmd", "true {test}"],
+        result = subprocess.run([sys.executable, "-I", str(ROOT / "tq"), "catches", "--json",
+                                 "--cmd", "true {test}"],
                                 cwd=self.repo, env=env, capture_output=True, text=True, timeout=45)
-        self.assertEqual(result.returncode, 2, result.stdout)
-        return result.stderr
+        self.assertEqual(result.returncode, 3, result.stdout)
+        rows = json.loads(result.stdout)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "inconclusive")
+        return "{path}:{line}: {detail}".format(**rows[0])
 
     def since_rows(self, engine, env=None):
         result = self.tq("lint", "--engine", engine, "--since", "HEAD", "--json", code=(0, 1), env=env)
