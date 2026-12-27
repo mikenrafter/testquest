@@ -33,17 +33,21 @@ class QualityHistory:
                     continue
                 legacy.update(f"{new}::{identity.split('::', 1)[1]}"
                               for identity in tuple(legacy) if identity.startswith(f"{old}::"))
-            for old, new in history.compare(before, after, moves):
+            comparisons = list(history.compare(before, after, moves))
+            previous_births = self.births.copy()
+            for old, new in comparisons:
+                if old is not None and new is not None and old.test != new.test:
+                    self.births.pop(old.test, None)
+                    legacy.discard(old.test)
+            for old, new in comparisons:
                 if old is None:
                     if new.test not in legacy:
                         self.births.setdefault(new.test, (order, phase))
                     continue
-                elif old is not None and old.test not in self.births:
-                    legacy.add(old.test)
-                    if new is not None:
-                        legacy.add(new.test)
-                elif new is not None and old.test in self.births:
-                    self.births[new.test] = self.births.pop(old.test)
+                elif old.test not in previous_births:
+                    legacy.add(new.test if new is not None else old.test)
+                elif new is not None:
+                    self.births[new.test] = previous_births[old.test]
         self.legacy = legacy
         self.pending = []
         self.skipped = []

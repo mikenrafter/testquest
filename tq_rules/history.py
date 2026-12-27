@@ -190,7 +190,24 @@ def inventory(repository, files, *, require_parse=True, parse_errors=None):
 
 
 def compare(before, after, moves):
-    """Match names first, then exact bodies with one unmatched old and new owner."""
+    """Match generated titles by body, then names and uniquely moved bodies."""
+    dynamic_before, dynamic_after = defaultdict(list), defaultdict(list)
+    for versions, grouped, renamed in ((before, dynamic_before, True), (after, dynamic_after, False)):
+        for version in versions.values():
+            if version.path.suffix in {".kt", ".kts", ".java"} and "<dynamic:" in version.qualified:
+                parts = []
+                for part in version.qualified.split("::"):
+                    expression, separator, ordinal = part.rpartition("#")
+                    parts.append(expression + "#>" if separator and ordinal.endswith(">")
+                                 and ordinal[:-1].isdigit() else part)
+                title = "::".join(parts)
+                path = moves.get(version.path, version.path) if renamed else version.path
+                grouped[path, title, version.hash].append(version)
+    for key in sorted(dynamic_before.keys() & dynamic_after.keys()):
+        old_versions = sorted(dynamic_before[key], key=lambda version: version.line)
+        new_versions = sorted(dynamic_after[key], key=lambda version: version.line)
+        for old, new in zip(old_versions, new_versions):
+            yield before.pop(old.test), after.pop(new.test)
     for name in sorted(before.keys() & after.keys()):
         yield before.pop(name), after.pop(name)
     for name in sorted(before):

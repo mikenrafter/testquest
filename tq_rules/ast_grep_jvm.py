@@ -1129,7 +1129,9 @@ class File:
             return None
         title = next((title for arg in registration.args if (title := string_title(arg)) is not None), None)
         if title is None:
-            expression = ", ".join(arg.text() for arg in registration.args)
+            callback_keys = {node_key(callback) for callback in callbacks}
+            expression = ", ".join(arg.text() for arg in registration.args
+                                   if node_key(unwrap(arg)) not in callback_keys)
             self.dynamic_titles[expression] += 1
             title = f"<dynamic:{expression}#{self.dynamic_titles[expression]}>"
         return Registration(title, callbacks[-1], method in tests, disabled)
