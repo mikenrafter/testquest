@@ -42,6 +42,13 @@ def command(path, task=None):
     return f"./gradlew {task} --no-daemon --max-workers=2 --tests {{test}}"
 
 
+def replay_command(path, template=None):
+    """Keep JVM replay on Gradle when another language supplies the command template."""
+    if any(Path(part).name in {"gradle", "gradlew", "gradlew.bat"}
+           for part in shlex.split(template or "")):
+        return template
+    return command(path)
+
 def compilation_task(argv, path, selector, *, explicit=None):
     path = Path(path)
     if (not argv or Path(argv[0]).name not in {"gradle", "gradlew", "gradlew.bat"}
@@ -221,9 +228,7 @@ def replay_pins(base, files, tests, template, environment, *, inventory=False, u
                                          detail=error["message"]))
                 if len(matches) == 1:
                     test_path, test = matches[0]
-                    gradle_template = template if any(Path(part).name in {"gradle", "gradlew", "gradlew.bat"}
-                                                       for part in shlex.split(template or "")) else None
-                    runner = Runner(gradle_template or command(test_path))
+                    runner = Runner(replay_command(test_path, template))
                     clean = runner.run(base, test_path, test.identifier)
                     if clean.outcome != "pass":
                         detail = "Baseline did not pass. " + clean.detail

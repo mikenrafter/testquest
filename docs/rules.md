@@ -272,6 +272,9 @@ No-kill derived results remain informational until the candidate budget has
 been validated. Failed clean baselines remain errors; derived baseline errors
 precede explicit patch-survival exit status. Existing patches and inline pins
 keep their replay, attribution and exit precedence rules.
+Derived notes use the module's Gradle default when the supplied command names
+another language, including the ledger's default Python command. Direct Gradle
+commands override that default, using the same selection rule as JVM inline pins.
 
 **Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
 

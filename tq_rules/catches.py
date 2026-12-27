@@ -193,8 +193,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                     assertion_kills=0, survivors=0, execution_errors=0, mutants=[])
     if not manifest["mutants"]:
         return "inconclusive", "No supported source candidates; sensitivity is unresolved.", evidence
-    template = command or gradle_adapter.command(path)
-    runner = Runner(template)
+    runner = Runner(gradle_adapter.replay_command(path, command))
     argv = [part.replace("{test}", selector) for part in runner.template]
     try:
         task = gradle_adapter.compilation_task(argv, path, selector, explicit=compile_task)

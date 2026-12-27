@@ -2,7 +2,7 @@
 
 `tq` finds weak tests, replays the fault each test says it catches, and keeps a ledger of what the suite catches over time. History quality checks cover Python, Rust, Dart, Kotlin and Java.
 
-> Early. The rules were tuned on one corpus of 13 repositories. `tq log` does not yet record test runs, escaped bugs, or cost, and `tq catches` runs `python3 -m unittest` unless you pass `--cmd`.
+> Early. The rules were tuned on one corpus of 13 repositories. `tq log` does not yet record test runs, escaped bugs, or cost. Python fault replay defaults to `python3 -m unittest`; JVM pins and derived Kotlin notes use Gradle.
 
 ## Why
 
@@ -186,7 +186,7 @@ and arbitrary wrappers can remain inconclusive. The replay copies restore
 mutated source even when verification fails; the original checkout is never
 mutated.
 
-`tq log kill` records JVM kills too. JVM inline pins use the Gradle default when
+`tq log kill` records JVM kills too. JVM inline pins and derived Kotlin notes use the Gradle default when
 `--cmd` names another language's runner, including the default Python command.
 A direct Gradle `--cmd` overrides it. Patch-based replay still uses the supplied
 command.
