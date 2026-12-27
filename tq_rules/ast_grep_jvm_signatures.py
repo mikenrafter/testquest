@@ -51,6 +51,8 @@ API_SOURCE_MARKERS = {
 
 
 def family(owner):
+    if owner == "androidx.test.espresso" or owner.startswith("androidx.test.espresso."):
+        return "espresso"
     if owner == "androidx.compose.ui.test" or owner.startswith("androidx.compose.ui.test."):
         return "compose-test"
     if owner == "assertk" or owner.startswith("assertk."):
@@ -168,12 +170,24 @@ def _is_local_soft_assertions(file, declared_type):
         "BDDSoftAssertions", "SoftAssertions"))
 
 
-def _declared_type(file, binding):
-    declared = binding.field("type") or (
-        binding.parent().field("type") if binding.parent() is not None else None)
-    if declared is None and file.syntax.language == "kotlin":
-        declared = child(binding, "user_type") or child(binding.parent(), "user_type")
-    return declared.text().split("<", 1)[0] if declared is not None else ""
+def _compose_provider(file, receiver, active=frozenset()):
+    receiver = unwrap(receiver)
+    if receiver is None or node_key(receiver) in active:
+        return False
+    active = active | {node_key(receiver)}
+    if (identifier := name(receiver)):
+        _, binding = file.visible_binding(receiver, identifier)
+        if binding is not None:
+            declared = file.declared_type(binding)
+            if family(file.imports.get(declared, declared)) == "compose-test" and declared.rsplit(".", 1)[-1] in {
+                    "ComposeTestRule", "ComposeContentTestRule", "AndroidComposeTestRule", "ComposeUiTest"}:
+                return True
+            return _compose_provider(file, file.initializer(binding), active)
+    called = call_of(receiver)
+    return (called is not None and file.resolve_name(called.method) in {
+                "createComposeRule", "createAndroidComposeRule", "createEmptyComposeRule"}
+            and (family(file.imports.get(called.method, "")) == "compose-test"
+                 or "androidx.compose.ui.test.junit4" in file.wildcard_imports))
 
 
 def _compose_receiver(file, receiver, active=frozenset()):
@@ -186,12 +200,14 @@ def _compose_receiver(file, receiver, active=frozenset()):
     if (identifier := name(receiver)):
         _, binding = file.visible_binding(receiver, identifier)
         if binding is not None:
-            declared = _declared_type(file, binding)
+            declared = file.declared_type(binding)
             qualified = file.imports.get(declared, declared)
             if (qualified.rsplit(".", 1)[-1] in interactions
                     and (family(qualified) == "compose-test" or wildcard and declared not in file.types)):
                 return True
             return _compose_receiver(file, file.initializer(binding), active)
+    if receiver.kind() == "indexing_expression":
+        return _compose_receiver(file, next(iter(children(receiver)), None), active)
     called = call_of(receiver)
     if called is None:
         return False
@@ -200,7 +216,7 @@ def _compose_receiver(file, receiver, active=frozenset()):
     if method in interactions and family(qualified) == "compose-test":
         return True
     if method.startswith(("onNode", "onAllNodes")):
-        return family(qualified) == "compose-test" or wildcard
+        return family(qualified) == "compose-test" or wildcard or _compose_provider(file, called.receiver)
     if method in {"onChildren", "onFirst", "onLast", "onChildAt", "onParent", "onSiblings",
                   "filter", "filterToOne", "get", "performClick", "performTouchInput",
                   "performTextInput", "performTextReplacement", "performScrollTo"}:
@@ -225,10 +241,10 @@ def signature(file, call):
     root = static.split(".", 1)[0]
     if name(receiver) and file.visible_binding(receiver, root)[1] is not None:
         _, binding = file.visible_binding(receiver, root)
-        declared_type = _declared_type(file, binding)
+        declared_type = file.declared_type(binding)
         if declared_type:
             owner = family(file.imports.get(declared_type, declared_type))
-            if owner in {"assertj", "soft-assertj", "truth", "mockito", "stepverifier"}:
+            if owner in {"assertj", "soft-assertj", "truth", "mockito", "stepverifier", "espresso"}:
                 return owner, call.method
             if declared_type in {"BDDSoftAssertions", "AutoCloseableBDDSoftAssertions", "SoftAssertions",
                                  "AutoCloseableSoftAssertions"} or _is_local_soft_assertions(file, declared_type):

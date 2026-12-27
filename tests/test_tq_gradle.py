@@ -239,6 +239,53 @@ class JvmQualityTests(TqCase):
                                  [("parse-error", "advisory")])
                 self.assertIn("production code", result["findings"][0]["message"])
 
+    def test_titled_helper_callbacks_are_not_custom_specifications(self):
+        # why: a message or separator argument does not turn a helper into a registration.
+        # catches: treating every string argument followed by a callback as a test title
+        self.write("Helpers.kt", "import org.junit.Test\n"
+                   'fun data(values: List<Int>) = values.joinToString(",") { it.toString() }\n'
+                   'fun install() { awaitUntil("ready") { ready() } }\n')
+        result = json.loads(self.tq("lint", "Helpers.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_custom_registration_on_a_bound_specification_is_inconclusive(self):
+        # why: explicit specification receivers keep their registration semantics.
+        # catches: excluding all calls with a receiver while exempting ordinary collection helpers
+        self.write("Custom.kt", "import io.kotest.core.spec.style.ProbeSpec\n"
+                   'fun install(spec: ProbeSpec) { spec.probe("value") { } }\n')
+        result = json.loads(self.tq("lint", "Custom.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_compose_provider_member_query_is_a_node_interaction(self):
+        # why: onNode is a provider member and does not need its own extension import.
+        # catches: dropping checks on local interactions created through a known Compose rule
+        self.write("Node.kt", "import org.junit.Test\n"
+                   "import androidx.compose.ui.test.junit4.createAndroidComposeRule\n"
+                   "import androidx.compose.ui.test.assertIsDisplayed\n"
+                   "class Node { val rule = createAndroidComposeRule<Activity>(); "
+                   "@Test fun renders() { val node = rule.onNode(matcher()); node.assertIsDisplayed() } }\n")
+        result = json.loads(self.tq("lint", "Node.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_compose_indexed_collection_remains_a_node_interaction(self):
+        # why: indexing a node collection selects a node interaction.
+        # catches: losing the receiver type between a collection query and its assertion
+        self.write("Node.kt", "import org.junit.Test\nimport androidx.compose.ui.test.*\n"
+                   'class Node { @Test fun renders() { rule.onAllNodesWithTag("row")[0].assertIsDisplayed() } }\n')
+        result = json.loads(self.tq("lint", "Node.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_espresso_view_checks_are_test_assertions(self):
+        # why: Espresso's ViewInteraction is a test receiver with a failing check API.
+        # catches: rejecting a known test API as an arbitrary product check method
+        self.write("ViewTest.java", "import org.junit.Test;\n"
+                   "import androidx.test.espresso.Espresso;\n"
+                   "import androidx.test.espresso.assertion.ViewAssertions;\n"
+                   "class ViewTest { @Test public void shows() { "
+                   "Espresso.onView(matcher()).check(ViewAssertions.matches(matcher())); } }\n")
+        result = json.loads(self.tq("lint", "ViewTest.java", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
     def test_jvm_launch_budget_and_legacy_edits(self):
         # why: a changed old JVM test is not a birth, while the thirteenth red birth needs a reason.
         # catches: charging legacy edits or skipping the JVM launch budget

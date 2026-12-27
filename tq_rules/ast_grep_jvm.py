@@ -1136,6 +1136,39 @@ class File:
             title = f"<dynamic:{expression}#{self.dynamic_titles[expression]}>"
         return Registration(title, callbacks[-1], method in tests, disabled)
 
+    def declared_type(self, binding):
+        declared = binding.field("type") or (
+            binding.parent().field("type") if binding.parent() is not None else None)
+        if declared is None and self.syntax.language == "kotlin":
+            declared = child(binding, "user_type") or child(binding.parent(), "user_type")
+        return declared.text().split("<", 1)[0] if declared is not None else ""
+
+    def specification_receiver(self, receiver):
+        if receiver is None:
+            return True
+        if receiver.text() == "this":
+            owner = owner_of(receiver)
+            return owner is not None and any(self.framework_specifier(part)
+                for part in children(owner) if part.kind() == "delegation_specifier")
+        origin, declared = self, ""
+        value = receiver
+        if (identifier := name(receiver)):
+            _, binding = self.visible_binding(receiver, identifier)
+            if binding is not None:
+                declared = self.declared_type(binding)
+                value = self.initializer(binding)
+        if not declared and (constructed := self.constructed_type(value)) is not None:
+            origin, declared = constructed
+        qualified = origin.imports.get(declared, declared)
+        if qualified.startswith("io.kotest.core.spec.") or qualified.rsplit(".", 1)[-1] in STYLES:
+            return True
+        resolved = origin.type_named(declared) if declared else None
+        if resolved is None:
+            return False
+        file, declaration = resolved
+        return any(file.framework_specifier(part) for part in children(declaration)
+                   if part.kind() == "delegation_specifier")
+
     def framework_specifier(self, specifier, seen=frozenset()):
         key = self.path, node_key(specifier)
         if key in seen:
@@ -1180,7 +1213,10 @@ class File:
             for target in (*self.imports.values(), *self.wildcard_imports))
         kotlin = self.syntax.language == "kotlin"
         specifiers = query(self.syntax.root, "delegation_specifier") if kotlin else []
-        framework = framework or any(self.framework_specifier(specifier) for specifier in specifiers)
+        specification = (any(target.startswith("io.kotest.core.spec.") for target in
+                             (*self.imports.values(), *self.wildcard_imports))
+                         or any(self.framework_specifier(specifier) for specifier in specifiers))
+        framework = framework or specification
         methods = set().union(*(suites | cases for suites, cases in STYLES.values()))
         methods |= {f"x{method}" for method in tuple(methods)}
         methods |= {"withdata", "include"}
@@ -1243,7 +1279,8 @@ class File:
                         or method in methods and any(arg.kind() in IDENTIFIERS for arg in call.args[1:]))
             spec_name = (method in methods or self.string_expression(registration.callee)
                          or self.string_expression(call.receiver)
-                         or bool(registration.args and self.string_expression(registration.args[0])))
+                         or bool(specification and self.specification_receiver(registration.receiver)
+                                 and registration.args and self.string_expression(registration.args[0])))
             if method == "include" or (spec_name and callback):
                 if signature(self, registration)[0] not in {"mockito", "mockk"}:
                     yield node, call.method or call.callee.text()
