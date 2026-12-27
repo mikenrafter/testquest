@@ -2,7 +2,6 @@
 import fcntl
 import hashlib
 import os
-import re
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -118,8 +117,12 @@ def compile_source_set(argv, directory, path, selector, environment, *, explicit
             return "error", error
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip()
-            diagnostic = re.search(r"(?m)^(?:e: (?:file:|.+\.(?:kt|kts):)|(?:[^\n]*:\s*)?error:)",
-                                   result.stderr + "\n" + result.stdout)
+            diagnostic = any(
+                line.startswith("e: file:")
+                or (line.startswith("e: ") and any(ext in line for ext in (".kt:", ".kts:")))
+                or line.startswith("error:")
+                or any(part.lstrip() == "error" for part in line.split(":")[1:-1])
+                for line in (result.stderr + "\n" + result.stdout).splitlines())
             return ("rejected" if result.returncode == 1 and diagnostic else "error"), detail
         return "pass", ""
     except (OSError, ValueError) as error:
