@@ -242,6 +242,25 @@ class JvmQualityTests(TqCase):
         self.tq("catches", code=(2,))
 
 
+    def test_jvm_package_names_do_not_hide_lint_or_catches(self):
+        # why: generated-output directory names are legal JVM package segments.
+        # catches: silently pruning source packages from lint and pin discovery
+        for directory in ("build", "dist", "coverage", "target"):
+            for suffix in ("kt", "java"):
+                with self.subTest(directory=directory, suffix=suffix):
+                    path = f"app/src/test/kotlin/com/x/{directory}/PlanTest.{suffix}"
+                    source = ('import org.junit.Test;\nclass PlanTest {\n'
+                              '// catches: wrong output\n' +
+                              ('@Test fun value() { }\n' if suffix == "kt" else
+                               '@Test public void value() { }\n') + '}\n')
+                    self.write(path, source)
+                    self.commit("Package tests\n\nTest-Phase: red")
+                    result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+                    self.assertTrue(any(row["rule"] == "no-assert" and row["path"].endswith(path)
+                                        for row in result["findings"]))
+                    rows = json.loads(self.tq("catches", "--json"))
+                    self.assertTrue(any(row["path"].endswith(path) for row in rows))
+
 class GradleReplayTests(TqCase):
     def setUp(self):
         super().setUp()

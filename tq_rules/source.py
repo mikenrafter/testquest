@@ -107,13 +107,16 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
             directory_root = path.resolve() if refine_guards else None
             scripts = []
             for directory, children, files in os.walk(path):
-                children[:] = [child for child in children if child not in IGNORED]
+                children[:] = [child for child in children if child not in IGNORED
+                               or (child == "target" and "src" in Path(directory).parts)]
                 for name in files:
                     candidate = Path(directory, name)
                     if candidate.suffix in legacy_suffixes and not candidate.is_symlink():
                         paths[candidate] = directory_root
                     elif (candidate.suffix in suffixes and not candidate.is_symlink()
-                          and not ECMASCRIPT_OUTPUT.intersection(candidate.relative_to(path).parts[:-1])):
+                          and (not ECMASCRIPT_OUTPUT.intersection(candidate.relative_to(path).parts[:-1])
+                               or (candidate.suffix in {".kt", ".kts", ".java"}
+                                   and "src" in candidate.parts))):
                         scripts.append(candidate)
             paths.update(dict.fromkeys(unignored_scripts(path, scripts), directory_root))
         elif path.suffix in suffixes and not path.is_symlink():
