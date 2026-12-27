@@ -173,6 +173,34 @@ class JvmQualityTests(TqCase):
         # catches: forgetting rename propagation before ledger comparison
         self.assert_unreadable_ledger_transition(rename=True)
 
+    def test_readable_rename_requires_notes_for_rewritten_python_test(self):
+        # why: a rewritten test born during a rename still owns its note requirements.
+        # catches: copying an unrelated legacy exemption across a readable rename
+        self.assert_readable_rename_notes("test_old.py", "test_new.py",
+                                        "def test_x():\n    assert actual() == {value}\n")
+
+    def test_readable_rename_requires_notes_for_rewritten_kotlin_test(self):
+        # why: Kotlin readable histories have the same birth rules as Python.
+        # catches: exempting a rewritten JVM test merely because its file was renamed
+        self.assert_readable_rename_notes("Old.kt", "New.kt",
+            "import org.junit.Test\nimport org.junit.Assert.assertEquals\n"
+            "class Sample {{ @Test fun x() {{ assertEquals({value}, actual()) }} }}\n")
+
+    def assert_readable_rename_notes(self, old, new, source):
+        marker = "#" if old.endswith(".py") else "//"
+        source += "".join(f"{marker} shared context {index}\n" for index in range(20))
+        self.write(old, source.format(value=37))
+        self.commit("Existing test")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write(old, source.format(value=41))
+        self.commit("Edit existing test")
+        self.git("mv", old, new)
+        self.write(new, source.format(value=43))
+        self.commit("Rewrite renamed test\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual(sorted(row["rule"] for row in result["findings"]),
+                         ["missing-catches", "missing-why"])
+
     def test_quality_history_propagates_unreadable_rename_source(self):
         # why: a renamed repair must retain the unavailable birth evidence.
         # catches: forgetting the unreadable source path when marking the new path

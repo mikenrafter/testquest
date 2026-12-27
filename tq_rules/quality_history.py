@@ -29,6 +29,8 @@ class QualityHistory:
                                         if Path(row['path']).suffix in {'.kt', '.kts', '.java'})
             selection.unreadable.update(new for old, new in moves.items() if old in selection.unreadable)
             for old, new in moves.items():
+                if new not in selection.unreadable:
+                    continue
                 legacy.update(f"{new}::{identity.split('::', 1)[1]}"
                               for identity in tuple(legacy) if identity.startswith(f"{old}::"))
             for old, new in history.compare(before, after, moves):
