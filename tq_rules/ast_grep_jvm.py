@@ -1467,7 +1467,8 @@ def no_crash_test(file, test, body, checks, notes, missing, checked):
         return True
     if not lint.claims_completion(test, notes):
         return False
-    statements = children(body_of(body) if body.kind() in LAMBDAS else body)
+    statement_body = body_of(body) if body.kind() in LAMBDAS else body
+    statements = children(statement_body) if statement_body is not None else []
     while len(statements) == 1 and statements[0].kind() in {"block", "statements", "function_body"}:
         statements = children(statements[0])
     for statement in statements:

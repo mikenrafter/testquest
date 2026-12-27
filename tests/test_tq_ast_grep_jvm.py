@@ -465,3 +465,15 @@ class AstGrepJvm(TqCase):
             }
         """)
         self.assertEqual(self.locations(path.name), [(15, "absence-no-control"), (29, "absence-no-control")])
+
+    def test_empty_kotest_completion_bodies_do_not_crash(self):
+        # why: empty trailing lambdas have no statements node.
+        # catches: dereferencing a missing body while checking completion claims
+        for style, registration in (
+                ("FunSpec", 'test("does not throw") { }'),
+                ("StringSpec", '"should not throw" { }')):
+            with self.subTest(style=style):
+                self.write("Empty.kt", f"import io.kotest.core.spec.style.{style}\n"
+                           f"class A : {style}({{ {registration} }})\n")
+                data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
