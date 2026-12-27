@@ -76,6 +76,19 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "Foreign.kt", "--json", code=(1,)))
         self.assertTrue(any(row["rule"] == "no-assert" for row in result["findings"]))
 
+    def test_named_compose_import_does_not_certify_bound_foreign_receiver(self):
+        # why: a bound receiver's actual type takes precedence over an imported extension.
+        # catches: accepting a product method just because a Compose method shares its name
+        for binding in ("val badge = Badge()", "val badge: Badge = makeBadge()"):
+            with self.subTest(binding=binding):
+                self.write("Foreign.kt", "import org.junit.Test\n"
+                    "import androidx.compose.ui.test.assertIsDisplayed\n"
+                    "class Badge { fun assertIsDisplayed() { } }\n"
+                    "class Foreign { @Test fun renders() { " + binding +
+                    "; badge.assertIsDisplayed() } }\n")
+                result = json.loads(self.tq("lint", "Foreign.kt", "--json", code=(1,)))
+                self.assertEqual([row["rule"] for row in result["findings"]], ["no-assert"])
+
     def test_jvm_launch_budget_and_legacy_edits(self):
         # why: a changed old JVM test is not a birth, while the thirteenth red birth needs a reason.
         # catches: charging legacy edits or skipping the JVM launch budget

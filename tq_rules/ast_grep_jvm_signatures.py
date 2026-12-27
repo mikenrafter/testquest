@@ -172,10 +172,6 @@ def signature(file, call):
     receiver = unwrap(call.receiver)
     if receiver is None:
         return imported_method(file, call.method)
-    if call.method in file.imports:
-        imported_owner, imported_name = imported_method(file, call.method)
-        if imported_owner == "compose-test" and accepts(imported_owner, imported_name):
-            return imported_owner, imported_name
     static = receiver.text()
     root = static.split(".", 1)[0]
     if name(receiver) and file.visible_binding(receiver, root)[1] is not None:
@@ -218,6 +214,10 @@ def signature(file, call):
         if declared_type == "var" and name(receiver) in {"order", "inOrder"} and call.method.startswith("verify"):
             return "mockito", call.method
         return ("soft-assertj" if soft_callback(file, receiver) else "foreign"), call.method
+    if call.method in file.imports:
+        imported_owner, imported_name = imported_method(file, call.method)
+        if imported_owner == "compose-test" and accepts(imported_owner, imported_name):
+            return imported_owner, imported_name
     if root in file.imports:
         qualified = file.imports[root] + static[len(root):]
         return family(qualified), call.method
