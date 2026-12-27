@@ -593,3 +593,55 @@ class AstGrepJvm(TqCase):
         data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
         self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
 
+    def test_assertions_follow_compose_receivers_and_helper_results(self):
+        # why: assertion extensions survive receiver-preserving navigation and local helpers.
+        # catches: classifying unresolved or transformed assertion receivers as foreign
+        header = ("import org.junit.Test\n"
+                  "import androidx.compose.ui.test.*\n"
+                  "import androidx.compose.ui.test.junit4.createComposeRule\n"
+                  "class N { val rule = createComposeRule()\n"
+                  "private fun button() = rule.onNodeWithTag(\"x\")\n")
+        expressions = [
+            'button().assertIsDisplayed()',
+            'rule.onRoot().assertIsDisplayed()',
+            'rule.onNodeWithTag("x").onChild().assertIsDisplayed()',
+            'rule.onNodeWithTag("x").performScrollToNode(hasText("x")).assertIsDisplayed()',
+            'rule.onNodeWithTag("x").performSemanticsAction(Action) { }.assertIsDisplayed()',
+            'val node = rule.onNodeWithTag("x"); node.let { it.assertIsDisplayed() }',
+            'unknown().assertIsDisplayed()',
+            'val node = unknown(); node.assertIsDisplayed()',
+        ]
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                self.write("N.kt", header + "@Test fun t() { " + expression + " } }\n")
+                data = json.loads(self.tq("lint", ".", "--json", code=(0,)))
+                self.assertEqual(data["findings"], [])
+
+    def test_receiver_assertion_helpers_are_followed(self):
+        # why: helper-return receivers can own local assertion methods.
+        # catches: rejecting assertOk before visiting its actual assertions
+        self.write("N.kt", "import org.junit.Test\n"
+                   "import org.junit.Assert.assertEquals\n"
+                   "class R(val c: Int) { fun assertOk() { assertEquals(200, c) } }\n"
+                   "class N { @Test fun t() { exec(\"/\").assertOk() }\n"
+                   "private fun exec(p: String): R { return R(call(p)) } }\n")
+        data = json.loads(self.tq("lint", ".", "--json", code=(0,)))
+        self.assertEqual(data["findings"], [])
+        self.write("N.kt", "import org.junit.Test\n"
+                   "class R { fun assertOk() { } }\n"
+                   "class N { @Test fun t() { exec().assertOk() }\n"
+                   "private fun exec(): R = R() }\n")
+        data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+        self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
+
+    def test_local_receiver_assertion_body_wins_over_extension_import(self):
+        # why: a known local method can assert even when an extension shares its name.
+        # catches: rejecting a receiver helper solely because a Compose name is imported
+        self.write("N.kt", "import org.junit.Test\n"
+                   "import org.junit.Assert.assertEquals\n"
+                   "import androidx.compose.ui.test.assertIsDisplayed\n"
+                   "class Badge { fun assertIsDisplayed() { assertEquals(37, actual()) } }\n"
+                   "class N { @Test fun t() { Badge().assertIsDisplayed() } }\n")
+        data = json.loads(self.tq("lint", ".", "--json", code=(0,)))
+        self.assertEqual(data["findings"], [])
+

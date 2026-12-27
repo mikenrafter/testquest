@@ -543,7 +543,7 @@ class File:
                 call.callbacks() or call.method.startswith(("assert", "check", "verify", "test", "expect"))):
             from .ast_grep_jvm_signatures import family, signature
 
-            sig_owner, _ = signature(self, call)
+            sig_owner, _ = signature(self, call, resolve_receiver=False)
             if sig_owner not in {"", "foreign"}:
                 return None
             if not call.callbacks() and receiver in self.imports and family(self.imports[receiver]) != "foreign":
@@ -580,7 +580,7 @@ class File:
         elif call.receiver is not None and self.syntax.language == "kotlin":
             from .ast_grep_jvm_signatures import family, signature
 
-            sig_owner, _ = signature(self, call)
+            sig_owner, _ = signature(self, call, resolve_receiver=False)
             if sig_owner not in {"", "foreign"}:
                 return None
             ancestors = {node_key(parent) for parent in node.ancestors()}
@@ -604,29 +604,20 @@ class File:
                                   and bind_arguments(fn, call) is not None]
                     if candidates:
                         break
-            if not candidates and (recv_name := name(unwrap(call.receiver))):
-                _, binding = self.visible_binding(call.receiver, recv_name)
-                if binding is not None:
-                    type_name = None
-                    init = self.initializer(binding)
-                    if init is not None and (constructed := self.constructed_type(init)) is not None:
-                        type_name = constructed[1]
-                    if type_name is None:
-                        ut = child(binding, "user_type") or binding.parent().field("type")
-                        if ut is not None:
-                            type_name = ut.text().split("<", 1)[0].rsplit(".", 1)[-1]
-                    if type_name and (target := self.type_named(type_name)) is not None:
-                        tfile, tcls = target
-                        in_test_or_fake = (
-                            tfile is self
-                            or bool({"test", "androidTest", "testFixtures", "commonTest", "jvmTest"}.intersection(tfile.path.parts))
-                            or "fake" in str(tfile.path).lower()
-                        )
-                        if in_test_or_fake:
-                            candidates = [(tfile, fn) for scope, fn in tfile.functions.get(call.method, ())
-                                          if node_key(scope) == node_key(tcls)
-                                          and (tfile is self or not has_modifier(fn, "private"))
-                                          and bind_arguments(fn, call) is not None]
+            if not candidates and (constructed := self.constructed_type(call.receiver)) is not None:
+                origin, type_name = constructed
+                if (target := origin.type_named(type_name)) is not None:
+                    tfile, tcls = target
+                    in_test_or_fake = (
+                        tfile is self
+                        or bool({"test", "androidTest", "testFixtures", "commonTest", "jvmTest"}.intersection(tfile.path.parts))
+                        or "fake" in str(tfile.path).lower()
+                    )
+                    if in_test_or_fake:
+                        candidates = [(tfile, fn) for scope, fn in tfile.functions.get(call.method, ())
+                                      if node_key(scope) == node_key(tcls)
+                                      and (tfile is self or not has_modifier(fn, "private"))
+                                      and bind_arguments(fn, call) is not None]
         else:
             return None
         return _pick_helper(candidates, call)
@@ -863,8 +854,24 @@ class File:
         return None
 
     def constructed_type(self, node, active=frozenset()):
-        if node is None:
+        node = unwrap(node)
+        if node is None or (self.path, node_key(node)) in active:
             return None
+        active = active | {(self.path, node_key(node))}
+        if (identifier := name(node)):
+            _, binding = self.visible_binding(node, identifier)
+            if binding is not None:
+                declared = self.declared_type(binding)
+                return ((self, declared) if declared else
+                        self.constructed_type(self.initializer(binding), active))
+            if identifier == "it":
+                for parent in node.ancestors():
+                    if parent.kind() in LAMBDAS:
+                        outer = next((call_of(entry) for entry in parent.ancestors()
+                                      if entry.kind() == "call_expression"), None)
+                        if outer is not None and outer.method in {"let", "also"}:
+                            return self.constructed_type(outer.receiver, active)
+                        break
         if node.kind() == "object_creation_expression":
             target = node.field("type")
             return (self, target.text()) if target is not None else None

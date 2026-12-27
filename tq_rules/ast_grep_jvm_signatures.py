@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .ast_grep import children, unwrap
-from .ast_grep_jvm import LAMBDAS, call_of, child, name, node_key, source_roots
+from .ast_grep_jvm import LAMBDAS, body_of, call_of, child, name, node_key, source_roots
 from .source import project_root
 
 
@@ -215,27 +215,58 @@ def _compose_receiver(file, receiver, active=frozenset()):
     qualified = file.imports.get(called.method, called.method)
     if method in interactions and family(qualified) == "compose-test":
         return True
-    if method.startswith(("onNode", "onAllNodes")):
+    if method == "onRoot" or method.startswith(("onNode", "onAllNodes")):
         return family(qualified) == "compose-test" or wildcard or _compose_provider(file, called.receiver)
-    if method in {"onChildren", "onFirst", "onLast", "onChildAt", "onParent", "onSiblings",
+    if method in {"onChild", "onChildren", "onFirst", "onLast", "onChildAt", "onParent", "onSiblings",
                   "filter", "filterToOne", "get", "performClick", "performTouchInput",
-                  "performTextInput", "performTextReplacement", "performScrollTo"}:
+                  "performTextInput", "performTextReplacement", "performScrollTo",
+                  "performScrollToNode", "performSemanticsAction"}:
         return _compose_receiver(file, called.receiver, active)
+    if (local := file.helper(receiver, called)) is not None:
+        origin, declaration = local
+        expression = children(body_of(declaration))
+        if len(expression) == 1:
+            result = expression[0]
+            if result.kind() in {"jump_expression", "return_statement"}:
+                result = next(iter(children(result)), None)
+            return _compose_receiver(origin, result, active)
     return False
 
 
-def signature(file, call):
+def signature(file, call, *, resolve_receiver=True):
     receiver = unwrap(call.receiver)
     if receiver is None:
         return imported_method(file, call.method)
     method = file.resolve_name(call.method)
-    if accepts("compose-test", method) and _compose_receiver(file, receiver):
+    if resolve_receiver and accepts("compose-test", method) and _compose_receiver(file, receiver):
         return "compose-test", method
+    value = receiver
+    seen = set()
+    while name(value) and node_key(value) not in seen:
+        seen.add(node_key(value))
+        _, binding = file.visible_binding(value, name(value))
+        initial = file.initializer(binding) if binding is not None else None
+        if initial is None:
+            break
+        value = unwrap(initial)
+    created = call_of(value)
+    if not resolve_receiver and created is not None and created.method in file.types:
+        return ("soft-assertj" if _is_local_soft_assertions(file, created.method) else "foreign"), method
+    if (method.startswith(("assert", "check", "expect")) and (
+            _compose_provider(file, receiver)
+            or created is not None and created.method in {"fetchSemanticsNode", "fetchSemanticsNodes"}
+            and (family(file.imports.get(created.method, "")) == "compose-test"
+                 or "androidx.compose.ui.test" in file.wildcard_imports))):
+        return "foreign", method
     constructed = (file.constructed_type(receiver)
-                   if method.startswith(("assert", "check", "expect")) else None)
+                   if resolve_receiver and method.startswith(("assert", "check", "expect")) else None)
     if constructed is not None:
         origin, declared = constructed
-        if family(origin.imports.get(declared, declared)) == "foreign":
+        if _is_local_soft_assertions(origin, declared):
+            return "soft-assertj", method
+        if (family(origin.imports.get(declared, declared)) == "foreign"
+                and (origin.type_named(declared) is not None
+                     or created is not None and created.method[:1].isupper())):
             return "foreign", method
     static = receiver.text()
     root = static.split(".", 1)[0]
@@ -271,11 +302,11 @@ def signature(file, call):
                 return "mockito", call.method
         if declared_type == "var" and name(receiver) in {"order", "inOrder"} and call.method.startswith("verify"):
             return "mockito", call.method
-        return ("soft-assertj" if soft_callback(file, receiver) else "foreign"), call.method
+        return ("soft-assertj" if soft_callback(file, receiver) else ""), call.method
     if call.method in file.imports:
         imported_owner, imported_name = imported_method(file, call.method)
         if imported_owner == "compose-test" and accepts(imported_owner, imported_name):
-            return ("compose-test" if _compose_receiver(file, receiver) else "foreign"), imported_name
+            return ("compose-test" if not resolve_receiver or _compose_receiver(file, receiver) else ""), imported_name
     if root in file.imports:
         qualified = file.imports[root] + static[len(root):]
         return family(qualified), call.method
@@ -283,8 +314,6 @@ def signature(file, call):
         return family(static), call.method
     if soft_callback(file, receiver):
         return "soft-assertj", call.method
-    if "androidx.compose.ui.test" in file.wildcard_imports and method.startswith("assert"):
-        return "foreign", method
     if root in file.types or static == "this":
         return "foreign", call.method
     return {"Assert": "junit4", "Assertions": "jupiter", "MatcherAssert": "hamcrest",
