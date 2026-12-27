@@ -88,6 +88,29 @@ class JvmQualityTests(TqCase):
                 self.assertTrue(any(r["rule"] == "no-assert" for r in result["findings"]))
                 self.assertTrue(any(r["rule"] == "missing-catches" for r in result["findings"]))
 
+    def test_kotest_nested_registrations_cannot_silently_pass(self):
+        # why: every registration must be inventoried or explicitly inconclusive.
+        # catches: a recognised sibling hiding nested tests or data registrations
+        containers = {
+            "repeat": 'repeat(2) { test("x $it") { } }',
+            "map": 'listOf(1).map { test("x $it") { } }',
+            "onEach": 'listOf(1).onEach { test("x $it") { } }',
+            "run": 'run { test("nested") { } }',
+            "with": 'with(1) { test("nested") { } }',
+            "local": 'fun register() { test("nested") { } }; register()',
+            "withData": 'withData(1, 2) { v -> }',
+        }
+        for name, nested in containers.items():
+            with self.subTest(container=name):
+                self.write("Nested.kt", 'import io.kotest.core.spec.style.FunSpec\n'
+                           'import io.kotest.matchers.shouldBe\nclass Nested : FunSpec({\n'
+                           '// why: pins output\n// catches: wrong value\n'
+                           'test("ok") { actual() shouldBe 37 }\n' + nested + '\n})\n')
+                self.commit("Nested tests\n\nTest-Phase: red")
+                result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+                self.assertTrue(any(row["rule"] in {"no-assert", "parse-error"}
+                                    for row in result["findings"]))
+
     def test_unrecognised_jvm_frameworks_are_inconclusive(self):
         # why: missing framework support must remain visible instead of certifying zero tests.
         # catches: silently ignoring TestNG and inherited Kotest specifications

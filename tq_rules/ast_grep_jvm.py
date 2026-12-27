@@ -1164,7 +1164,7 @@ class File:
                         registration = self.registrations.get(node_key(parent))
                         if registration is None:
                             container = call_of(parent)
-                            if container is not None and container.method == "forEach":
+                            if container is not None:
                                 continue
                             break
                         if registration.is_test:
@@ -1391,6 +1391,20 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
             analyses.append((test, body, expected_exception, flow, evidence))
             for key, size in evidence.sizes:
                 fixed_sizes[key].add(size)
+
+    for owner in file.types.values():
+        style = file.style(owner)
+        if not style:
+            continue
+        methods = set.union(*STYLES[style]) | {"withdata"}
+        for node in query(owner, "call_expression"):
+            if any(test.start <= line(node) <= test.end for test in tests):
+                continue
+            call = call_of(node)
+            if (call is not None and call.callbacks() and call.method.lower() in methods
+                    and node_key(node) not in file.registrations):
+                raise SyntaxError("inconclusive: test registration could not be inventoried",
+                                  (str(path), line(node), 0, ""))
 
     framework_import = any(
         (target.rsplit(".", 1)[-1] in TEST_ANNOTATIONS and target.startswith(TEST_NAMESPACES))
