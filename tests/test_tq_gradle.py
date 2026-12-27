@@ -286,6 +286,24 @@ class JvmQualityTests(TqCase):
                 self.assertTrue(any(row["rule"] in {"no-assert", "parse-error"}
                                     for row in result["findings"]))
 
+    def test_same_line_registrations_have_independent_inventory(self):
+        # why: an inventoried body's line cannot cover a neighbouring registration.
+        # catches: hiding data-driven tests behind a sibling on the same line
+        self.write("Inline.kt", 'import io.kotest.core.spec.style.FunSpec\n'
+                   'import io.kotest.matchers.shouldBe\n'
+                   'class Inline : FunSpec({ test("ok") { actual() shouldBe 37 }; withData(1, 2) { v -> } })\n')
+        result = json.loads(self.tq("lint", "Inline.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_same_line_classes_have_independent_framework_checks(self):
+        # why: a supported method cannot cover another class's annotation.
+        # catches: accepting a foreign test whose declaration shares a supported body's line
+        self.write("Inline.kt", 'import org.junit.Assert.assertEquals\n'
+                   'class Known { @org.junit.Test fun ok() { assertEquals(37, actual()) } }; '
+                   'class Unknown { @org.testng.annotations.Test fun bad() { } }\n')
+        result = json.loads(self.tq("lint", "Inline.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
     def test_unrecognised_jvm_frameworks_are_inconclusive(self):
         # why: missing framework support must remain visible instead of certifying zero tests.
         # catches: silently ignoring TestNG and inherited Kotest specifications

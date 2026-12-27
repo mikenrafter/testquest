@@ -395,6 +395,7 @@ class File:
         self.bindings = defaultdict(list)
         self.styles = {}
         self.registrations = {}
+        self.test_declarations = set()
         self.dynamic_titles = defaultdict(int)
         self.packages = {}
         self.resolved_types = {}
@@ -1157,6 +1158,7 @@ class File:
                 test = make_test(title, namespace, line(node), body)
                 class_name = "$".join(namespace)
                 test.identifier = ".".join(part for part in (self.package, class_name, title) if part)
+                self.test_declarations.add(node_key(node))
                 yield test, body, ignored, expected_exception
             elif owners and (style := self.style(owners[0])):
                 parents = []
@@ -1387,9 +1389,11 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
     line_comments = {comment.line: comment.text for comment in notes}
     tests = []
     analyses = []
+    test_bodies = set()
     fixed_sizes = defaultdict(set)
     for test, body, ignored, expected_exception in file.inventory():
         tests.append(test)
+        test_bodies.add(node_key(body))
         if inventory:
             test.body_hash = hashlib.sha256(repr(shape(body)).encode()).hexdigest()
         if not ignored:
@@ -1404,7 +1408,7 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
             continue
         methods = set.union(*STYLES[style]) | {"withdata"}
         for node in query(owner, "call_expression"):
-            if any(test.start <= line(node) <= test.end for test in tests):
+            if any(node_key(parent) in test_bodies for parent in node.ancestors()):
                 continue
             call = call_of(node)
             if (call is not None and call.callbacks() and call.method.lower() in methods
@@ -1429,7 +1433,7 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
                 for node in query(owner, "call_expression")
                 if not any(parent.kind() in FUNCTIONS for parent in node.ancestors()))
         for node in query(owner, "function_declaration" if language == "kotlin" else "method_declaration"):
-            if any(test.line <= line(node) <= test.end for test in tests):
+            if node_key(node) in file.test_declarations:
                 continue
             modifiers = child(node, "modifiers")
             for annotation in (entry for entry in children(modifiers) if entry.kind() in {"annotation", "marker_annotation"}) if modifiers else ():
