@@ -111,6 +111,9 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                                or (child == "target" and "src" in Path(directory).parts)]
                 for name in files:
                     candidate = Path(directory, name)
+                    if (candidate.suffix not in {".kt", ".kts", ".java"}
+                            and "target" in candidate.relative_to(path).parts[:-1]):
+                        continue
                     if candidate.suffix in legacy_suffixes and not candidate.is_symlink():
                         paths[candidate] = directory_root
                     elif (candidate.suffix in suffixes and not candidate.is_symlink()

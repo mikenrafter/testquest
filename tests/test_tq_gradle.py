@@ -208,6 +208,7 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
         self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
 
+
     def test_log_lint_retains_uncertain_history_rows(self):
         # why: ledger lint must preserve a partial verdict's missing history evidence.
         # catches: dropping skipped rows and turning an inconclusive ledger run into a pass
@@ -363,6 +364,7 @@ class JvmQualityTests(TqCase):
         self.assertEqual({row["rule"] for row in result["skipped"]},
                          {"missing-why", "missing-catches", "launch-budget"})
 
+
     def test_unreadable_previous_span_selects_test_after_assertion_removal(self):
         # why: an old parse error cannot hide the removal of the only assertion.
         # catches: filtering the surviving test out when only old lines changed
@@ -441,6 +443,17 @@ class JvmQualityTests(TqCase):
                                         for row in result["findings"]))
                     rows = json.loads(self.tq("catches", "--json"))
                     self.assertTrue(any(row["path"].endswith(path) for row in rows))
+
+    def test_output_directory_exception_is_jvm_only(self):
+        # why: JVM package discovery must preserve the existing output exclusions for other languages.
+        # catches: scanning Python or Rust tests while walking a JVM target package
+        prefix = "app/src/test/kotlin/example/target/"
+        self.write(prefix + "test_product.py", "def test_product():\n    assert True\n")
+        self.write(prefix + "product.rs", "#[test] fn product() { assert!(true); }\n")
+        self.write(prefix + "ProductTest.kt", "import org.junit.Test\nclass ProductTest { @Test fun value() { } }\n")
+        result = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+        self.assertEqual([(Path(row["path"]).suffix, row["rule"]) for row in result["findings"]],
+                         [(".kt", "no-assert")])
 
     def test_unreadable_pin_candidates_only_block_jvm_replay(self):
         # why: adding JVM pins must preserve advisory handling of unreadable Python files without catches notes.
