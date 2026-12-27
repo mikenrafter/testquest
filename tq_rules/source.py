@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 from collections import defaultdict
 from dataclasses import dataclass, field
 import os
@@ -7,6 +8,9 @@ import tokenize
 
 from .ast_grep_languages import EXTENDED_LANGUAGES, ECMASCRIPT_OUTPUT
 from .source_types import Comment
+
+
+JVM_SCAN_CONTEXT = ContextVar("jvm_scan_context", default=None)
 
 
 @dataclass
@@ -137,6 +141,7 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
             paths.update(dict.fromkeys(unignored_scripts(path, scripts), directory_root))
         elif path.suffix in suffixes and not path.is_symlink():
             paths.setdefault(path, cwd if refine_guards else None)
+    scan_token = JVM_SCAN_CONTEXT.set({})
     try:
         for path in sorted(paths, key=str):
             if path.suffix == ".dart" and include_dart is not None and not include_dart(path):
@@ -183,6 +188,7 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                 collection_controls.merge(controls)
             yield path, *parsed
     finally:
+        JVM_SCAN_CONTEXT.reset(scan_token)
         if parser is None:
             python.parse_imported_module.cache_clear()
 

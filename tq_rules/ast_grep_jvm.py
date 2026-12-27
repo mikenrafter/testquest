@@ -10,7 +10,7 @@ import re
 from . import lint
 from .ast_grep import Syntax, children, line, location, offset, query, shape, syntax_errors, text, unwrap
 from .ast_grep_languages import JVM_LANGUAGES
-from .source import Comment, Test, project_root, project_ancestors, has_project_marker
+from .source import Comment, Test, project_root, project_ancestors, has_project_marker, JVM_SCAN_CONTEXT
 
 
 FUNCTIONS = {"method_declaration", "function_declaration"}
@@ -269,6 +269,7 @@ def cached_file(path, module, modified, size):
     return File(parse_syntax(path.read_text(encoding="utf-8"), JVM_LANGUAGES[path.suffix]), path, module)
 
 
+@lru_cache(maxsize=4096)
 def parse_syntax(source, language):
     syntax = Syntax.parse(source, language)
     if language != "kotlin" or not query(syntax.root, "ERROR"):
@@ -389,16 +390,20 @@ def kotest_files(snapshot):
     """Resolve repo class ancestry independently of the general JVM type resolver."""
     declarations = []
     qualified = defaultdict(list)
-    simple = defaultdict(list)
     seeds = set()
     contexts = {}
-    for path, modified, size in snapshot:
+    if not any(b"kotest" in source for path, source in snapshot):
+        return frozenset()
+    interfaces, private = set(), set()
+    for path, source in snapshot:
         try:
-            file = cached_file(path, path.parent, modified, size)
+            syntax = parse_syntax(source.decode("utf-8", errors="replace"), JVM_LANGUAGES[path.suffix])
+            package_node = child(syntax.root, "package_header", "package_declaration")
+            package = next(iter(children(package_node))).text() if package_node is not None and children(package_node) else ""
         except (OSError, UnicodeError, SyntaxError):
             continue
         imports, wildcards = {}, []
-        for imported in query(file.syntax.root, "import_header", "import_declaration"):
+        for imported in query(syntax.root, "import_header", "import_declaration"):
             target = child(imported, "identifier", "scoped_identifier")
             if target is None:
                 continue
@@ -410,12 +415,18 @@ def kotest_files(snapshot):
             else:
                 alias = child(child(imported, "import_alias"), *IDENTIFIERS)
                 imports[name(alias) or value.rsplit(".", 1)[-1]] = value
-        contexts[path] = file.package, imports, wildcards
-        for node in query(file.syntax.root, "class_declaration", "object_declaration", "object_literal", "type_alias"):
-            parents = [declaration_name(parent) for parent in reversed(list(node.ancestors()))
-                       if parent.kind() in CLASSES]
-            local = ".".join([*parents, declaration_name(node)]).replace("`", "")
-            full = ".".join(part for part in (file.package, local) if part)
+        contexts[path] = package, imports, wildcards
+        for node in query(syntax.root, "class_declaration", "object_declaration", "object_literal", "companion_object", "interface_declaration", "object_creation_expression", "type_alias"):
+            anonymous = node.kind() == "object_creation_expression"
+            if anonymous and child(node, "class_body") is None:
+                continue
+            scopes = CLASSES | FUNCTIONS | LAMBDAS | {"interface_declaration", "companion_object",
+                                                     "object_literal", "object_creation_expression"}
+            parents = [(f"$scope{offset(parent)}" if parent.kind() in FUNCTIONS | LAMBDAS |
+                        {"object_literal", "object_creation_expression"} else declaration_name(parent) or "Companion")
+                       for parent in reversed(list(node.ancestors())) if parent.kind() in scopes]
+            local = ".".join([*parents, (f"$anonymous{offset(node)}" if anonymous else declaration_name(node) or "Companion")]).replace("`", "")
+            full = ".".join(part for part in (package, local) if part)
             alias = node.kind() == "type_alias"
             targets = []
             if alias:
@@ -423,46 +434,70 @@ def kotest_files(snapshot):
                 if target is not None:
                     targets.append(target.text().split("<", 1)[0].replace("`", ""))
             else:
+                if anonymous:
+                    target = node.field("type") or child(node, "type_identifier", "scoped_type_identifier", "generic_type")
+                    if target is not None:
+                        targets.append(target.text().split("<", 1)[0].replace("`", ""))
+                own_secondary = any(entry.kind() == "secondary_constructor" for body in children(node)
+                                    for entry in ([body] if body.kind() == "secondary_constructor" else children(body) if body.kind() == "class_body" else []))
+                primary = child(node, "primary_constructor") is not None
                 for specifier in children(node):
                     if specifier.kind() == "superclass":
                         target = child(specifier, "type_identifier", "scoped_type_identifier", "generic_type")
                     elif specifier.kind() == "delegation_specifier":
                         invocation = child(specifier, "constructor_invocation")
                         target = child(invocation, "user_type")
-                        if target is None and any("super(" in entry.text().replace(" ", "")
-                                                  for entry in query(node, "secondary_constructor")):
+                        if target is None and own_secondary and not primary:
                             target = child(specifier, "user_type")
                     else:
                         continue
                     if target is not None:
                         targets.append(target.text().split("<", 1)[0].replace("`", ""))
             index = len(declarations)
+            if node.kind() == "interface_declaration" or any(token.kind() == "interface" for token in node.children()):
+                interfaces.add(index)
+            if (has_modifier(node, "private")
+                    or any(has_modifier(parent, "private") for parent in node.ancestors() if parent.kind() in CLASSES)
+                    or any(parent.kind() in FUNCTIONS | LAMBDAS | {"object_literal", "object_creation_expression"}
+                           for parent in node.ancestors())):
+                private.add(index)
             declarations.append((path, local, alias, tuple(targets)))
             qualified[full].append(index)
-            simple[local.rsplit(".", 1)[-1]].append(index)
 
     def resolve(path, local, target):
         package, imports, wildcards = contexts[path]
-        first, dot, rest = target.partition(".")
-        explicit = imports.get(first)
-        tiers = []
-        if explicit:
-            tiers.append([explicit + (dot + rest if dot else "")])
-        tiers.append([target])
-        outer = local.rpartition(".")[0]
-        tiers.append([".".join(part for part in (package, outer, target) if part),
-                      ".".join(part for part in (package, target) if part)])
-        tiers.append([prefix + "." + target for prefix in wildcards])
-        for tier in tiers:
-            found = [index for candidate in tier for index in qualified.get(candidate, ())]
+        def lookup(names):
+            return [index for candidate in names for index in qualified.get(candidate, ())
+                    if (index not in private or declarations[index][0] == path)
+                    and (not package or contexts[declarations[index][0]][0])]
+        scope = local.rpartition(".")[0]
+        while scope:
+            found = lookup([".".join(part for part in (package, scope, target) if part)])
             if found:
                 return found
-        return simple.get(target.rsplit(".", 1)[-1], ())
+            scope = scope.rpartition(".")[0]
+        first, dot, rest = target.partition(".")
+        if first in imports:
+            return lookup([imports[first] + (dot + rest if dot else "")])
+        found = lookup([".".join(part for part in (package, target) if part)])
+        if found:
+            return found
+        if dot:
+            found = lookup([target])
+            if found:
+                return found
+        found = lookup([prefix + "." + target for prefix in wildcards])
+        if found:
+            return found
+        defaults = ("java.lang",) if path.suffix == ".java" else (
+            "kotlin", "kotlin.annotation", "kotlin.collections", "kotlin.comparisons", "kotlin.io",
+            "kotlin.ranges", "kotlin.sequences", "kotlin.text", "kotlin.jvm", "java.lang")
+        return lookup([prefix + "." + target for prefix in defaults])
 
     def bases(path, local, target, active=frozenset()):
         result = set()
         for index in resolve(path, local, target):
-            if index in active:
+            if index in active or index in interfaces:
                 continue
             origin, title, alias, targets = declarations[index]
             if alias:
@@ -1275,20 +1310,25 @@ class File:
         root = getattr(self, "kotest_root", None) or next(
             (parent for parent in project_ancestors(self.path.parent) if has_project_marker(parent, {".git"})),
             self.module or self.path.parent)
-        files = []
-        import os
-        for directory, directories, names in os.walk(root):
-            directories[:] = [name for name in directories if name != ".git"
-                              and not (Path(directory) / name).is_symlink()]
-            for name_ in names:
-                path = Path(directory) / name_
-                if path.suffix in JVM_LANGUAGES and not path.is_symlink():
-                    try:
-                        stat = path.stat()
-                        files.append((path, stat.st_mtime_ns, stat.st_size))
-                    except OSError:
-                        continue
-        return self.syntax.root if self.path in kotest_files(tuple(sorted(files))) else None
+        context = JVM_SCAN_CONTEXT.get()
+        if context is None:
+            context = {}
+        if root not in context:
+            files = []
+            import os
+            snapshot_root = root / ".tq-kotest-index" if (root / ".tq-kotest-index").is_dir() else root
+            for directory, directories, names in os.walk(snapshot_root):
+                directories[:] = [name for name in directories if name != ".git"
+                                  and not (Path(directory) / name).is_symlink()]
+                for name_ in names:
+                    path = Path(directory) / name_
+                    if path.suffix in JVM_LANGUAGES and not path.is_symlink():
+                        try:
+                            files.append((path.relative_to(snapshot_root), path.read_bytes()))
+                        except OSError:
+                            continue
+            context[root] = kotest_files(tuple(sorted(files)))
+        return self.syntax.root if self.path.relative_to(root) in context[root] else None
 
     def style(self, owner, *, inherited=True):
         key = node_key(owner), inherited
@@ -1808,9 +1848,11 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         parts = ()
     source_name = next((parts[index + 1] for index in range(len(parts) - 1)
                         if parts[index] == "src"), "")
-    production = (source_name == "main" or source_name != "Main" and source_name.endswith("Main")
-                  or (boundary / "module.yaml").is_file() and parts[:1] == ("src",)
-                  and len(parts) == 2)
+    production = source_name == "main" or source_name != "Main" and source_name.endswith("Main")
+    if (boundary / "module.yaml").is_file() and parts:
+        maven = len(parts) >= 3 and parts[0] == "src" and parts[2] in {"kotlin", "java"}
+        if not maven:
+            production = parts[0] == "src" or parts[0].startswith("src@")
     specification = None if production else file.kotest_specification()
     if specification is not None:
         raise SyntaxError(f"inconclusive: Kotest specification styles are not supported yet: {path}",

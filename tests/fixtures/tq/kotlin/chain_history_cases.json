@@ -1,0 +1,535 @@
+[
+  {
+    "name": "chain->junit committed",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "chain->junit UNCOMMITTED",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        0
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "direct->junit committed",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : FunSpec() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "direct->junit UNCOMMITTED",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : FunSpec() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        0
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "chain->junit then rename",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": null,
+          "src/test/kotlin/p/U.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "direct->junit then rename",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : FunSpec() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": null,
+          "src/test/kotlin/p/U.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "rename+replace in one commit (chain)",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": null,
+          "src/test/kotlin/p/U.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "base stops being kotest, subclass untouched",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nabstract class Base\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "base stops being kotest, subclass edited elsewhere",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nabstract class Base\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\nfun h() = 1\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "replaced, then later junit edit",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\nfun h() = 1\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "junit->kotest->junit",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\nfun h() = 1\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "log record: kotest touched beside junit",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/K.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass K : FunSpec() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n",
+          "src/test/kotlin/p/Z.kt": "package p\nclass Z\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/K.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass K : FunSpec() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(43, g()) }\n}\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "log record: kotest deleted beside junit",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/K.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass K : FunSpec() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n",
+          "src/test/kotlin/p/Z.kt": "package p\nclass Z\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/K.kt": null,
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { assertEquals(41, g()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "chain->junit uncommitted, untouched empty b",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        0
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "direct->junit uncommitted, untouched empty b",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T : FunSpec() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        0
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "chain->junit committed, untouched empty b",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "chain->junit then rename, untouched empty b",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": null,
+          "src/test/kotlin/p/U.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertEquals\nclass T {\n@Test fun a() { assertEquals(37, f()) }\n\n\n@Test fun b() { }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "--since, base untouched, T added with implicit super()",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nclass T : Base { constructor() { test(\"x\") { } } }\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "--since, base untouched, T added beside root Base",
+    "steps": [
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base(b: FunSpec.() -> Unit = {}) : FunSpec(b)\n",
+          "src/test/kotlin/Base.kt": "open class Base\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/T.kt": "package p\nclass T : Base({ test(\"x\") { } })\n"
+        },
+        1
+      ]
+    ],
+    "catches": false
+  },
+  {
+    "name": "catches: base in sibling module, noted subclass",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "settings.gradle.kts": "\n",
+          "testing/build.gradle.kts": "\n",
+          "app/build.gradle.kts": "\n",
+          "testing/src/main/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "app/src/test/kotlin/q/T.kt": "package q\nimport p.Base\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun a() { assertEquals(37, f()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "catches: same module with build file, base in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "settings.gradle.kts": "\n",
+          "app/build.gradle.kts": "\n",
+          "app/src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "app/src/test/kotlin/q/T.kt": "package q\nimport p.Base\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun a() { assertEquals(37, f()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "catches: no build file, base in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          "src/test/kotlin/q/T.kt": "package q\nimport p.Base\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T : Base() {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun a() { assertEquals(37, f()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "catches: no build file, noted main spec",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({\n// why: a b c d e f\n// catches: dropping the output of f\ntest(\"x\") { check(f()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "catches: build file, noted main spec",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "settings.gradle.kts": "\n",
+          "app/build.gradle.kts": "\n",
+          "app/src/main/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({\n// why: a b c d e f\n// catches: dropping the output of f\ntest(\"x\") { check(f()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "catches: settings only + buildFileName, noted main spec",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "settings.gradle.kts": "\n",
+          "app/app.gradle.kts": "\n",
+          "app/src/main/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({\n// why: a b c d e f\n// catches: dropping the output of f\ntest(\"x\") { check(f()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  },
+  {
+    "name": "catches: bazel, noted main spec",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "WORKSPACE": "\n",
+          "app/BUILD.bazel": "\n",
+          "app/src/main/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({\n// why: a b c d e f\n// catches: dropping the output of f\ntest(\"x\") { check(f()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "catches": true
+  }
+]

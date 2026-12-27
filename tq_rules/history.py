@@ -197,11 +197,13 @@ class ChangedTests:
         if old_hunks and blob and len(selected) < len(tests):
             errors = []
             previous_files = scan_blobs(self.repository, {old: blob}, require_parse=False,
-                                       parser=self.parser, parse_errors=errors)
+                                       parser=self.parser, parse_errors=errors,
+                                       kotest_context=jvm_specification_files(self.repository, self.ref))
             previous = {test.qualified for _, old_tests, _, _ in previous_files for test in old_tests
                         if any(overlaps(test, start, count) for start, count in old_hunks)}
             if errors and all("Kotest specification styles are not supported yet" in row.get("message", "")
                               for row in errors):
+                self.supported_replacements.add(relative)
                 return tests
             if any(Path(row['path']).suffix in {'.kt', '.kts', '.java'} for row in errors):
                 self.unreadable.add(relative)
@@ -329,7 +331,7 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
                     files[path] = blob
         context = jvm_annotation_files(repository, commit) if any(path.suffix in JVM_LANGUAGES for path in files) else None
         return {}, inventory(repository, files, require_parse=require_parse, parse_errors=parse_errors,
-                             jvm_context=context, kotest_context=jvm_specification_files(repository, commit)), {}
+                             jvm_context=context, kotest_context=jvm_specification_files(repository, commit) if context is not None else None), {}
     before, after, moves = {}, {}, {}
     for old, new, old_blob, new_blob in repo.differences(repository, parents[0], commit, renames=True):
         if old_blob and included(old):
@@ -344,9 +346,9 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
                      if any(path.suffix in JVM_LANGUAGES for path in after) else None)
     before_errors, after_errors = [], []
     previous = inventory(repository, before, require_parse=require_parse, parse_errors=before_errors,
-                         jvm_context=before_context, kotest_context=jvm_specification_files(repository, parents[0]))
+                         jvm_context=before_context, kotest_context=jvm_specification_files(repository, parents[0]) if before_context is not None else None)
     current = inventory(repository, after, require_parse=require_parse, parse_errors=after_errors,
-                        jvm_context=after_context, kotest_context=jvm_specification_files(repository, commit))
+                        jvm_context=after_context, kotest_context=jvm_specification_files(repository, commit) if after_context is not None else None)
     unreadable = {Path(row["path"]) for row in after_errors}
     replaced = {moves.get(Path(row["path"]), Path(row["path"])) for row in before_errors
                 if "Kotest specification styles are not supported yet" in row.get("message", "")

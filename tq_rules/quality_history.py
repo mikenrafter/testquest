@@ -32,6 +32,8 @@ class QualityHistory:
             selection.unreadable.update(Path(row['path']) for row in errors
                                         if Path(row['path']).suffix in {'.kt', '.kts', '.java'})
             selection.unreadable.update(new for old, new in moves.items() if old in selection.unreadable)
+            selection.supported_replacements.update(new for old, new in moves.items()
+                                                     if old in selection.supported_replacements)
             for old, new in moves.items():
                 if new not in selection.unreadable:
                     continue
@@ -103,6 +105,8 @@ class QualityHistory:
             identity = f'{relative}::{test.qualified}'
             why, catches = annotations(lines, test, comments, relative.suffix)
             birth = self.births.get(identity)
+            if birth is None and relative in self.selection.supported_replacements:
+                birth = (0, "red")
             untracked = relative in self.selection.untracked
             if test not in selected or (birth is None and not untracked and not uncertain):
                 continue

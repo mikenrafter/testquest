@@ -564,7 +564,7 @@ class AstGrepJvm(TqCase):
                 self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
 
     def test_kotest_specifications_are_named_inconclusive(self):
-        # why: concrete specs gate, while support files without declarations remain quiet.
+        # why: specification imports and repository ancestry identify unsupported files.
         # catches: quietly accepting indirect specs or rejecting reusable registration helpers
         cases = json.loads((FIXTURES / "kotlin" / "specification_cases.json").read_text())
         for case in cases:
@@ -625,7 +625,7 @@ class AstGrepJvm(TqCase):
                 self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
 
     def test_kotest_support_files_follow_the_file_boundary(self):
-        # why: bases, lifecycle helpers and configuration do not declare runnable tests.
+        # why: specification helpers gate while configuration-only files keep their verdicts.
         # catches: rejecting files just because they mention a Kotest type
         self.git("init", "-q")
         self.write("README", "Test project\n")
@@ -1078,3 +1078,58 @@ class AstGrepJvm(TqCase):
                     self.assertIn("missing-catches", [row["rule"] for row in result["findings"]])
                 if case["name"] in {"kotest -> junit, noted", "delete kotest file", "delete kotest file, add clean junit", "kotest legacy untouched, junit edited", "subclass becomes junit, base untouched kotest"}:
                     self.assertEqual(result["findings"], [])
+
+    def test_language_resolution_and_supertype_forms(self):
+        # why: source-level name binding, constructors and source sets determine Kotest membership.
+        # catches: accidental global-name matches and missing implicit/anonymous subclasses
+        cases = json.loads((FIXTURES / "kotlin/language_resolution_cases.json").read_text())
+        for index, case in enumerate(cases):
+            with self.subTest(case=case["name"]):
+                self.repo = self.scratch / f"language-{index}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                for path, source in case["files"].items():
+                    target = self.repo / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(source.encode("utf-8", errors="surrogateescape"))
+                rows = self.findings(".")
+                named = [row for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
+                self.assertEqual(sorted(row["path"] for row in named), sorted(case["named"]))
+
+    def test_chain_history_and_catches_snapshots(self):
+        # why: snapshot ancestry and supported replacements share live-scan boundaries.
+        # catches: dropping old-reference ancestry or replacement status on a rename
+        cases = json.loads((FIXTURES / "kotlin/chain_history_cases.json").read_text())
+        for index, case in enumerate(cases):
+            with self.subTest(case=case["name"]):
+                self.repo = self.scratch / f"chain-{index}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                base = None
+                for tree, committed in case["steps"]:
+                    for path, source in tree.items():
+                        if source is None:
+                            (self.repo / path).unlink()
+                        else:
+                            self.write(path, source)
+                    if committed:
+                        self.commit("Fixture\n\nTest-Phase: red")
+                    if base is None:
+                        base = self.git("rev-parse", "HEAD").strip()
+                result = json.loads(self.tq("lint", "--since", base, "--json", code=(0, 1)))
+                self.assertEqual(result.get("skipped", []), [])
+                if "->junit" in case["name"] or case["name"].startswith("rename+replace"):
+                    self.assertIn("missing-catches", [row["rule"] for row in result["findings"]])
+                if "untouched empty b" in case["name"]:
+                    self.assertIn("no-assert", [row["rule"] for row in result["findings"]])
+                if case["name"].startswith("log record:"):
+                    ledger = self.scratch / f"chain-ledger-{index}.jsonl"
+                    self.tq("log", "record", "--since", base, "--ledger", ledger,
+                            "--global-ledger", self.scratch / f"global-{index}.jsonl", code=(0, 1, 3))
+                    records = [json.loads(line) for line in ledger.read_text().splitlines()]
+                    identities = {row.get("test") for row in records if "/T.kt::" in str(row.get("test", ""))}
+                    self.assertEqual(len(identities), 2)
+                if case["name"].startswith("catches:"):
+                    main = "main spec" in case["name"]
+                    rows = json.loads(self.tq("catches", "--json", code=(0,) if main else (3,)))
+                    self.assertEqual(any("Kotest specification styles are not supported yet" in row.get("detail", "") for row in rows), not main)

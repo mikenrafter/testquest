@@ -573,3 +573,5 @@ Additional cases reproduced in `r2-repros/native.py`:
 - S5b. A unit return type alias with an `Error: ` assertion message, or a unit test with the message `note: test did not panic`, can lose assertion credit.
 - S8. Two modules that load the same file can have different macro bindings, and a crate-level macro export can shadow a standard assertion. Either can cause false assertion credit.
 - S9. A product assertion in a shared file can earn credit when the product reaches the file through an inline module's `#[path]` or a workspace path dependency.
+
+For Kotlin and Java, the outermost `src/<set>` segment is module-relative: the nearest build file establishes the module boundary, including fixture projects under `src/test/resources`. Under Amper, `src/` and `src@*/` are main roots except Maven-like `src/<set>/{kotlin,java}` layouts; `test/` and `test@*/` are test roots.

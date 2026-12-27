@@ -175,7 +175,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             notes = []
             jvm_files, jvm_tests = [], []
             for path, tests, comments in scan_paths([Path("."), *jvm_sources], errors, inventory=inventory, parser=parser,
-                                                    include_dart=may_hold_notes):
+                                                    include_dart=may_hold_notes, jvm_root=base):
                 if path.suffix in {'.kt', '.kts', '.java'}:
                     jvm_files.append(path)
                     jvm_tests.extend((path, test) for test in tests)

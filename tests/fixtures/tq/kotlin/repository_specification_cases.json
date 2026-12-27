@@ -290,8 +290,7 @@
       "src/test/kotlin/q/T.kt": "package q\nimport com.ext.Base\nimport org.junit.Test\nclass T : Base() { @Test fun e() { } }\n"
     },
     "named": [
-      "src/test/kotlin/p/Base.kt",
-      "src/test/kotlin/q/T.kt"
+      "src/test/kotlin/p/Base.kt"
     ]
   },
   {

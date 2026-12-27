@@ -953,6 +953,20 @@ class JvmQualityTests(TqCase):
         self.assertEqual([(row["path"], row["status"]) for row in rows],
                          [("Broken.kt", "inconclusive")])
 
+    def test_main_dynamic_titles_keep_distinct_ledger_entries(self):
+        # why: main-source specs retain generated-title inventory and ledger identity.
+        # catches: merging repeated title expressions into one test lifecycle
+        self.write("src/main/kotlin/Dynamic.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   'class Dynamic : FunSpec({ test("$value") { check(actual()) }; test("$value") { check(other()) } })\n')
+        self.commit("Generated tests\n\nTest-Phase: red")
+        ledger = self.scratch / "dynamic.jsonl"
+        self.tq("log", "record", "--since", self.base, "--ledger", ledger,
+                "--global-ledger", self.scratch / "global.jsonl", code=(0, 1))
+        rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+        identities = {row.get("test") for row in rows if "<dynamic:" in str(row.get("test", ""))}
+        self.assertEqual(len(identities), 2)
+
+
 
 class GradleReplayTests(TqCase):
     def setUp(self):
