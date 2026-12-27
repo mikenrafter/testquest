@@ -23,6 +23,18 @@ DISABLED_ANNOTATIONS = {"Ignore", "Disabled"}
 TEST_NAMESPACES = ("org.junit.", "kotlin.test.", "androidx.test.", "android.test.")
 MODULE_MARKERS = {"build.gradle", "build.gradle.kts", "pom.xml", ".git"}
 
+STYLES = {
+    "BehaviorSpec": ({"given", "when", "and"}, {"then"}),
+    "DescribeSpec": ({"describe", "context"}, {"it"}),
+    "ExpectSpec": ({"context"}, {"expect"}),
+    "FeatureSpec": ({"feature"}, {"scenario"}),
+    "FreeSpec": (set(), set()),
+    "FunSpec": ({"context"}, {"test"}),
+    "ShouldSpec": ({"context"}, {"should"}),
+    "StringSpec": (set(), set()),
+    "WordSpec": ({"should", "when"}, set()),
+}
+
 
 def child(node, *kinds):
     return next((entry for entry in children(node) if entry.kind() in kinds), None) if node is not None else None
@@ -365,6 +377,14 @@ def _pick_helper(candidates, call):
     return None
 
 
+@dataclass
+class Registration:
+    title: str
+    body: object
+    is_test: bool
+    ignored: bool = False
+
+
 class File:
     def __init__(self, syntax, path, module):
         self.syntax = syntax
@@ -376,6 +396,9 @@ class File:
         self.wildcard_imports = set()
         self.functions = defaultdict(list)
         self.bindings = defaultdict(list)
+        self.styles = {}
+        self.registrations = {}
+        self.dynamic_titles = defaultdict(int)
         self.test_declarations = set()
         self.packages = {}
         self.resolved_types = {}
@@ -1167,9 +1190,11 @@ class File:
             if file.path in visited:
                 continue
             visited.add(file.path)
-            if any(target == "io.kotest.core.spec" or target.startswith("io.kotest.core.spec.")
-                   for target in (*file.imports.values(), *file.wildcard_imports)):
-                return self.syntax.root
+            for imported in query(file.syntax.root, "import_header", "import_declaration"):
+                target = child(imported, "identifier", "scoped_identifier")
+                if target is not None and (target.text() == "io.kotest.core.spec"
+                                           or target.text().startswith("io.kotest.core.spec.")):
+                    return self.syntax.root
             for specifier in query(file.syntax.root, "delegation_specifier", "superclass"):
                 target = (child(child(specifier, "constructor_invocation"), "user_type")
                           or child(specifier, "user_type", "type_identifier",
@@ -1180,9 +1205,149 @@ class File:
                         pending.append(resolved[0])
         return None
 
-    def inventory_gaps(self):
-        """Account for annotated test syntax the supported inventory did not consume."""
+    def style(self, owner, *, inherited=True):
+        key = node_key(owner), inherited
+        if key not in self.styles:
+            self.styles[key] = ""
+            if owner.kind() in FUNCTIONS and _is_kotlin_extension(owner):
+                targets = [next((entry for entry in children(owner)
+                                 if entry.kind() in {"user_type", "receiver_type"}), None)]
+            else:
+                targets = [child(child(specifier, "constructor_invocation"), "user_type")
+                           for specifier in children(owner) if specifier.kind() == "delegation_specifier"]
+            for target in targets:
+                if target is None:
+                    continue
+                style = self.resolve_name(target.text().rsplit(".", 1)[-1])
+                if inherited and style not in STYLES and (base := self.type_named(target.text())) is not None:
+                    style = base[0].style(base[1])
+                if style in STYLES:
+                    self.styles[key] = style
+                    break
+        return self.styles[key]
+
+
+    def registration(self, node, style):
+        if node.kind() == "additive_expression" and style == "FreeSpec":
+            entries = children(node)
+            if (len(entries) == 2 and any(token.kind() == "-" for token in node.children())
+                    and (title := string_title(entries[0])) is not None and entries[1].kind() in LAMBDAS):
+                return Registration(title, entries[1], False)
+            return None
+        call = call_of(node)
+        if call is None or not (callbacks := call.callbacks()):
+            return None
+        from .ast_grep_jvm_checks import truth
+
+        disabled = truth(self.syntax, call.named.get("enabled")) is False
+        if style in {"StringSpec", "FreeSpec", "WordSpec"}:
+            title = string_title(call.receiver if call.method == "config" else call.callee)
+            if title is not None:
+                return Registration(title, callbacks[-1], True, disabled)
+            if call.method in {"should", "When", "when"} and (title := string_title(call.receiver)) is not None:
+                return Registration(title, callbacks[-1], False, disabled)
+        registration = call_of(call.receiver) if call.method == "config" else call
+        if registration is None or registration.receiver is not None:
+            return None
+        suites, tests = STYLES[style]
+        method = registration.method.lower()
+        if method.startswith("x") and method[1:] in suites | tests:
+            method, disabled = method[1:], True
+        if method not in suites | tests:
+            return None
+        title = next((title for arg in registration.args if (title := string_title(arg)) is not None), None)
+        if title is None:
+            callback_keys = {node_key(callback) for callback in callbacks}
+            expression = ", ".join(arg.text() for arg in registration.args
+                                   if node_key(unwrap(arg)) not in callback_keys)
+            self.dynamic_titles[expression] += 1
+            title = f"<dynamic:{expression}#{self.dynamic_titles[expression]}>"
+        return Registration(title, callbacks[-1], method in tests, disabled)
+
+
+    def specification_receiver(self, receiver):
+        if receiver is None:
+            return True
+        if receiver.text() == "this":
+            owner = owner_of(receiver)
+            return owner is not None and any(self.framework_specifier(part)
+                for part in children(owner) if part.kind() == "delegation_specifier")
+        origin, declared = self, ""
+        value = receiver
+        if (identifier := name(receiver)):
+            _, binding = self.visible_binding(receiver, identifier)
+            if binding is not None:
+                declared = self.declared_type(binding)
+                value = self.initializer(binding)
+        if not declared and (constructed := self.constructed_type(value)) is not None:
+            origin, declared = constructed
+        qualified = origin.imports.get(declared, declared)
+        if qualified.startswith("io.kotest.core.spec.") or qualified.rsplit(".", 1)[-1] in STYLES:
+            return True
+        resolved = origin.type_named(declared) if declared else None
+        if resolved is None:
+            return False
+        file, declaration = resolved
+        return any(file.framework_specifier(part) for part in children(declaration)
+                   if part.kind() == "delegation_specifier")
+
+
+    def framework_specifier(self, specifier, seen=frozenset()):
+        key = self.path, node_key(specifier)
+        if key in seen:
+            return False
+        target = child(child(specifier, "constructor_invocation"), "user_type")
+        if target is None:
+            return False
+        identifier = target.text().split("<", 1)[0]
+        qualified = self.imports.get(identifier, identifier)
+        short = qualified.rsplit(".", 1)[-1]
+        if short in STYLES or short.endswith("Spec") or qualified.startswith("io.kotest.core.spec."):
+            return True
+        resolved = self.type_named(identifier)
+        if resolved is None:
+            return False
+        file, declaration = resolved
+        return any(file.framework_specifier(parent, seen | {key})
+                   for parent in children(declaration) if parent.kind() == "delegation_specifier")
+
+
+    def string_expression(self, node, active=frozenset()):
+        node = unwrap(node)
+        if node is None:
+            return False
+        if node.kind() == "string_literal":
+            return True
+        key = node_key(node)
+        if key in active:
+            return False
+        if name(node):
+            return self.string_expression(self.immutable_value(node), active | {key})
+        if node.kind() == "additive_expression" and any(token.kind() == "+" for token in node.children()):
+            return any(self.string_expression(part, active | {key}) for part in children(node))
+        return False
+
+
+    def inventory_gaps(self, test_bodies):
+        """Account for test-shaped syntax that the supported inventory did not consume."""
+        from .ast_grep_jvm_signatures import signature
+        from .ast_grep_jvm_checks import SYNCHRONOUS, ITERATING
+
+        framework = any(
+            target.startswith(TEST_NAMESPACES + ("io.kotest.core.spec.", "org.testng."))
+            or target in {prefix.rstrip(".") for prefix in TEST_NAMESPACES}
+            for target in (*self.imports.values(), *self.wildcard_imports))
         kotlin = self.syntax.language == "kotlin"
+        specifiers = query(self.syntax.root, "delegation_specifier") if kotlin else []
+        specification = (any(target.startswith("io.kotest.core.spec.") for target in
+                             (*self.imports.values(), *self.wildcard_imports))
+                         or any(self.framework_specifier(specifier) for specifier in specifiers))
+        framework = framework or specification
+        methods = set().union(*(suites | cases for suites, cases in STYLES.values()))
+        methods |= {f"x{method}" for method in tuple(methods)}
+        methods |= {"withdata", "include"}
+        methods |= {style.lower() for style in STYLES}
+
         annotations = []
         annotation_kinds = ("annotation",) if kotlin else ("annotation", "marker_annotation")
         for annotation in query(self.syntax.root, *annotation_kinds):
@@ -1216,9 +1381,70 @@ class File:
                         TEST_NAMESPACES + ("org.testng.",)) or qualified.rsplit(".", 1)[-1] not in TEST_ANNOTATIONS)):
                 yield declaration, declaration_name(declaration) or qualified
 
+        if self.kotest_specification() is not None:
+            return
+        call_kinds = ("call_expression", "additive_expression") if kotlin else ("method_invocation",)
+        for node in query(self.syntax.root, *call_kinds):
+            if (node_key(node) in self.registrations
+                    or any(node_key(parent) in test_bodies for parent in node.ancestors())):
+                continue
+            # Unknown constructor specifications still require an explicit verdict,
+            # while an ordinary inherited production initializer is not a specification.
+            context = framework or any(parent.kind() == "delegation_specifier" for parent in node.ancestors())
+            if not context:
+                continue
+            call = call_of(node)
+            if call is None:
+                if node.kind() == "additive_expression" and any(
+                        entry.kind() in LAMBDAS for entry in children(node)):
+                    yield node, node.text().splitlines()[0]
+                continue
+            registration = call_of(call.receiver) if call.method == "config" else call
+            registration = registration or call
+            method = self.resolve_name(registration.method).lower()
+            callback = (bool(call.callbacks()) or bool(query(node, "callable_reference") if kotlin else query(node, "method_reference"))
+                        or bool(set(call.named) & {"body", "test", "testCase"})
+                        or method in methods and any(arg.kind() in IDENTIFIERS for arg in call.args[1:]))
+            spec_context = specification or any(parent.kind() == "delegation_specifier"
+                                                for parent in node.ancestors())
+            spec_receiver = self.specification_receiver(registration.receiver)
+            spec_name = bool(spec_context and (
+                method in methods and spec_receiver
+                or self.string_expression(registration.callee)
+                or call.method == "config" and self.string_expression(call.receiver)
+                or spec_receiver and registration.args and self.string_expression(registration.args[0])))
+            owner = owner_of(node)
+            style = self.style(owner) if owner is not None else ""
+            if not style:
+                style = next((style for parent in node.ancestors() if parent.kind() in FUNCTIONS
+                              and (style := self.style(parent))), "")
+            string_spec = style in {"StringSpec", "FreeSpec", "WordSpec"}
+            title = call.receiver if call.method == "config" else call.callee
+            title_root = title
+            while title_root is not None and title_root.kind() in {"navigation_expression", "field_access"}:
+                title_root = member(title_root)[0]
+            title_call = call_of(title_root)
+            identifier = name(title_root)
+            bound_title = bool(identifier and (
+                self.visible_binding(title_root, identifier)[1] is not None
+                or identifier in self.types or identifier in self.imports
+                or identifier == "it" and any(parent.kind() in LAMBDAS for parent in node.ancestors())))
+            dynamic_title = (string_spec and (method not in methods or not spec_receiver)
+                             and registration.method not in SYNCHRONOUS | ITERATING
+                             and (bound_title or title_call is not None
+                                  or registration.receiver is None))
+            explicit_invoke = (string_spec and method == "invoke"
+                               and self.string_expression(registration.receiver))
+            if (spec_context and method == "include" and spec_receiver
+                    or (spec_name or dynamic_title or explicit_invoke) and callback):
+                if signature(self, registration)[0] not in {"mockito", "mockk"}:
+                    yield node, call.method or call.callee.text()
+
+
     def inventory(self):
         kotlin = self.syntax.language == "kotlin"
-        kinds = ("function_declaration",) if kotlin else ("method_declaration",)
+        kinds = (("function_declaration",) if self.kotest_specification() is not None else
+                 ("function_declaration", "call_expression", "additive_expression")) if kotlin else ("method_declaration",)
         for node in query(self.syntax.root, *kinds):
             owners = [parent for parent in node.ancestors() if parent.kind() in CLASSES]
             namespace = [declaration_name(owner) for owner in reversed(owners)]
@@ -1243,6 +1469,33 @@ class File:
                 test.identifier = ".".join(part for part in (self.package, class_name, title) if part)
                 self.test_declarations.add(node_key(node))
                 yield test, body, ignored, expected_exception
+            # Inherited style proves framework context, but not how a base executes its body.
+            elif owners and (style := self.style(owners[0], inherited=False)):
+                parents = []
+                for parent in node.ancestors():
+                    if parent.kind() in FUNCTIONS:
+                        break
+                    if parent.kind() in {"call_expression", "additive_expression"}:
+                        registration = self.registrations.get(node_key(parent))
+                        if registration is None:
+                            container = call_of(parent)
+                            if container is not None:
+                                continue
+                            break
+                        if registration.is_test:
+                            break
+                        parents.append(registration)
+                    if node_key(parent) == node_key(owners[0]):
+                        registration = self.registration(node, style)
+                        if registration is not None:
+                            self.registrations[node_key(node)] = registration
+                            if registration.is_test:
+                                groups = [group.title for group in reversed(parents)]
+                                ignored = (registration.ignored or any(group.ignored for group in parents)
+                                           or any(self.ignored(owner) for owner in owners))
+                                yield make_test(registration.title, namespace + groups, line(node), registration.body), registration.body, ignored, False
+                        break
+
 
 
 def make_test(title, namespace, registration, body):
@@ -1454,7 +1707,12 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         raise error
     resolved = path.resolve()
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))
-    parts = resolved.parts
+    boundary = next((parent for parent in project_ancestors(resolved.parent)
+                     if has_project_marker(parent, {".git"})), (scan_root or Path.cwd()).resolve())
+    try:
+        parts = resolved.relative_to(boundary).parts
+    except ValueError:
+        parts = ()
     source_name = next((parts[index + 1] for index in range(len(parts) - 2, -1, -1)
                         if parts[index] == "src"), "")
     production = source_name == "main" or source_name != "Main" and source_name.endswith("Main")
@@ -1466,9 +1724,11 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
     line_comments = {comment.line: comment.text for comment in notes}
     tests = []
     analyses = []
+    test_bodies = set()
     fixed_sizes = defaultdict(set)
     for test, body, ignored, expected_exception in file.inventory():
         tests.append(test)
+        test_bodies.add(node_key(body))
         if inventory:
             test.body_hash = hashlib.sha256(repr(shape(body)).encode()).hexdigest()
         if not ignored:
@@ -1477,7 +1737,7 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
             for key, size in evidence.sizes:
                 fixed_sizes[key].add(size)
 
-    gap = next(file.inventory_gaps(), None)
+    gap = next(file.inventory_gaps(test_bodies), None)
     if gap is not None:
         node, declaration = gap
         raise SyntaxError(f"inconclusive: test declaration {declaration!r} could not be inventoried",

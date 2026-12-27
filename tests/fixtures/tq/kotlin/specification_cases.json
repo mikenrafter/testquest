@@ -546,6 +546,11 @@
     ],
     "gating_files": [
       []
+    ],
+    "generic_gating_files": [
+      [
+        "src/test/kotlin/T.kt"
+      ]
     ]
   },
   {

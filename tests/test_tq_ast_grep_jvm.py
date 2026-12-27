@@ -577,13 +577,18 @@ class AstGrepJvm(TqCase):
                             self.write(path, source)
                         elif (self.repo / path).exists():
                             (self.repo / path).unlink()
-                    expected = case["gating_files"][index]
+                    named = case["gating_files"][index]
+                    generic = case.get("generic_gating_files", [[] for _ in case["commits"]])[index]
+                    expected = sorted(named + generic)
                     data = json.loads(self.tq("lint", ".", "--json", code=(1,) if expected else (0,)))
                     rows = data["findings"]
                     self.assertEqual(sorted(row["path"] for row in rows), expected)
                     for row in rows:
                         self.assertEqual(row["rule"], "parse-error")
-                        self.assertIn("Kotest specification styles are not supported yet:", row["message"])
+                        if row["path"] in generic:
+                            self.assertIn("test declaration 'test' could not be inventoried", row["message"])
+                        else:
+                            self.assertIn("Kotest specification styles are not supported yet:", row["message"])
 
     def test_kotest_file_gates_history_and_catches(self):
         # why: a noted unsupported file still needs a named replay row and a closed history gate.
@@ -967,6 +972,7 @@ class AstGrepJvm(TqCase):
             ("wildcard", {"src/test/kotlin/T.kt": 'import io.kotest.core.spec.style.*\nval shared = 1'}, ["src/test/kotlin/T.kt"]),
             ("alias", {"src/test/kotlin/T.kt": 'import io.kotest.core.spec.style.FunSpec as F\nval shared = 1'}, ["src/test/kotlin/T.kt"]),
             ("main spec", {"src/main/kotlin/T.kt": spec + 'class T : FunSpec({ test("x") { } })'}, []),
+            ("qualified alias", {"src/test/kotlin/T.kt": 'typealias S = io.kotest.core.spec.style.FunSpec\nclass T { @org.junit.Test fun empty() { } }'}, []),
             ("clean assertion", {"src/test/kotlin/T.kt": 'import org.junit.Test\nimport io.kotest.assertions.throwables.shouldThrow\nclass ParseError : RuntimeException("x")\nclass T { @Test fun clean() { shouldThrow<ParseError> { fail() } } }'}, []),
         ]
         for label, files, expected in cases:
@@ -979,7 +985,32 @@ class AstGrepJvm(TqCase):
                 named = [row for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
                 self.assertEqual(sorted(row["path"] for row in named), expected)
                 self.assertEqual(len(named), len(rows) if expected else 0)
-                if label in {"assertion exception", "view model"}:
+                if label in {"assertion exception", "view model", "qualified alias"}:
                     self.assertEqual([row["rule"] for row in rows], ["no-assert"])
                 elif not expected:
                     self.assertEqual(rows, [])
+
+    def test_external_spec_ancestor_keeps_generic_inconclusive(self):
+        # why: a missing external ancestor keeps its pre-existing unsupported-declaration verdict.
+        # catches: silently passing a test when neither file imports a Kotest specification
+        self.write("src/test/kotlin/p/B.kt", "package p\nimport com.acme.AcmeSpec\n"
+                   "abstract class B : AcmeSpec()\n")
+        self.write("src/test/kotlin/p/T.kt", "package p\nimport io.kotest.matchers.shouldBe\n"
+                   'class A : B() { init { test("x") { } } }\n')
+        rows = self.findings(".")
+        self.assertEqual([(row["path"], row["line"], row["rule"]) for row in rows],
+                         [("src/test/kotlin/p/T.kt", 3, "parse-error")])
+        self.assertIn("test declaration 'test' could not be inventoried", rows[0]["message"])
+        self.assertNotIn("Kotest specification styles are not supported yet", rows[0]["message"])
+
+    def test_checkout_parent_does_not_define_specification_source_set(self):
+        # why: source sets are relative to the repository, not its parent checkout directories.
+        # catches: suppressing a specification when an outer directory is named src/main
+        self.repo = self.scratch / "src/main/nested"
+        self.repo.mkdir(parents=True)
+        self.git("init", "-q")
+        self.write("Spec.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   "abstract class Base : FunSpec()\n")
+        rows = self.findings("Spec.kt")
+        self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+        self.assertIn("Kotest specification styles are not supported yet", rows[0]["message"])
