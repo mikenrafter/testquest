@@ -200,8 +200,8 @@ class JvmQualityTests(TqCase):
         self.write("Base.kt", "import io.kotest.core.spec.style.FunSpec\n"
                    "abstract class Base : FunSpec() { init { "
                    "beforeTest { reset() }; afterSpec { close() } } }\n")
-        result = json.loads(self.tq("lint", "Base.kt", "--json", code=(1,)))
-        self.assert_kotest_inconclusive(result, "Base.kt")
+        result = json.loads(self.tq("lint", "Base.kt", "--json"))
+        self.assertEqual(result["findings"], [])
 
     def test_compose_constructor_receiver_is_not_a_node_interaction(self):
         # why: constructing a product object cannot give it Compose assertion semantics.
@@ -246,13 +246,13 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "Helpers.kt", "--json", code=(0,)))
         self.assertEqual(result["findings"], [])
 
-    def test_custom_registration_on_a_bound_specification_is_inconclusive(self):
-        # why: explicit specification receivers keep their registration semantics.
-        # catches: excluding all calls with a receiver while exempting ordinary collection helpers
+    def test_registration_helper_without_a_concrete_spec_stays_quiet(self):
+        # why: reusable registration helpers do not declare a runnable specification.
+        # catches: treating a typed receiver as a concrete test owner
         self.write("Custom.kt", "import io.kotest.core.spec.style.ProbeSpec\n"
                    'fun install(spec: ProbeSpec) { spec.probe("value") { } }\n')
-        result = json.loads(self.tq("lint", "Custom.kt", "--json", code=(1,)))
-        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+        result = json.loads(self.tq("lint", "Custom.kt", "--json"))
+        self.assertEqual(result["findings"], [])
 
     def test_compose_provider_member_query_is_a_node_interaction(self):
         # why: onNode is a provider member and does not need its own extension import.
@@ -662,6 +662,9 @@ class JvmQualityTests(TqCase):
         for label, (source, declaration) in cases.items():
             with self.subTest(case=label):
                 self.write("Unknown.kt", source)
+                if label == "extension":
+                    self.assertEqual(json.loads(self.tq("lint", "Unknown.kt", "--json"))["findings"], [])
+                    continue
                 result = json.loads(self.tq("lint", "Unknown.kt", "--json", code=(1,)))
                 rows = result["findings"]
                 self.assertEqual([row["rule"] for row in rows], ["parse-error"])

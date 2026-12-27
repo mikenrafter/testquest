@@ -112,7 +112,7 @@ test failures. C replay is supported by `tq catches`, not the slice runner.
 
 The default scanner checks JUnit 4, JUnit 5 and `kotlin.test` tests in `.kt`,
 `.kts` and `.java` files for weak checks and fixtures.
-Kotest specification styles are not supported yet and produce one named inconclusive result per file; Kotest matchers remain supported in annotated tests.
+Concrete Kotest specifications and spec builder calls give one named "not supported yet" result per file; reusable bases, lifecycle helpers and configuration stay quiet, and matchers work in annotated tests.
 With `--since`, it also checks changed tests for `missing-why`, `missing-catches`
 and `launch-budget`. Put `// why:` and `// catches:` above the first annotation
 or registration, in a KDoc block above it, or inside the test body.

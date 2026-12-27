@@ -563,28 +563,26 @@ class AstGrepJvm(TqCase):
                 self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
 
     def test_kotest_specifications_are_named_inconclusive(self):
-        # why: every unsupported spec must remain visible to lint, history gates and catches.
-        # catches: quietly accepting indirect registrations or inventing verdicts for hook bodies
+        # why: concrete specs gate, while support files without declarations remain quiet.
+        # catches: quietly accepting indirect specs or rejecting reusable registration helpers
         cases = json.loads((FIXTURES / "kotlin" / "specification_cases.json").read_text())
         for case in cases:
             with self.subTest(case=case["name"]):
                 for path in self.repo.rglob("*.kt"):
                     path.unlink()
-                for files in case["commits"]:
+                for index, files in enumerate(case["commits"]):
                     for path, source in files.items():
                         if source is not None:
                             self.write(path, source)
                         elif (self.repo / path).exists():
                             (self.repo / path).unlink()
-                    if not any(self.repo.rglob("*.kt")):
-                        continue
-                    data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                    expected = case["gating_files"][index]
+                    data = json.loads(self.tq("lint", ".", "--json", code=(1,) if expected else (0,)))
                     rows = data["findings"]
-                    self.assertTrue(rows)
+                    self.assertEqual(sorted(row["path"] for row in rows), expected)
                     for row in rows:
                         self.assertEqual(row["rule"], "parse-error")
                         self.assertIn("Kotest specification styles are not supported yet:", row["message"])
-                    self.assertEqual(len(rows), len({row["path"] for row in rows}))
 
     def test_kotest_file_gates_history_and_catches(self):
         # why: a noted unsupported file still needs a named replay row and a closed history gate.
@@ -620,6 +618,73 @@ class AstGrepJvm(TqCase):
                            "@Test fun empty() { } }\n")
                 data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
                 self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
+
+    def test_kotest_support_files_without_concrete_specs_stay_quiet(self):
+        # why: bases, lifecycle helpers and configuration do not declare runnable tests.
+        # catches: rejecting files just because they mention a Kotest type
+        self.git("init", "-q")
+        self.write("README", "Test project\n")
+        self.commit("Before support files")
+        cases = json.loads((FIXTURES / "kotlin" / "specification_support_cases.json").read_text())
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                for path in self.repo.rglob("*.kt"):
+                    path.unlink()
+                self.write(case["path"], case["source"])
+                base = self.git("rev-parse", "HEAD").strip()
+                self.commit("Add support without test declarations\n\nTest-Phase: red")
+                direct = json.loads(self.tq("lint", case["path"], "--json"))
+                self.assertEqual(direct["findings"], [])
+                changed = json.loads(self.tq("lint", "--since", base, "--json"))
+                self.assertEqual(changed["findings"], [])
+
+    def test_concrete_kotest_subclass_gates_while_its_base_stays_quiet(self):
+        # why: excluding a reusable base must not hide a concrete subclass in another package.
+        # catches: assuming an inherited registration has no runnable owner
+        self.git("init", "-q")
+        self.write("README", "Test project\n")
+        self.commit("Before specifications")
+        for modifier in ("abstract", "open"):
+            with self.subTest(modifier=modifier):
+                self.write("src/test/kotlin/p/Base.kt", "package p\n"
+                           "import io.kotest.core.spec.style.FunSpec\n"
+                           f"{modifier} class Base : FunSpec()\n")
+                self.commit("Reusable specification base")
+                self.assertEqual(json.loads(self.tq(
+                    "lint", "src/test/kotlin/p/Base.kt", "--json"))["findings"], [])
+                self.write("src/test/kotlin/q/Concrete.kt",
+                           "package q\nimport p.Base\nclass Concrete : Base()\n")
+                rows = self.findings("src/test/kotlin/q/Concrete.kt")
+                self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+                self.assertIn("Kotest specification styles are not supported yet:", rows[0]["message"])
+                self.write("src/test/kotlin/q/Concrete.kt",
+                           "package q\nimport p.Base\nobject Concrete : Base()\n")
+                rows = self.findings("src/test/kotlin/q/Concrete.kt")
+                self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+                self.assertIn("Kotest specification styles are not supported yet:", rows[0]["message"])
+                (self.repo / "src/test/kotlin/q/Concrete.kt").unlink()
+
+    def test_concrete_objects_with_unresolved_spec_bases_are_inconclusive(self):
+        # why: named and anonymous objects can be concrete specification owners.
+        # catches: excluding an anonymous object while rejecting an equivalent named object
+        for declaration in ("object Concrete : IntegrationBase()",
+                            "val concrete = object : IntegrationBase() { }"):
+            with self.subTest(declaration=declaration):
+                self.write("Object.kt", "import io.kotest.matchers.shouldBe\n" + declaration + "\n")
+                rows = self.findings("Object.kt")
+                self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+                self.assertIn("Kotest specification styles are not supported yet:", rows[0]["message"])
+
+    def test_kotest_configuration_import_forms_stay_quiet(self):
+        # why: configuration types are not specifications, including renamed and wildcard imports.
+        # catches: treating an unresolved configuration base as a specification base
+        for imported, base in (
+                ("import io.kotest.core.config.AbstractProjectConfig", "AbstractProjectConfig"),
+                ("import io.kotest.core.config.AbstractProjectConfig as ProjectBase", "ProjectBase"),
+                ("import io.kotest.core.config.*", "AbstractProjectConfig")):
+            with self.subTest(imported=imported):
+                self.write("Config.kt", imported + "\nobject Config : " + base + "() { }\n")
+                self.assertEqual(json.loads(self.tq("lint", "Config.kt", "--json"))["findings"], [])
 
     def test_java_kotest_specification_is_named_inconclusive(self):
         # why: an unsupported specification remains unsupported when declared in Java.

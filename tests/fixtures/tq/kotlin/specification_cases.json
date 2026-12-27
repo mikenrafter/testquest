@@ -5,6 +5,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ listOf(\"a\",\"b\").forEach { n -> n { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -13,6 +18,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\nlistOf(\"a\",\"b\").forEach { n -> n { } }\n})\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -21,6 +31,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\nfor (c in cases) { c.name { } }\n})\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -29,6 +44,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\nmapOf(\"a\" to 1).forEach { (k, v) -> k { } }\n})\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -37,6 +57,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\ncases.forEach { c -> c.name - { \"x\" { } } }\n})\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -45,6 +70,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\ncases.forEach { c -> c.name { } }\n})\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -53,6 +83,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ listOf(\"a\").forEach { n -> n - { \"x\" { } } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -61,6 +96,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ \"s\" should { listOf(\"a\").forEach { n -> n { } } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -69,6 +109,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val t = make(); t { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -77,6 +122,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ title().config(invocations = 2) { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -85,6 +135,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ listOf(\"a\").forEach { n -> n.config(invocations = 2) { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -93,6 +148,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ test(\"does not throw\") { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -101,6 +161,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"should not throw\" { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -110,6 +175,11 @@
         "src/test/kotlin/Gap.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({\n// catches: lost\n test(\"x\", ::body) })\n",
         "src/test/kotlin/G.kt": "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass G {\n// why: a\n// catches: b\n@Test fun g() { assertEquals(37, f()) } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/Gap.kt"
+      ]
     ]
   },
   {
@@ -118,6 +188,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ withClue(\"c\") { test(\"x\") { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -126,6 +201,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ test(\"x\").config(invocations = 3) { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -134,6 +214,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x\" { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -142,6 +227,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x\".config(enabled = true) { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -150,6 +240,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nclass A : FreeSpec({ \"x\" - { \"y\" { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -158,6 +253,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nclass A : FreeSpec({ \"x$v\" - { \"y$v\" { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -166,6 +266,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x$v\" { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -174,6 +279,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ title() { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -182,6 +292,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x %d\".format(3) { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -190,6 +305,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ listOf(\"a\",\"b\").forEach { n -> n { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -198,6 +318,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nclass A : WordSpec({ \"x\" should { \"y\" { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -206,6 +331,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nclass A : WordSpec({ \"x\" `when` { \"z\" should { \"y\" { } } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -214,6 +344,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.BehaviorSpec\nclass A : BehaviorSpec({ Given(\"a\") { When(\"b\") { Then(\"c\") { } } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -222,6 +357,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.AnnotationSpec\nclass A : AnnotationSpec() { @Test fun x() { } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -230,6 +370,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.*\nclass A : FunSpec({ test(\"x\") { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -238,6 +383,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ fun reg(n:String, b: suspend () -> Unit) = test(n) { b() }\n reg(\"a\") { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -246,6 +396,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.funSpec\nval shared = funSpec { test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -254,6 +409,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun FunSpec.common() { test(\"empty\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -262,6 +420,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nval body: FunSpec.() -> Unit = { test(\"x\") { } }\nclass A : FunSpec(body)\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -270,6 +433,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nval s = object : FunSpec({ test(\"x\") { } }) { }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -278,6 +446,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.CustomSpec\nclass A : CustomSpec() { init { customCase(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -286,6 +459,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun body() {}\nval b = { }\nclass A : FunSpec({\n // why: z\n // catches: y\n test(\"noted\") { check(f()==37) }\n test(\"x\", ::body) })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -294,6 +472,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nval b: suspend () -> Unit = { }\nclass A : FunSpec({ test(\"x\", body = b) })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -302,6 +485,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ include(common()) })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -310,6 +498,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nabstract class Base(body: FunSpec.() -> Unit) : FunSpec(body)\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -321,6 +512,14 @@
       {
         "D.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass D : FunSpec({\nlistOf(1).forEach { v -> test(\"$v\") { f(v) shouldBe 41 } }\n})\n"
       }
+    ],
+    "gating_files": [
+      [
+        "D.kt"
+      ],
+      [
+        "D.kt"
+      ]
     ]
   },
   {
@@ -329,6 +528,11 @@
       {
         "src/test/kotlin/T.kt": "import kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/T.kt"
+      ]
     ]
   },
   {
@@ -337,6 +541,11 @@
       {
         "src/test/kotlin/T.kt": "import kotlin.test.assertEquals\nclass A : BaseTest({ test(\"x\") { } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/T.kt"
+      ]
     ]
   },
   {
@@ -345,6 +554,11 @@
       {
         "src/test/kotlin/T.kt": "import io.kotest.matchers.shouldBe\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/T.kt"
+      ]
     ]
   },
   {
@@ -353,6 +567,11 @@
       {
         "src/test/kotlin/T.kt": "import org.junit.jupiter.api.Tag\n@Tag(\"a\") class A : IntegrationBase() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/T.kt"
+      ]
     ]
   },
   {
@@ -363,6 +582,11 @@
         "src/testFixtures/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n",
         "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/p/T.kt"
+      ]
     ]
   },
   {
@@ -373,6 +597,11 @@
         "src/test/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n",
         "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/p/T.kt"
+      ]
     ]
   },
   {
@@ -385,6 +614,11 @@
         "common/src/main/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n",
         "app/src/test/kotlin/q/T.kt": "package q\nimport p.BaseTest\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "app/src/test/kotlin/q/T.kt"
+      ]
     ]
   },
   {
@@ -395,6 +629,11 @@
         "src/test/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.StringSpec\nabstract class BaseTest : StringSpec()\n",
         "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { \"x\" { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/p/T.kt"
+      ]
     ]
   },
   {
@@ -403,6 +642,11 @@
       {
         "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { \"x\" { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/p/T.kt"
+      ]
     ]
   },
   {
@@ -411,6 +655,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { listOf(1).forEach { this@A.test(\"x\") { } } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -419,6 +668,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { listOf(1).forEach { this@A.test(\"x$it\") { } } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -427,6 +681,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { val s = this; s.test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -435,6 +694,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec) { with(s) { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -443,6 +705,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec) { s.test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -451,6 +716,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec?) { s?.test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -459,6 +727,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.scopes.*\nsuspend fun reg(s: FunSpecContainerScope) { s.test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -467,6 +738,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.scopes.FunSpecContainerScope\nsuspend fun reg(s: FunSpecContainerScope) { s.test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -475,6 +749,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.scopes.*\nsuspend fun FunSpecContainerScope.reg() { test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -483,6 +760,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.scopes.FunSpecRootScope\nfun reg(s: FunSpecRootScope) { s.test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -491,6 +771,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ context(\"a\") { val c = this; c.test(\"x\") { } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -499,6 +784,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec) { s.also { it.test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -507,6 +795,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(l: List<FunSpec>) { l.forEach { it.test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -515,6 +806,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(l: List<FunSpec>) { l.forEach { s -> s.test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -523,6 +817,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg() { current().test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -531,6 +828,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass H(val s: FunSpec) { fun reg() { s.test(\"x\") { } ; this.s.test(\"y\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -539,6 +839,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass H(val s: FunSpec) { fun reg() { this.s.test(\"y\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -547,6 +850,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { this@A.include(common()) } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -555,6 +863,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(l: List<FunSpec>) { l.forEach { it.include(common()) } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -563,6 +874,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec() { init { with(this) { \"x\" { } } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -571,6 +887,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ beforeTest { reset() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -579,6 +900,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ afterSpec { close() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -587,6 +913,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ beforeEach { reset() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -595,6 +926,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ beforeTest { reset() }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -603,6 +939,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val d by lazy { make() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -611,6 +952,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val d = buildList { add(1) }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -619,6 +965,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec() { private fun h() = transaction { 3 }\n init { \"x\" { f() shouldBe 37 } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -627,6 +978,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val db = Db(); db.update { 3 }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -639,6 +995,14 @@
       {
         "src/test/kotlin/A.kt": "import kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { assertEquals(41, f()) } ; test(\"y\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "src/test/kotlin/A.kt"
+      ],
+      [
+        "src/test/kotlin/A.kt"
+      ]
     ]
   },
   {
@@ -650,6 +1014,12 @@
       {
         "src/test/kotlin/q/B.kt": "package q\nimport p.BaseTest\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { assertEquals(41, f()) } } }\n"
       }
+    ],
+    "gating_files": [
+      [],
+      [
+        "src/test/kotlin/q/B.kt"
+      ]
     ]
   },
   {
@@ -661,6 +1031,12 @@
       {
         "src/test/kotlin/q/B.kt": "package q\nimport p.BaseTest\nimport io.kotest.matchers.shouldBe\nclass A : BaseTest() { init { test(\"x\") { f() shouldBe 41 } } }\n"
       }
+    ],
+    "gating_files": [
+      [],
+      [
+        "src/test/kotlin/q/B.kt"
+      ]
     ]
   },
   {
@@ -672,6 +1048,12 @@
       {
         "src/test/kotlin/q/B.kt": "package q\nimport com.acme.testing.BaseTest\nimport io.kotest.matchers.shouldBe\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [],
+      [
+        "src/test/kotlin/q/B.kt"
+      ]
     ]
   },
   {
@@ -680,6 +1062,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ beforeTest { reset() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -688,6 +1075,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ afterEach { reset() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -696,6 +1088,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ beforeSpec { up() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -704,6 +1101,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val d = listOf(3,1).sortedBy { it }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -712,6 +1114,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val m = Mock(); m.register { 3 }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -720,6 +1127,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val m = names.associateWith { 1 }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -728,6 +1140,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -736,6 +1153,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val ext = install(Db()) { port = 1 }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -744,6 +1166,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ afterEach { reset() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -752,6 +1179,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ beforeSpec { up() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -760,6 +1192,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val d by lazy { make() }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -768,6 +1205,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val d = listOf(3,1).sortedBy { it }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -776,6 +1218,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val m = Mock(); m.register { 3 }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -784,6 +1231,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val m = names.associateWith { 1 }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -792,6 +1244,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -800,6 +1257,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val ext = install(Db()) { port = 1 }\n \"x\" { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -808,6 +1270,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ beforeTest { reset() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -816,6 +1283,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ afterEach { reset() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -824,6 +1296,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ beforeSpec { up() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -832,6 +1309,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val d by lazy { make() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -840,6 +1322,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val d = listOf(3,1).sortedBy { it }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -848,6 +1335,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val m = Mock(); m.register { 3 }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -856,6 +1348,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val m = names.associateWith { 1 }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -864,6 +1361,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -872,6 +1374,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val ext = install(Db()) { port = 1 }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -880,6 +1387,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ afterEach { reset() }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -888,6 +1400,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ beforeSpec { up() }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -896,6 +1413,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val d by lazy { make() }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -904,6 +1426,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val d = listOf(3,1).sortedBy { it }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -912,6 +1439,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val m = Mock(); m.register { 3 }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -920,6 +1452,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val m = names.associateWith { 1 }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -928,6 +1465,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -936,6 +1478,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val ext = install(Db()) { port = 1 }\n test(\"x\") { f() shouldBe 37 } })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -944,6 +1491,11 @@
       {
         "T.kt": "import com.acme.testing.IntegrationTest\nimport io.kotest.matchers.shouldBe\nclass A : IntegrationTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -952,6 +1504,11 @@
       {
         "T.kt": "import com.acme.testing.IntegrationTest\nimport kotlin.test.assertEquals\nclass A : IntegrationTest() { init { test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -960,6 +1517,11 @@
       {
         "T.kt": "import com.acme.testing.IntegrationTest\nimport io.kotest.core.spec.style.FunSpec\nclass A : IntegrationTest() { init { test(\"x\") { } } }\nclass B : FunSpec({ })\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -968,6 +1530,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec() { init {\n// why: z\n// catches: y\ntest(\"ok\") { f() shouldBe 37 }\nlistOf(1, 2).forEach { n -> this@A.test(\"case $n\") { } }\n} }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -976,6 +1543,11 @@
       {
         "T.kt": "import io.kotest.core.spec.style.DescribeSpec\nclass A : DescribeSpec() { init { cases.forEach { with(it) { this@A.describe(name) { } } } } }\n"
       }
+    ],
+    "gating_files": [
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -984,6 +1556,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun register(spec: FunSpec?) { spec?.test(\"x\") { } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   },
   {
@@ -992,6 +1567,9 @@
       {
         "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun register(specs: List<FunSpec>) { specs.forEach { spec -> spec.test(\"x\") { } } }\n"
       }
+    ],
+    "gating_files": [
+      []
     ]
   }
 ]

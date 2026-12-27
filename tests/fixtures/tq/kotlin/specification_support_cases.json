@@ -1,0 +1,42 @@
+[
+  {
+    "name": "abstract FunSpec base taking the body",
+    "path": "service/src/integrationTest/kotlin/com/acme/tally/BaseDt1Spec.kt",
+    "source": "package com.acme.tally\n\nimport io.kotest.core.spec.style.FunSpec\n\nabstract class BaseDt1Spec(body: FunSpec.() -> Unit) : FunSpec(body)\n"
+  },
+  {
+    "name": "abstract StringSpec base taking the body",
+    "path": "shared/src/commonTest/kotlin/com/acme/badge/BaseTn1Spec.kt",
+    "source": "package com.acme.badge\n\nimport io.kotest.core.spec.style.StringSpec\n\nabstract class BaseTn1Spec(body: StringSpec.() -> Unit) : StringSpec(body)\n"
+  },
+  {
+    "name": "abstract BehaviorSpec base taking the body",
+    "path": "app/src/androidTest/kotlin/com/acme/roster/BaseDk1Spec.kt",
+    "source": "package com.acme.roster\n\nimport io.kotest.core.spec.style.BehaviorSpec\n\nabstract class BaseDk1Spec(body: BehaviorSpec.() -> Unit) : BehaviorSpec(body)\n"
+  },
+  {
+    "name": "abstract DescribeSpec base taking the body",
+    "path": "shared/src/commonTest/kotlin/com/acme/queue/BaseDq1Spec.kt",
+    "source": "package com.acme.queue\n\nimport io.kotest.core.spec.style.DescribeSpec\n\nabstract class BaseDq1Spec(body: DescribeSpec.() -> Unit) : DescribeSpec(body)\n"
+  },
+  {
+    "name": "abstract ShouldSpec base taking the body",
+    "path": "app/src/test/kotlin/com/acme/roster/BaseKn1Spec.kt",
+    "source": "package com.acme.roster\n\nimport io.kotest.core.spec.style.ShouldSpec\n\nabstract class BaseKn1Spec(body: ShouldSpec.() -> Unit) : ShouldSpec(body)\n"
+  },
+  {
+    "name": "abstract Kotest base with lifecycle callbacks only",
+    "path": "core/src/test/java/com/acme/window/StoreEh1Spec.kt",
+    "source": "package com.acme.window\n\nimport io.kotest.core.spec.style.FunSpec\n\nabstract class StoreEh1Spec : FunSpec() {\n    protected val seen = mutableListOf<Int>()\n\n    init {\n        beforeTest { seen.clear() }\n        afterSpec { seen.clear() }\n    }\n}\n"
+  },
+  {
+    "name": "Kotest extension function with lifecycle callbacks only",
+    "path": "app/src/test/kotlin/com/acme/plan/ClockRc1Support.kt",
+    "source": "package com.acme.plan\n\nimport io.kotest.core.spec.style.FunSpec\n\nfun FunSpec.installRc1Clock(ticks: MutableList<Int>) {\n    beforeTest { ticks.clear() }\n    afterTest { ticks.add(1) }\n}\n"
+  },
+  {
+    "name": "Kotest project configuration",
+    "path": "app/src/androidTest/kotlin/com/acme/plan/ProjectQr1Config.kt",
+    "source": "package com.acme.plan\n\nimport io.kotest.core.config.AbstractProjectConfig\n\nobject ProjectQr1Config : AbstractProjectConfig() {\n    override val parallelism = 2\n}\n"
+  }
+]

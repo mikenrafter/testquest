@@ -1170,13 +1170,19 @@ class File:
             return False
         identifier = target.text().split("<", 1)[0]
         qualified = self.imports.get(identifier, identifier)
+        if (qualified.startswith(("io.kotest.core.config.", "io.kotest.engine.config."))
+                or identifier.endswith("Config") and any(
+                    package.startswith(("io.kotest.core.config", "io.kotest.engine.config"))
+                    for package in self.wildcard_imports)):
+            return False
         if qualified.startswith("io.kotest.core.spec.") or qualified.rsplit(".", 1)[-1] in STYLES:
             return True
         resolved = self.type_named(identifier)
         if resolved is None:
             inherited_class = (specifier.kind() == "superclass"
                                or child(specifier, "constructor_invocation") is not None
-                               and specifier.parent() is not None and specifier.parent().kind() in CLASSES)
+                               and specifier.parent() is not None
+                               and specifier.parent().kind() in CLASSES | {"object_literal"})
             return inherited_class and not any(parent.kind() in FUNCTIONS for parent in specifier.ancestors()) and any(
                 target.startswith("io.kotest.")
                 for target in (*self.imports.values(), *self.wildcard_imports))
@@ -1185,29 +1191,22 @@ class File:
                    for parent in children(declaration) if parent.kind() in {"delegation_specifier", "superclass"})
 
     def kotest_specification(self):
-        """Identify unsupported specifications before inventorying any tests in the file."""
+        """Identify concrete specifications and builders before inventorying tests."""
         kotlin = self.syntax.language == "kotlin"
-        specifiers = query(self.syntax.root, "delegation_specifier" if kotlin else "superclass")
+        specifiers = [specifier for specifier in query(
+            self.syntax.root, "delegation_specifier" if kotlin else "superclass")
+            if specifier.parent() is not None
+            and not any(has_modifier(specifier.parent(), modifier) for modifier in ("abstract", "open"))]
         for specifier in specifiers:
             if self.framework_specifier(specifier):
                 return specifier
-        imports = (*self.imports.values(), *self.wildcard_imports)
-        spec_import = any(target.startswith("io.kotest.core.spec") for target in imports)
-        for target in query(self.syntax.root, "user_type" if kotlin else "type_identifier"):
-            identifier = target.text().split("<", 1)[0]
-            qualified = self.imports.get(identifier, identifier)
-            short = qualified.rsplit(".", 1)[-1]
-            if (qualified.startswith("io.kotest.core.spec.")
-                    or spec_import and (short in STYLES or short.endswith("Scope"))):
-                return target
         factories = {style[0].lower() + style[1:] for style in STYLES}
         for node in query(self.syntax.root, "call_expression"):
             call = call_of(node)
             if call is None:
                 continue
             qualified = self.imports.get(call.method, call.method)
-            if (qualified.rsplit(".", 1)[-1] in factories
-                    or spec_import and call.method in {"test", "include", "withData"}):
+            if qualified.rsplit(".", 1)[-1] in factories:
                 return node
         if not kotlin:
             return None
