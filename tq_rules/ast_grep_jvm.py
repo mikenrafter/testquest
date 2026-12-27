@@ -1376,7 +1376,10 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         test_imports = any(entry.lstrip().startswith(("import org.junit.", "import kotlin.test.",
                                                      "import io.kotest.", "import org.testng."))
                            for entry in source.splitlines())
-        scope = "test code" if test_imports else "production code (no recognised test imports)"
+        source_set = any(parent.name == "src" and
+                         (part.name.lower().endswith("test") or part.name.lower().endswith("tests"))
+                         for part in path.parents for parent in (part.parent,))
+        scope = "test code" if test_imports or source_set else "production code (no recognised test imports)"
         raise SyntaxError(f'inconclusive: unsupported JVM syntax in {scope}', (str(path), errors[0], 0, ''))
     resolved = path.resolve()
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))

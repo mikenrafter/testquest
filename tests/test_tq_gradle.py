@@ -342,6 +342,16 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
         self.assertIn("production code", result["findings"][0]["message"])
 
+    def test_unreadable_test_helper_diagnostic_uses_source_set(self):
+        # why: helpers in a test source set need a test-scope parser diagnostic.
+        # catches: labelling a helper production code solely because it imports no framework
+        self.write("app/src/test/kotlin/example/Environment.kt",
+                   "val e = failure<Exception> { open() }\n")
+        self.commit("Test helper")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertIn("test code", result["findings"][0]["message"])
+        self.assertNotIn("production code", result["findings"][0]["message"])
+
     def test_catches_discovers_jvm_notes_by_default(self):
         # why: the normal catches command must list JVM notes outside function bodies.
         # catches: a JVM test suite silently returning an empty catches list
