@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
+from pathlib import Path
 import re
 
 from . import lint
@@ -11,8 +12,6 @@ from .ast_grep import Syntax, children, line, location, offset, query, shape, sy
 from .ast_grep_languages import JVM_LANGUAGES
 from .source import Comment, Test, project_root, project_ancestors, has_project_marker
 
-
-from pathlib import Path
 
 FUNCTIONS = {"method_declaration", "function_declaration"}
 CLASSES = {"class_declaration", "object_declaration", "record_declaration", "enum_declaration"}
