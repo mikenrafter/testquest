@@ -19,12 +19,38 @@ It generates seeded temporary git repositories and checks four properties.
 4. A Compose `assert*` call on a node interaction is a check. The same method
    name on another receiver is not.
 
+A second round added six generated classes, each with its own test method.
+
+5. Kotest registrations whose title is computed (a loop variable, a call
+   result, a local `val`, a property), with and without `.config(...)`, and
+   test annotations used under another name (typealias, renamed import, a
+   composed annotation of a composed annotation): property 1 holds for them.
+6. An empty test body, whatever its title says about not throwing, gets a
+   verdict. tq never answers with a traceback or with output that is not JSON.
+7. An unreadable file in a test source set gates, however its path is spelled
+   and wherever the checkout sits. An unreadable file in a production source
+   set is advisory, and `tq catches` names it only when it carries a note.
+8. Helper code around an ordinary JUnit or kotlin.test test never makes the
+   file inconclusive, and the test's own finding is still reported.
+9. An assertion reached through a helper, a chain or a scope function is a
+   check.
+10. Reusing the name of a renamed Python, Dart or Rust test gives the same
+    result as revision 67dba6e.
+
 Environment:
   TQ_ORACLE_SEED    integer seed, default 20261226. Printed on every run.
   TQ_ORACLE_JOBS    tq processes run at once, default min(4, CPUs).
   TQ_ORACLE_BASE    a checkout of 67dba6e. Without it the oracle clones this
                     repository; without git history property 3 is skipped
                     with a printed reason.
+  TQ_ORACLE_BASE_COMMAND
+                    the command that runs the tq script of 67dba6e, in place
+                    of this interpreter with -I. Revision 67dba6e pins another
+                    parser and Dart grammar, so under this revision's
+                    toolchain it cannot read Dart and those histories are
+                    skipped with a printed reason. Point this at a wrapper
+                    that sets the environment of 67dba6e's own dev shell and
+                    then runs its Python.
   TQ_ORACLE_REPORT  also write the full report to this file.
 
 A failure prints the seed, the smallest history that still fails (commits and
@@ -37,6 +63,8 @@ import concurrent.futures
 import json
 import os
 import random
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -70,9 +98,51 @@ AMBIGUITIES = (
     " every base class used here is declared in the repository.",
     "A file that only declares a composed annotation (`@Test annotation class Slow`) with no"
     " use of it: does it hold a test declaration? Not asserted either way.",
-    "A production file tq cannot read (for example one that calls `open()`): README says"
-    " unreadable JVM syntax gates, the brief says production code never gates. Every file"
-    " in the never-gates property is readable.",
+    "A production file tq cannot read: README now says it is advisory under `src/main` or"
+    " another main source set when it has no test imports. Still open: an unreadable"
+    " production file that imports a test framework, and one outside every `src/<set>`"
+    " directory (`app/src`, `code/`). Neither is generated.",
+    "README does not say which directories are test source sets. The oracle reads the"
+    " innermost `src/<set>` below the repository root: `main` or a camel-case name ending in"
+    " `Main` is production; `test`, a camel-case name starting with `test` or ending in `Test`"
+    " is a test set. Not generated: sets that are neither (`src/testFixtures`,"
+    " `src/benchmark`), a lower-case set whose name only ends in main (`src/domain` as the"
+    " innermost set), and a module directory named like a set of the other kind"
+    " (`src/main/.../src/test`, `src/test/.../src/main`).",
+    "`title() { }` in a String, Free or Word spec: as Kotlin this passes the lambda to"
+    " `title`, so it registers a test only when `title` does. tq cannot tell, and the brief"
+    " says the shape is inventoried or gates. It is generated with a function that returns a"
+    " String and with a helper that takes the body.",
+    "An empty test whose title says it does not throw: `no-assert` (gating) or `no-crash`"
+    " (advisory)? docs/rules.md describes both. The oracle accepts either and requires only"
+    " that there is a verdict. With an ordinary title it requires `no-assert`.",
+    "`tq catches` on an unreadable test file that has no `catches:` note: the documents say"
+    " nothing (review r4 calls the silent drop a nit). Not asserted.",
+    "An unreadable production file that carries a `catches:` note: README says a file"
+    " `needed for a note` gives a named inconclusive row and that production files unrelated"
+    " to a replay are omitted. The brief reads the note as needed, and so does the oracle.",
+    "`tq lint --since` on an unreadable production file: README promises an advisory finding"
+    " without saying whether the history run prints it. The oracle requires the advisory row"
+    " when the file is linted by path and only the absence of a gate under `--since`.",
+    "Helper calls named like a spec member (`probe.should { }`, `probe.it(\"x\") { }`,"
+    " `whenever(x).then { }`) inside a test body that has no other check: a check or not?"
+    " Such calls are generated inside a body only beside a real assertion.",
+    "Assertions reached indirectly, where the documents leave the answer open and nothing is"
+    " generated: a same-file method that calls a JUnit assertion but is not named"
+    " assert*, check* or expect* (README lists indirect calls as a limit); a non-Compose"
+    " receiver that comes back from a helper or sits behind `let` (`badge().assertIsDisplayed()`):"
+    " is that receiver known?; an empty same-file method named assert* that is not a Compose"
+    " assertion name (`Reply(200).assertOk()`), where the prefix rule says check and the"
+    " Compose rule is silent.",
+    "Java has no way to rename an annotation on import. The Java cases of the renamed"
+    " annotation class are composed annotations: one composed of another, and one declared"
+    " in Kotlin. A typealias for Kotest's AnnotationSpec `@Test` is not generated.",
+    "README names JUnit 4, JUnit 5, kotlin.test and Kotest as what the scanner checks. TestNG is"
+    " not in that list, and a plain TestNG method gates as not inventoried. The classes that"
+    " forbid a gate (helper code, assertions through helpers) therefore hold no TestNG file;"
+    " whether TestNG should be inventoried is not asserted.",
+    "The brief names Python for the reused test name. Dart and Rust histories of the same"
+    " shape are compared with 67dba6e as well; no expectation is modelled for them.",
     "Tracked JVM files under a real build output directory (`build/`, `app/build/generated/`)"
     " changed by a red commit. Only package directories named build, target, dist or"
     " coverage below a source root are generated.",
@@ -117,9 +187,12 @@ def git(repo: Path, env: dict, *args: str) -> str:
     return done.stdout
 
 
+LAUNCHERS: dict = {}  # tq script -> the command that runs it, when not this interpreter
+
+
 def run_tq(script: Path, repo: Path, env: dict, *args: str) -> tuple[int, str, str]:
     done = subprocess.run(
-        [sys.executable, "-I", str(script), *args],
+        [*LAUNCHERS.get(str(script), (sys.executable, "-I")), str(script), *args],
         cwd=repo,
         env=env,
         capture_output=True,
@@ -169,10 +242,16 @@ class Observation:
     skipped: list = field(default_factory=list)
     readable: bool = True
     raw: str = ""
+    stderr: str = ""
+
+    def crashed(self) -> bool:
+        return not self.readable or "Traceback (most recent call last)" in self.stderr
 
     def summary(self) -> str:
         if not self.readable:
             return f"exit {self.code}, output was not the documented JSON: {self.raw[:400]!r}"
+        if self.crashed():
+            return f"exit {self.code}, a traceback on stderr: {self.stderr.strip()[-400:]!r}"
         rows = [f"{row.get('path')}:{row.get('line')} {row.get('rule')}" for row in self.findings]
         skips = [
             f"{row.get('rule')} {row.get('path')}: {row.get('reason')}" for row in self.skipped
@@ -204,7 +283,47 @@ def observe_lint(script: Path, repo: Path, env: dict, *args: str) -> Observation
             if "path" in row:
                 row["path"] = relative(row["path"], repo)
         rows.append(part)
-    return Observation(code, rows[0], rows[1], rows[2])
+    return Observation(code, rows[0], rows[1], rows[2], stderr=err)
+
+
+def observe_from(script: Path, cwd: Path, repo: Path, env: dict, *args: str) -> Observation:
+    """`tq lint` run from any directory, with every reported path made relative to the repository."""
+    done = subprocess.run(
+        [sys.executable, "-I", str(script), "lint", *args, "--json"],
+        cwd=cwd, env=env, capture_output=True, text=True, timeout=600,
+    )  # fmt: skip
+    try:
+        data = json.loads(done.stdout)
+    except ValueError:
+        return Observation(done.returncode, readable=False, raw=(done.stdout + done.stderr).strip())
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        return Observation(done.returncode, readable=False, raw=done.stdout.strip())
+    roots = {str(repo), os.path.realpath(repo)}
+    rows = []
+    for name in ("findings", "suppressed", "skipped"):
+        part = [dict(row) for row in data.get(name, []) if isinstance(row, dict)]
+        for row in part:
+            if "path" not in row:
+                continue
+            text = str(row["path"])
+            if not os.path.isabs(text):
+                text = os.path.normpath(os.path.join(cwd, text))
+            for root in roots:
+                if text.startswith(root + os.sep):
+                    text = text[len(root) + 1 :]
+                    break
+            row["path"] = text
+        rows.append(part)
+    return Observation(done.returncode, rows[0], rows[1], rows[2], stderr=done.stderr)
+
+
+def tq_json(script: Path, repo: Path, env: dict, *args: str) -> tuple:
+    """Exit code, parsed standard output (None when it is not JSON) and standard error."""
+    code, out, err = run_tq(script, repo, env, *args)
+    try:
+        return code, json.loads(out), err
+    except ValueError:
+        return code, None, (out + err).strip()
 
 
 # --------------------------------------------------------------------------
@@ -325,8 +444,11 @@ class Case:
     commits: list
     declarations: list = field(default_factory=list)
     quiet: list = field(default_factory=list)
-    kind: str = "report"  # report | inventory | quiet | check | no-check
+    kind: str = "report"  # report | inventory | quiet | check | no-check | empty | path | noise
     spec: object = None
+    commands: str = "tq lint --since <commit 0> --json"
+    extra: dict = field(default_factory=dict)
+    outcome: str = ""  # how the first declaration was settled: reported | gated | listed
 
 
 @dataclass
@@ -404,6 +526,9 @@ class DeclSpec:
     note_place: str = "body"  # body | above | kdoc
     unreadable: str = "soft-keyword"  # soft-keyword | broken
     salt: int = 0
+    # Computed Kotest titles (String, Free and Word specs)
+    config: str = ""  # "" | invocations | enabled | timeout
+    computed_container: bool = False
 
     def describe(self) -> str:
         if self.family == "kotest":
@@ -411,13 +536,22 @@ class DeclSpec:
             if self.wrappers:
                 form.append("inside " + " inside ".join(self.wrappers))
             form += [f"title: {self.title}", f"callback: {self.supply}"]
+            if self.config:
+                form.append(f".config({CONFIGS[self.config]})")
+            if self.computed_container:
+                form.append("the computed value names the container")
         else:
             form = [
                 f"{self.framework} ({self.language})",
                 f"annotation: {self.reference}",
                 f"shape: {self.shape}",
             ]
-        form.append("alone" if self.companion == "none" else f"beside a noted test ({self.companion})")
+        if self.companion == "none":
+            form.append("alone")
+        elif self.companion == "unnoted sibling":
+            form.append("beside a test without notes (sibling)")
+        else:
+            form.append(f"beside a noted test ({self.companion})")
         form.append(f"{self.layout}/{self.package}")
         form.append(f"history: {self.history}")
         if self.history in UNREADABLE_HISTORIES:
@@ -447,8 +581,10 @@ class DeclSpec:
             changes["unreadable"] = "soft-keyword"
         if not self.noted:
             changes["note_place"] = "body"
-        if self.companion != "sibling":
+        if self.companion not in ("sibling", "unnoted sibling"):
             changes["companion_first"] = False
+        if self.family != "kotest" or self.title not in COMPUTED_TITLES:
+            changes.update(config="", computed_container=False)
         if self.family == "kotest":
             style = KOTEST[self.style]
             changes.update(framework="", language="kt", reference="import", shape="plain", extra_first=True)
@@ -457,8 +593,9 @@ class DeclSpec:
             if not style["optional"]:
                 changes["optional_container"] = False
             wrapped = bool(self.wrappers) and self.wrappers != ("withData",)
+            wrapped = wrapped or self.title in LOOPED_TITLES or self.title in LOCAL_TITLES
             contained = style["containers"] or (self.optional_container and style["optional"])
-            if not (wrapped and contained):
+            if not (wrapped and contained) or self.computed_container:
                 changes["container_inside"] = False
         else:
             changes.update(
@@ -511,6 +648,22 @@ WRAPPERS = (
 BINDING_WRAPPERS = {"forEach", "repeat", "map", "onEach", "for loop", "local function"}
 TITLES = ("literal", "template", "constant", "concatenation")
 SUPPLIES = ("inline", "parenthesised lambda", "function reference", "named argument")
+# Titles that are computed: the callee of the trailing lambda is a value, not a string literal.
+COMPUTED_TITLES = (
+    "loop variable", "implicit it", "for variable", "element property",
+    "call result", "call result, parenthesised", "call result, explicit invoke",
+    "call result, helper takes the body",
+    "local val", "local val from a call", "property", "object property",
+)  # fmt: skip
+LOOPED_TITLES = frozenset({"loop variable", "implicit it", "for variable", "element property"})
+LOCAL_TITLES = frozenset({"local val", "local val from a call"})
+IDENTIFIER_TITLES = frozenset({"loop variable", "for variable", "local val", "local val from a call", "property"})
+CONFIGS = {
+    "invocations": "invocations = 2",
+    "enabled": "enabled = true",
+    "timeout": "timeout = 500.milliseconds",
+}
+COMPUTED_STYLES = ("StringSpec", "FreeSpec", "WordSpec")
 
 
 def kotest_style(spec: DeclSpec, names: Names) -> dict:
@@ -642,6 +795,66 @@ def note_lines(names: Names) -> dict:
     }
 
 
+def computed_title(spec: DeclSpec, phrase: str) -> dict:
+    """Where a computed title comes from: declarations, the statements before the call and the callee."""
+    names = Names(f"{SEED}:{spec.salt}:computed")
+    tag = names.suffix().capitalize()
+    variable = names.pick(("label", "entry", "heading", "caseName"))
+    out = {"subject": variable, "simple": True, "imports": set(), "top": [], "prelude": [], "loop": "", "files": {}}
+    items = f'"{phrase} a", "{phrase} b"'
+    kind = spec.title
+    if kind == "loop variable":
+        loop = names.pick(("forEach", "map", "onEach", "forEachIndexed"))
+        binding = f"index, {variable}" if loop == "forEachIndexed" else variable
+        out["loop"] = f"listOf({items}).{loop} {{ {binding} ->"
+    elif kind == "implicit it":
+        out["subject"] = "it"
+        out["loop"] = f"listOf({items}).forEach {{"
+    elif kind == "for variable":
+        out["loop"] = f"for ({variable} in listOf({items})) {{"
+    elif kind == "element property":
+        row = "Row" + tag
+        out["top"].append(plain(f"private data class {row}(val name: String)"))
+        out["subject"] = f"{variable}.name"
+        out["loop"] = f'listOf({row}("{phrase} a"), {row}("{phrase} b")).forEach {{ {variable} ->'
+    elif kind.startswith("call result"):
+        function = "title" + tag
+        if kind == "call result, helper takes the body":
+            out["imports"].add("import io.kotest.core.test.TestScope")
+            helper = plain(
+                f"private fun {spec.style}.{function}(test: suspend TestScope.() -> Unit) {{",
+                f'    "{phrase}"(test)',
+                "}",
+            )
+            out["top"].append(tagged(helper, "d0.target"))
+        elif names.pick(("same file", "same file", "other file")) == "other file":
+            path = f"{spec.layout}/{spec.package}/Titles{tag}.kt"
+            out["files"][path] = kotlin_file(spec.package, set(), [plain(f'fun {function}(): String = "{phrase}"')])
+        else:
+            out["top"].append(plain(f'private fun {function}(): String = "{phrase}"'))
+        out["subject"] = f"{function}()"
+        if kind == "call result, parenthesised":
+            out["simple"] = False
+        if kind == "call result, explicit invoke":
+            out["subject"] = f"{function}().invoke"
+    elif kind == "local val":
+        out["prelude"] = plain(f'val {variable} = "{phrase}"')
+    elif kind == "local val from a call":
+        function = "make" + tag
+        out["top"].append(plain(f'private fun {function}(): String = "{phrase}"'))
+        out["prelude"] = plain(f"val {variable} = {function}()")
+    elif kind == "property":
+        out["subject"] = variable + tag
+        out["top"].append(plain(f'private val {variable}{tag} = "{phrase}"'))
+    elif kind == "object property":
+        holder = "Titles" + tag
+        out["top"].append(plain(f"private object {holder} {{", f'    val first = "{phrase}"', "}"))
+        out["subject"] = f"{holder}.first"
+    else:
+        raise ValueError(kind)
+    return out
+
+
 def render_kotest(spec: DeclSpec, variant: Variant) -> Unit:
     names = Names(f"{SEED}:{spec.salt}")
     style = kotest_style(spec, names)
@@ -706,6 +919,7 @@ def render_kotest(spec: DeclSpec, variant: Variant) -> Unit:
     above = plain(notes["why"], notes["catches"]) if noted and place == "above" else []
     inside = plain(notes["why"], notes["catches"]) if noted and place == "body" else []
     body = kotest_body(n, variant)
+    computed = None
 
     if spec.title == "literal":
         title, simple = f'"{title_phrase}"', True
@@ -715,8 +929,20 @@ def render_kotest(spec: DeclSpec, variant: Variant) -> Unit:
     elif spec.title == "constant":
         title, simple = constant, True
         preamble.append(plain(f'private const val {constant} = "{title_phrase}"'))
-    else:
+    elif spec.title == "concatenation":
         title, simple = f'"{title_phrase} " + Subject.TAG', False
+    else:
+        computed = computed_title(spec, title_phrase)
+        title, simple = computed["subject"], computed["simple"]
+        imports |= computed["imports"]
+        preamble += computed["top"]
+    callee = title if simple else f"({title})"
+    if computed and spec.computed_container:
+        # The computed value names the container; the test inside it has a literal title.
+        title, simple = f'"{title_phrase}"', True
+    if spec.config:
+        imports |= {"import kotlin.time.Duration.Companion.milliseconds"} if spec.config == "timeout" else set()
+        title, simple = f"{title if simple else f'({title})'}.config({CONFIGS[spec.config]})", True
 
     if data_driven:
         imports.add("import io.kotest.datatest.withData")
@@ -744,8 +970,17 @@ def render_kotest(spec: DeclSpec, variant: Variant) -> Unit:
     if spec.optional_container and style["optional"]:
         containers = (style["optional"],) + tuple(containers)
     registration = leaf
+    if computed and spec.computed_container:
+        infix = containers[-1].split(":", 1)[1]
+        registration = plain(f"{callee} {infix} {{") + shift(registration) + plain("}")
+        containers = containers[:-1]
     if spec.container_inside:
         registration = kotest_container(registration, containers, container_names)
+    if computed:
+        registration = computed["prelude"] + registration
+        if computed["loop"]:
+            registration = plain(computed["loop"]) + shift(registration) + plain("}")
+        other_files.update(computed["files"])
     used = 0
     for kind in wrappers:
         variable = variables[min(used, 2)] if kind in BINDING_WRAPPERS else ""
@@ -757,12 +992,14 @@ def render_kotest(spec: DeclSpec, variant: Variant) -> Unit:
     registration = tagged(registration, "d0")
 
     sibling: list = []
-    if spec.companion == "sibling":
+    if spec.companion in ("sibling", "unnoted sibling"):
         inner = plain(
             companion_notes["why"],
             companion_notes["catches"],
             f"Subject.value({companion_n}) shouldBe {expected_value(companion_n)}",
         )
+        if spec.companion == "unnoted sibling":
+            inner = inner[2:]
         sibling = kotest_container(
             kotest_leaf(style, f'"{companion_title}"', True, "inline", inner, [], ""),
             style["containers"],
@@ -862,6 +1099,10 @@ def render_kotest(spec: DeclSpec, variant: Variant) -> Unit:
     files = {primary_path: kotlin_file(package, imports, sections)}
     files.update(other_files)
     label = "the withData registration" if data_driven else f"the registration titled {title}"
+    if computed and spec.computed_container:
+        label = f"the registration titled {title} inside the container named by {callee}"
+    elif computed:
+        label = f"the registration whose title is the value {title}"
     return Unit(files, primary_path, [("d0", label, notes["token"])])
 
 
@@ -923,10 +1164,131 @@ SHAPES = (
     "stacked annotations", "expression body", "nested class", "abstract class",
 )  # fmt: skip
 
+# A test annotation used under another name. Kotlin can rename with a typealias or an import
+# alias; Java can only compose, so its cases are composed annotations.
+TYPEALIAS_FRAMEWORKS = (
+    "JUnit 4", "JUnit 5", "JUnit 5 parameterized", "JUnit 5 repeated", "JUnit 5 factory",
+    "kotlin.test", "TestNG", "Compose rule", "Compose scope",
+)  # fmt: skip
+COMPOSING_FRAMEWORKS = ("JUnit 5", "JUnit 5 parameterized")
+RENAMED_REFERENCES = {
+    "typealias": {"frameworks": TYPEALIAS_FRAMEWORKS, "languages": ("kt",)},
+    "typealias of an import": {"frameworks": TYPEALIAS_FRAMEWORKS, "languages": ("kt",)},
+    "typealias, other file": {"frameworks": TYPEALIAS_FRAMEWORKS, "languages": ("kt",)},
+    "typealias chain": {"frameworks": TYPEALIAS_FRAMEWORKS, "languages": ("kt",)},
+    "typealias of an alias import": {"frameworks": TYPEALIAS_FRAMEWORKS, "languages": ("kt",)},
+    "typealias, class level": {"frameworks": ("TestNG",), "languages": ("kt",)},
+    "composed, imported under another name": {
+        "frameworks": COMPOSING_FRAMEWORKS + ("kotlin.test",), "languages": ("kt",),
+    },
+    "composed, typealiased": {"frameworks": COMPOSING_FRAMEWORKS + ("kotlin.test",), "languages": ("kt",)},
+    "composed of composed": {"frameworks": COMPOSING_FRAMEWORKS, "languages": ("kt", "java")},
+    "composed, Java definition": {"frameworks": COMPOSING_FRAMEWORKS, "languages": ("kt",)},
+    "composed, Kotlin definition": {"frameworks": COMPOSING_FRAMEWORKS, "languages": ("java",)},
+}  # fmt: skip
+CLASS_LEVEL_REFERENCES = ("class level", "typealias, class level")
+JAVA_ANNOTATION_IMPORTS = {
+    "import java.lang.annotation.ElementType;",
+    "import java.lang.annotation.Retention;",
+    "import java.lang.annotation.RetentionPolicy;",
+    "import java.lang.annotation.Target;",
+}
+
+
+def kotlin_composed(name: str, meta: str, composable: bool = False) -> list:
+    targets = "AnnotationTarget.FUNCTION" + (", AnnotationTarget.ANNOTATION_CLASS" if composable else "")
+    return plain(
+        f"@Target({targets})", "@Retention(AnnotationRetention.RUNTIME)", f"@{meta}", f"annotation class {name}"
+    )
+
+
+def java_composed(name: str, meta: str, public: bool, composable: bool = False) -> list:
+    targets = "{ElementType.METHOD, ElementType.ANNOTATION_TYPE}" if composable else "ElementType.METHOD"
+    return plain(
+        f"@Target({targets})", "@Retention(RetentionPolicy.RUNTIME)", f"@{meta}",
+        f"{'public ' if public else ''}@interface {name} {{", "}",
+    )  # fmt: skip
+
+
+def renamed_annotation(spec: DeclSpec, framework: dict, composed: str, count: int) -> dict:
+    """The declarations behind a renamed test annotation and the name a test method uses."""
+    names = Names(f"{SEED}:{spec.salt}:renamed")
+    package, name = framework["package"], framework["name"]
+    dotted = spec.package.replace("/", ".")
+    alias = names.pick(("Fast", "Quick", "Probe", "Nightly")) + names.suffix().capitalize()
+    middle = names.pick(("Base", "Unit", "Jvm")) + names.suffix().capitalize()
+    visibility = names.pick(("", "private ", "internal "))
+    marks = [f"d{index}.definition" for index in range(count)]
+    kotlin_layout = spec.layout.replace("/java", "/kotlin")
+    java_layout = spec.layout.replace("/kotlin", "/java")
+    out = {"annotation": f"@{alias}", "class_annotation": "", "imports": set(), "sections": [], "files": {}}
+
+    def alias_line(new: str, old: str, prefix: str = visibility) -> list:
+        return tagged(plain(f"{prefix}typealias {new} = {old}"), *marks)
+
+    kind = spec.reference
+    if kind == "typealias":
+        out["sections"] = [alias_line(alias, f"{package}.{name}")]
+    elif kind == "typealias, class level":
+        out["sections"] = [alias_line(alias, f"{package}.{name}")]
+        out["annotation"], out["class_annotation"] = "", f"@{alias}"
+    elif kind == "typealias of an import":
+        out["imports"] = {f"import {package}.{name}"}
+        out["sections"] = [alias_line(alias, name)]
+    elif kind == "typealias, other file":
+        out["files"][f"{spec.layout}/{spec.package}/{alias}Alias.kt"] = kotlin_file(
+            spec.package, set(), [alias_line(alias, f"{package}.{name}", "")]
+        )
+    elif kind == "typealias chain":
+        out["sections"] = [alias_line(middle, f"{package}.{name}") + alias_line(alias, middle)]
+    elif kind == "typealias of an alias import":
+        out["imports"] = {f"import {package}.{name} as {middle}"}
+        out["sections"] = [alias_line(alias, middle)]
+    elif kind == "composed, imported under another name":
+        out["files"][f"{spec.layout}/{spec.package}/{composed}.kt"] = kotlin_file(
+            spec.package, {f"import {package}.{name}"}, [tagged(kotlin_composed(composed, name), *marks)]
+        )
+        out["imports"] = {f"import {dotted}.{composed} as {alias}"}
+    elif kind == "composed, typealiased":
+        out["imports"] = {f"import {package}.{name}"}
+        out["sections"] = [tagged(kotlin_composed(composed, name), *marks), alias_line(alias, composed)]
+    elif kind == "composed of composed" and spec.language == "kt":
+        out["imports"] = {f"import {package}.{name}"}
+        out["sections"] = [
+            tagged(kotlin_composed(composed, name, composable=True), *marks),
+            tagged(kotlin_composed(alias, composed), *marks),
+        ]
+    elif kind == "composed of composed":
+        out["imports"] = JAVA_ANNOTATION_IMPORTS | {f"import {package}.{name};"}
+        out["sections"] = [
+            tagged(java_composed(composed, name, False, composable=True), *marks),
+            tagged(java_composed(alias, composed, False), *marks),
+        ]
+    elif kind == "composed, Java definition":
+        out["annotation"] = f"@{composed}"
+        out["files"][f"{java_layout}/{spec.package}/{composed}.java"] = java_file(
+            spec.package, JAVA_ANNOTATION_IMPORTS | {f"import {package}.{name};"},
+            [tagged(java_composed(composed, name, True), *marks)],
+        )  # fmt: skip
+    elif kind == "composed, Kotlin definition":
+        out["annotation"] = f"@{composed}"
+        out["files"][f"{kotlin_layout}/{spec.package}/{composed}.kt"] = kotlin_file(
+            spec.package, {f"import {package}.{name}"}, [tagged(kotlin_composed(composed, name), *marks)]
+        )
+    else:
+        raise ValueError(kind)
+    return out
+
 
 def annotated_valid(spec: DeclSpec) -> bool:
     framework = FRAMEWORKS[spec.framework]
-    if spec.language not in framework["languages"] or spec.reference not in framework["references"]:
+    if spec.language not in framework["languages"]:
+        return False
+    if spec.reference not in framework["references"]:
+        renamed = RENAMED_REFERENCES.get(spec.reference)
+        if not renamed or spec.framework not in renamed["frameworks"] or spec.language not in renamed["languages"]:
+            return False
+    if spec.companion == "unnoted sibling":
         return False
     if spec.reference == "alias" and spec.language != "kt":
         return False
@@ -940,7 +1302,7 @@ def annotated_valid(spec: DeclSpec) -> bool:
         return False
     if shape in ("nested class", "abstract class") and (compose or spec.framework == "Kotest AnnotationSpec"):
         return False
-    if spec.reference == "class level" and shape not in ("plain", "backtick name"):
+    if spec.reference in CLASS_LEVEL_REFERENCES and shape not in ("plain", "backtick name"):
         return False
     if spec.reference.startswith("composed") and shape == "annotation arguments":
         return False
@@ -950,7 +1312,7 @@ def annotated_valid(spec: DeclSpec) -> bool:
         return False
     if spec.noted and spec.framework == "JUnit 5 factory" and spec.note_place == "body":
         return False
-    if spec.noted and spec.reference == "class level" and spec.note_place != "body":
+    if spec.noted and spec.reference in CLASS_LEVEL_REFERENCES and spec.note_place != "body":
         return False
     return True
 
@@ -966,10 +1328,28 @@ def kotest_valid(spec: DeclSpec) -> bool:
             return False
     if spec.history == "rewrite" and spec.supply in ("function reference", "named argument"):
         return False
+    if spec.title not in COMPUTED_TITLES:
+        return not (spec.config or spec.computed_container)
+    if style["leaf"] is not None or "withData" in spec.wrappers:
+        return False
+    if spec.computed_container and not style["containers"]:
+        return False
+    plain_callee = spec.title in IDENTIFIER_TITLES and not spec.config and not spec.computed_container
+    if spec.supply != "inline" and not plain_callee:
+        return False
+    if spec.title == "call result, explicit invoke" and (spec.config or spec.computed_container):
+        return False
+    if spec.title == "call result, helper takes the body":
+        if spec.config or spec.computed_container or spec.style == "WordSpec":
+            return False
+        if spec.construct not in ("ctor", "init"):
+            return False
     return True
 
 
-def valid(spec: DeclSpec) -> bool:
+def valid(spec) -> bool:
+    if not isinstance(spec, DeclSpec):
+        return spec.valid()
     if spec.noted and spec.history != "add":
         return False
     if spec.language == "java" and spec.unreadable != "broken" and spec.history in UNREADABLE_HISTORIES:
@@ -1124,8 +1504,12 @@ def render_annotated_kotlin(spec: DeclSpec, variant: Variant) -> Unit:
         return Unit({path: kotlin_file(package, imports, sections)}, path, [])
 
     annotation, imports = annotation_reference(spec, framework, alias, composed)
-    class_level = spec.reference == "class level"
+    class_level = spec.reference in CLASS_LEVEL_REFERENCES
     count = 2 if class_level else 1
+    renamed = None
+    if spec.reference in RENAMED_REFERENCES:
+        renamed = renamed_annotation(spec, framework, composed, count)
+        annotation, imports = renamed["annotation"], set(renamed["imports"])
     methods: list = []
     keys = []
     for index in range(count):
@@ -1166,7 +1550,7 @@ def render_annotated_kotlin(spec: DeclSpec, variant: Variant) -> Unit:
     use_tags = [f"d{index}.use" for index in range(count)] if class_level else []
     header: list = []
     if class_level:
-        header += tagged(plain("@Test"), *use_tags)
+        header += tagged(plain(renamed["class_annotation"] if renamed else "@Test"), *use_tags)
     parent = " : AnnotationSpec()" if spec.framework == "Kotest AnnotationSpec" else ""
     if spec.framework == "Kotest AnnotationSpec":
         imports.add("import io.kotest.core.spec.style.AnnotationSpec")
@@ -1182,7 +1566,10 @@ def render_annotated_kotlin(spec: DeclSpec, variant: Variant) -> Unit:
 
     sections: list = []
     other_files: dict = {}
-    if spec.reference.startswith("composed"):
+    if renamed:
+        sections += renamed["sections"]
+        other_files.update(renamed["files"])
+    elif spec.reference.startswith("composed"):
         definition = tagged(
             plain(
                 "@Target(AnnotationTarget.FUNCTION)",
@@ -1352,6 +1739,10 @@ def render_annotated_java(spec: DeclSpec, variant: Variant) -> Unit:
     annotation, imports = annotation_reference(spec, framework, "", composed)
     class_level = spec.reference == "class level"
     count = 2 if class_level else 1
+    renamed = None
+    if spec.reference in RENAMED_REFERENCES:
+        renamed = renamed_annotation(spec, framework, composed, count)
+        annotation, imports = renamed["annotation"], set(renamed["imports"])
     methods: list = []
     keys = []
     for index in range(count):
@@ -1396,7 +1787,10 @@ def render_annotated_java(spec: DeclSpec, variant: Variant) -> Unit:
 
     sections: list = [class_lines]
     other_files: dict = {}
-    if spec.reference.startswith("composed"):
+    if renamed:
+        sections += renamed["sections"]
+        other_files.update(renamed["files"])
+    elif spec.reference.startswith("composed"):
         needed = {
             "import java.lang.annotation.ElementType;",
             "import java.lang.annotation.Retention;",
@@ -1665,8 +2059,124 @@ def declaration_specs(rng: random.Random) -> list:
     return [replace(spec.canonical(), salt=index + 1) for index, spec in enumerate(specs)]
 
 
+def with_notes_and_histories(specs: list, rng: random.Random, companions: tuple, per_history: int) -> list:
+    """The same forms again with notes, and again under every other history."""
+    out = list(specs)
+    for spec in specs:
+        if rng.random() < 0.4:
+            places = ["body", "above"] if spec.family == "kotest" else ["body", "above", "kdoc"]
+            rng.shuffle(places)
+            noted = [replace(spec, noted=True, note_place=place) for place in places]
+            out += [candidate for candidate in noted if valid(candidate)][:1]
+    for history in HISTORIES[1:]:
+        for spec in rng.sample(specs, min(per_history, len(specs))):
+            changed = replace(
+                spec, history=history, companion=rng.choice(companions),
+                unreadable=rng.choice(("soft-keyword", "broken")),
+            )  # fmt: skip
+            if spec.language == "java":
+                changed = replace(changed, unreadable="broken")
+            if valid(changed):
+                out.append(changed)
+    return out
+
+
+def computed_title_specs(rng: random.Random) -> list:
+    """Kotest registrations whose title is a value, in the three styles that call a string."""
+    specs: list = []
+
+    def surroundings() -> dict:
+        return {
+            "layout": rng.choice(STANDARD_LAYOUTS),
+            "package": "com/acme/" + rng.choice(WORDS),
+            "imports": "wildcard" if rng.random() < 0.15 else "named",
+            "container_inside": rng.random() < 0.5,
+            "companion_first": rng.random() < 0.5,
+        }
+
+    def add(spec: DeclSpec) -> None:
+        if valid(spec):
+            specs.append(spec)
+
+    companions = ("none", "sibling", "unnoted sibling")
+    for style in COMPUTED_STYLES:
+        for title in COMPUTED_TITLES:
+            for config in ("", rng.choice(tuple(CONFIGS))):
+                for companion in companions:
+                    add(
+                        DeclSpec(
+                            "kotest", style=style, title=title, config=config, companion=companion,
+                            construct=rng.choice(("ctor", "ctor", "init")), **surroundings(),
+                        )  # fmt: skip
+                    )
+        if KOTEST[style]["containers"]:
+            for title in COMPUTED_TITLES:
+                for companion in companions:
+                    add(
+                        DeclSpec(
+                            "kotest", style=style, title=title, computed_container=True, companion=companion,
+                            config=rng.choice(("", "", *CONFIGS)), **surroundings(),
+                        )  # fmt: skip
+                    )
+    for _ in range(110):
+        add(
+            DeclSpec(
+                "kotest", style=rng.choice(COMPUTED_STYLES), title=rng.choice(COMPUTED_TITLES),
+                config=rng.choice(("", "", "", *CONFIGS)), construct=rng.choice(CONSTRUCTS),
+                supply=rng.choice(("inline", "inline", *SUPPLIES)),
+                wrappers=rng.choice(((), (), ("run",), ("if",), ("with",), ("repeat",), ("local function",))),
+                computed_container=rng.random() < 0.2,
+                companion=rng.choice(companions + ("other-class",)), **surroundings(),
+            )  # fmt: skip
+        )
+    specs = with_notes_and_histories(specs, rng, companions, 10)
+    return [replace(spec.canonical(), salt=100000 + index) for index, spec in enumerate(specs)]
+
+
+def renamed_annotation_specs(rng: random.Random) -> list:
+    """Test methods whose annotation is reached through a typealias, a renamed import or composition."""
+    specs: list = []
+
+    def surroundings() -> dict:
+        return {
+            "layout": rng.choice(STANDARD_LAYOUTS),
+            "package": "com/acme/" + rng.choice(WORDS),
+            "companion_first": rng.random() < 0.5,
+            "extra_first": rng.random() < 0.5,
+        }
+
+    def add(spec: DeclSpec) -> None:
+        if not valid(spec) and spec.companion == "sibling":
+            spec = replace(spec, companion="other-class")
+        if valid(spec):
+            specs.append(spec)
+
+    for reference, rule in RENAMED_REFERENCES.items():
+        for framework in rule["frameworks"]:
+            for language in rule["languages"]:
+                for companion in ("none", rng.choice(("sibling", "other-class"))):
+                    add(
+                        DeclSpec(
+                            "annotated", framework=framework, language=language, reference=reference,
+                            companion=companion, **surroundings(),
+                        )  # fmt: skip
+                    )
+                for shape in rng.sample(SHAPES[1:], 3):
+                    add(
+                        DeclSpec(
+                            "annotated", framework=framework, language=language, reference=reference, shape=shape,
+                            companion=rng.choice(("none", "sibling", "other-class")), **surroundings(),
+                        )  # fmt: skip
+                    )
+    specs = with_notes_and_histories(specs, rng, ("none", "sibling"), 8)
+    return [replace(spec.canonical(), salt=200000 + index) for index, spec in enumerate(specs)]
+
+
 def simplifications(spec: DeclSpec):
     """Simpler neighbours of a failing case, most welcome first."""
+    if not isinstance(spec, DeclSpec):
+        yield from spec.simpler()
+        return
     yield replace(spec, salt=0)
     if spec.history != "add" and not spec.noted:
         yield replace(spec, history="add")
@@ -1691,11 +2201,20 @@ def simplifications(spec: DeclSpec):
         for index in range(len(spec.wrappers)):
             yield replace(spec, wrappers=spec.wrappers[:index] + spec.wrappers[index + 1 :])
         yield replace(spec, title="literal")
+        if spec.title in COMPUTED_TITLES:
+            yield replace(spec, config="")
+            yield replace(spec, computed_container=False)
+            if spec.title != "local val":
+                yield replace(spec, title="local val")
+            if spec.style != "StringSpec":
+                yield replace(spec, style="StringSpec")
         yield replace(spec, supply="inline")
         yield replace(spec, construct="ctor")
         yield replace(spec, style="FunSpec")
     else:
         yield replace(spec, shape="plain")
+        if spec.reference in RENAMED_REFERENCES and spec.reference != "typealias":
+            yield replace(spec, reference="typealias")
         yield replace(spec, reference="import")
         yield replace(spec, language="kt")
         if spec.framework != "JUnit 4":
@@ -2336,6 +2855,1234 @@ def catches_view(result: tuple, repo: Path, mixed: bool):
     return (None if mixed else code, tuple(sorted(rows, key=repr)))
 
 
+def name_reuse_histories(rng: random.Random) -> list:
+    """An old test is renamed with its body unchanged; a red commit then adds a different test under the old name."""
+    histories = []
+    for language in ("python", "dart", "rust"):
+        for index in range(14):
+            history = PlainHistory(language, f"{SEED}:{language}:reuse:{index}")
+            draw = history.rng
+            reported = index == 0  # exactly the history review r4 reported
+            path = history.new_path(0 if reported else None)
+            old = history.new_test(why=not reported and draw.random() < 0.3)
+            others = [] if reported else [history.random_test() for _ in range(draw.randrange(0, 3))]
+            history.state[path] = [old] + others
+            history.commit("Add an old test", None)
+            history.since = len(history.commits) - 1
+            together = not reported and draw.random() < 0.3
+            trailer = None if reported else draw.choice((None, None, "green", "red"))
+            old_name = old.name
+            old.name = f"{history.names.word()}_{history.names.suffix()}"
+            if not together:
+                history.commit("Rename the old test, body unchanged", trailer)
+            quality = "ok" if reported else draw.choice(("ok", "ok", "no-assert"))
+            fresh = PlainTest(old_name, history.names.number(), quality=quality)
+            target = path
+            if not reported and draw.random() < 0.2:
+                target = history.new_path()
+                history.state[target] = []
+            tests = history.state[target]
+            tests.insert(len(tests) if reported else draw.randrange(len(tests) + 1), fresh)
+            history.commit("Add a different test under the old name", "red")
+            if not reported and draw.random() < 0.3:
+                history.product += 1
+                history.commit("Change the product", "green")
+            shape = "the reported shape" if reported else ("renamed and added in one commit" if together else "varied")
+            history.label = f"{language}: reused test name, history {index} ({shape})"
+            histories.append(history)
+    return histories
+
+
+# --------------------------------------------------------------------------
+# Cases built from a specification of their own
+# --------------------------------------------------------------------------
+
+
+def build_case(spec, name: str) -> Case:
+    if isinstance(spec, DeclSpec):
+        return build_declaration_case(spec, name)
+    return spec.build(name)
+
+
+def toward(spec, defaults: dict):
+    """Simpler neighbours of a specification: the same case without its seed, then one field at a time."""
+    yield replace(spec, salt=0)
+    for name, default in defaults.items():
+        if getattr(spec, name) != default:
+            yield replace(spec, **{name: default})
+
+
+def joined(blocks: list) -> list:
+    """Blocks of lines with one empty line between them."""
+    out: list = []
+    for block in (block for block in blocks if block):
+        out += (plain("") if out else []) + block
+    return out
+
+
+# --------------------------------------------------------------------------
+# Empty test bodies, with and without a title about not throwing
+# --------------------------------------------------------------------------
+
+# docs/rules.md, `no-crash`: "completes without throwing, panicking, crashing, or hanging", and the
+# example names `does_not_raise`, `does_not_panic` and "does not throw".
+NO_THROW_VERBS = ("throw", "raise", "panic", "crash", "hang")
+GERUNDS = {"throw": "throwing", "raise": "raising", "panic": "panicking", "crash": "crashing", "hang": "hanging"}
+EMPTY_TITLES = ("does not", "completes without", "bare", "ordinary")
+EMPTY_BODIES = ("braces with a space", "braces", "braces on two lines", "comment only", "unit expression")
+EMPTY_FRAMEWORKS = (
+    ("JUnit 4", "kt"), ("JUnit 4", "java"), ("JUnit 5", "kt"), ("JUnit 5", "java"),
+    ("kotlin.test", "kt"), ("TestNG", "kt"), ("TestNG", "java"),
+)  # fmt: skip
+NAMINGS = ("camel", "snake", "backtick", "display name")
+VERDICT_RULES = frozenset({"no-assert", "no-crash"})
+TRACEBACK = "Traceback (most recent call last)"
+
+
+def empty_block(head: str, body: str) -> list:
+    """An empty block after `head`."""
+    if body == "braces with a space":
+        return [f"{head} {{ }}"]
+    if body == "braces":
+        return [f"{head} {{}}"]
+    if body == "braces on two lines":
+        return [f"{head} {{", "}"]
+    if body == "comment only":
+        return [f"{head} {{", "    // nothing to set up", "}"]
+    return [f"{head} = Unit"]
+
+
+def empty_registration(style: dict, title: str, body: str, supply: str) -> list:
+    leaf = style["leaf"]
+    if supply == "inline":
+        return empty_block(f'"{title}"' if leaf is None else f'{leaf}("{title}")', body)
+    opener = f'"{title}"(' if leaf is None else f'{leaf}("{title}", '
+    block = empty_block("", body)
+    return [opener + block[0].strip() + (")" if len(block) == 1 else "")] + block[1:-1] + (
+        [block[-1] + ")"] if len(block) > 1 else []
+    )
+
+
+def camel_words(text: str) -> str:
+    words = text.split()
+    return words[0] + "".join(word.capitalize() for word in words[1:])
+
+
+@dataclass(frozen=True)
+class EmptySpec:
+    family: str  # kotest | annotated
+    style: str = "FunSpec"
+    framework: str = "JUnit 4"
+    language: str = "kt"
+    title: str = "bare"
+    verb: str = "throw"
+    naming: str = "camel"
+    body: str = "braces with a space"
+    supply: str = "inline"
+    noted: bool = False
+    companion: bool = False
+    layout: str = DEFAULT_LAYOUT
+    salt: int = 0
+
+    def canonical(self) -> "EmptySpec":
+        changes: dict = {}
+        if self.title == "ordinary":
+            changes["verb"] = "throw"
+        if self.family == "kotest":
+            changes.update(framework="JUnit 4", language="kt", naming="camel")
+        else:
+            changes.update(style="FunSpec", supply="inline")
+        return replace(self, **changes)
+
+    def valid(self) -> bool:
+        if self.family == "kotest":
+            return self.body != "unit expression"
+        if (self.framework, self.language) not in EMPTY_FRAMEWORKS:
+            return False
+        if self.language == "java" and (self.naming == "backtick" or self.body == "unit expression"):
+            return False
+        return self.naming != "display name" or self.framework == "JUnit 5"
+
+    def title_text(self, names: Names) -> str:
+        subject = f"parsing a {names.word()}"
+        if self.title == "does not":
+            return f"{subject} does not {self.verb}"
+        if self.title == "completes without":
+            return f"{subject} completes without {GERUNDS[self.verb]}"
+        if self.title == "bare":
+            return f"does not {self.verb}"
+        return names.phrase()
+
+    def describe(self) -> str:
+        if self.family == "kotest":
+            form = [f"Kotest {self.style}", f"callback: {self.supply}"]
+        else:
+            form = [f"{self.framework} ({self.language})", f"name: {self.naming}"]
+        wording = {
+            "does not": f"... does not {self.verb}", "completes without": f"... completes without {GERUNDS[self.verb]}",
+            "bare": f"does not {self.verb}", "ordinary": "an ordinary title",
+        }[self.title]  # fmt: skip
+        form += [f"title: {wording}", f"empty body: {self.body}"]
+        form.append("noted" if self.noted else "no notes")
+        if self.companion:
+            form.append("beside a noted test with a check")
+        form.append(self.layout)
+        return "; ".join(form)
+
+    def simpler(self):
+        yield from toward(
+            self,
+            {
+                "companion": False, "noted": False, "layout": DEFAULT_LAYOUT, "body": "braces with a space",
+                "supply": "inline", "naming": "camel", "title": "bare", "verb": "throw", "language": "kt",
+                "style": "FunSpec", "framework": "JUnit 4",
+            },
+        )  # fmt: skip
+        if self.style not in ("FunSpec", "StringSpec"):
+            yield replace(self, style="StringSpec")
+
+    def build(self, name: str) -> Case:
+        names = Names(f"{SEED}:{self.salt}:empty")
+        title = self.title_text(names)
+        notes, companion_notes = note_lines(names), note_lines(names)
+        n = names.number()
+        above = plain(notes["why"], notes["catches"]) if self.noted else []
+        package = DEFAULT_PACKAGE
+        java = self.language == "java"
+        layout = self.layout.replace("/kotlin", "/java") if java else self.layout
+        if self.family == "kotest":
+            style = kotest_style(DeclSpec("kotest", style=self.style), names)
+            imports = {f"import io.kotest.core.spec.style.{style['class']}"}
+            test = tagged(above + plain(*empty_registration(style, title, self.body, self.supply)), "d0")
+            body = kotest_container(test, style["containers"], names)
+            if self.companion:
+                imports.add("import io.kotest.matchers.shouldBe")
+                inner = plain(
+                    companion_notes["why"], companion_notes["catches"],
+                    f"Subject.value({n}) shouldBe {expected_value(n)}",
+                )  # fmt: skip
+                other = kotest_leaf(style, f'"{names.phrase()}"', True, "inline", inner, [], "")
+                body = body + kotest_container(other, style["containers"], names)
+            class_name = names.pascal() + "Spec"
+            section = plain(f"class {class_name} : {style['class']}({{") + shift(body) + plain("})")
+            lines = kotlin_file(package, imports, [section])
+            label = f'the empty registration titled "{title}"'
+        else:
+            framework = FRAMEWORKS[self.framework]
+            end = ";" if java else ""
+            imports = {f"import {framework['package']}.Test{end}"}
+            method = {
+                "camel": camel_words(title), "snake": title.replace(" ", "_"), "backtick": f"`{title}`",
+                "display name": names.camel("covers"),
+            }[self.naming]  # fmt: skip
+            annotations = []
+            if self.naming == "display name":
+                annotations.append(f'@DisplayName("{title}")')
+                imports.add(f"import org.junit.jupiter.api.DisplayName{end}")
+            annotations.append("@Test")
+            public = "public " if framework.get("public") else ""
+            head = f"{public}void {method}()" if java else f"fun {method}()"
+            members = [tagged(above + plain(*annotations, *empty_block(head, self.body)), "d0")]
+            if self.companion:
+                imports.add(f"import static {framework['check']};" if java else f"import {framework['check']}")
+                e = expected_value(n)
+                call = f"assertEquals(Subject.value({n}), {e})" if framework.get("actual_first") else f"assertEquals({e}, Subject.value({n}))"
+                opener = f"{public}void {names.camel()}() {{" if java else f"fun {names.camel()}() {{"
+                members.append(
+                    plain(companion_notes["why"], companion_notes["catches"], "@Test", opener, f"    {call}{end}", "}")
+                )
+            class_name = names.pascal() + "Test"
+            section = plain(f"{public if java else ''}class {class_name} {{") + shift(joined(members)) + plain("}")
+            lines = (java_file if java else kotlin_file)(package, imports, [section])
+            label = f"the empty test method {method}"
+        path = f"{layout}/{package}/{class_name}.{'java' if java else 'kt'}"
+        product = product_tree(DeclSpec("annotated", layout=self.layout, language=self.language, package=package))
+        commits = [
+            Commit("Add the subject", None, dict(product)),
+            Commit("Add an empty test", "red", {**product, path: render(lines)}),
+        ]
+        declaration = Declaration(
+            label, regions(path, lines, "d0"), {path}, NOTE_RULES, notes["token"] if self.noted else None
+        )
+        return Case(
+            name, self.describe(), commits, [declaration], kind="empty", spec=self,
+            commands="tq lint --since <commit 0> --json; tq lint PATH --json; tq lint . --json;"
+            " tq catches --json; tq log record --since <commit 0>",
+            extra={"path": path, "ordinary": self.title == "ordinary", "noted": self.noted},
+        )  # fmt: skip
+
+
+def empty_specs(rng: random.Random) -> list:
+    specs: list = []
+
+    def add(spec: EmptySpec) -> None:
+        if spec.language == "java" and spec.naming == "backtick":
+            spec = replace(spec, naming="snake")
+        if spec.naming == "display name" and spec.framework != "JUnit 5":
+            spec = replace(spec, naming="camel")
+        if spec.body == "unit expression" and (spec.family == "kotest" or spec.language == "java"):
+            spec = replace(spec, body="braces")
+        spec = spec.canonical()
+        if spec.valid() and spec not in specs:
+            specs.append(spec)
+
+    def setting() -> dict:
+        return {
+            "noted": rng.random() < 0.3, "companion": rng.random() < 0.3, "layout": rng.choice(STANDARD_LAYOUTS),
+        }  # fmt: skip
+
+    titles = [(title, verb) for title in EMPTY_TITLES[:3] for verb in NO_THROW_VERBS] + [("ordinary", "throw")]
+    for style in KOTEST:
+        for title, verb in titles:
+            add(
+                EmptySpec(
+                    "kotest", style=style, title=title, verb=verb, body=rng.choice(EMPTY_BODIES[:4]),
+                    supply=rng.choice(("inline", "inline", "parenthesised lambda")), **setting(),
+                )  # fmt: skip
+            )
+        for body in EMPTY_BODIES[:4]:
+            for supply in ("inline", "parenthesised lambda"):
+                title, verb = rng.choice(titles)
+                add(EmptySpec("kotest", style=style, title=title, verb=verb, body=body, supply=supply, **setting()))
+    for framework, language in EMPTY_FRAMEWORKS:
+        for title, verb in titles:
+            add(
+                EmptySpec(
+                    "annotated", framework=framework, language=language, title=title, verb=verb,
+                    naming=rng.choice(NAMINGS), body=rng.choice(EMPTY_BODIES), **setting(),
+                )  # fmt: skip
+            )
+        for body in EMPTY_BODIES:
+            for naming in NAMINGS:
+                title, verb = rng.choice(titles)
+                add(
+                    EmptySpec(
+                        "annotated", framework=framework, language=language, title=title, verb=verb,
+                        naming=naming, body=body, **setting(),
+                    )  # fmt: skip
+                )
+    return [replace(spec, salt=300000 + index) for index, spec in enumerate(specs)]
+
+
+# --------------------------------------------------------------------------
+# Unreadable files by source set, path spelling and checkout location
+# --------------------------------------------------------------------------
+
+TEST_SETS = (
+    "test", "androidTest", "testDomain", "integrationTest", "commonTest", "jvmTest",
+    "androidUnitTest", "testSubdomain", "domainTest",
+)  # fmt: skip
+PRODUCTION_SETS = ("main", "jvmMain", "commonMain", "androidMain", "desktopMain")
+# Module directories. Three of them sit under a directory called `src` and end in "main".
+TEST_MODULES = ("", "app", "src/domain", "a/src/domain", "core/src/remain", "libs/src/subdomain")
+PRODUCTION_MODULES = ("", "app", "shared", "a/src/domain")
+CHECKOUTS = {
+    "plain": "",
+    "under src/main": "src/main/work",
+    "under src/jvmMain": "src/jvmMain/kotlin/work",
+    "under src/test": "src/test/work",
+}
+BREAKS = ("unclosed parameter list", "dangling operator", "unclosed call")
+TEST_CONTENTS = ("qualified annotation", "imported annotation", "kotest spec", "helper only")
+PRODUCTION_CONTENTS = ("plain", "in-source check")
+
+
+def broken_function(language: str, form: str, name: str, fixed: bool) -> list:
+    """A function that no Kotlin or Java parser accepts, or the same function repaired."""
+    java = language == "java"
+    opener = f"void {name}() {{" if java else f"fun {name}() {{"
+    if form == "unclosed parameter list":
+        return [opener if fixed else opener.replace("()", "("), "}"]
+    if form == "dangling operator":
+        statement = ("int total = 3 + 4;" if fixed else "int total = 3 +;") if java else (
+            "val total = 3 + 4" if fixed else "val total = 3 +"
+        )
+    else:
+        statement = ("int total = Math.max(3, 4);" if fixed else "int total = Math.max(3, 4;") if java else (
+            "val total = listOf(3, 4)" if fixed else "val total = listOf(3, 4"
+        )
+    return [opener, "    " + statement, "}"]
+
+
+@dataclass(frozen=True)
+class PathSpec:
+    role: str  # test set | production set
+    module: str = ""
+    source_set: str = "test"
+    language: str = "kt"
+    content: str = "qualified annotation"
+    broken: str = "unclosed parameter list"
+    note: bool = False
+    checkout: str = "plain"
+    history: str = "add"  # add | readable, then broken
+    salt: int = 0
+
+    def canonical(self) -> "PathSpec":
+        return self
+
+    def valid(self) -> bool:
+        if self.role == "test set":
+            if self.source_set not in TEST_SETS or self.content not in TEST_CONTENTS:
+                return False
+            if self.content == "kotest spec" and self.language != "kt":
+                return False
+            return not (self.note and self.content == "helper only")
+        return self.source_set in PRODUCTION_SETS and self.content in PRODUCTION_CONTENTS
+
+    def directory(self) -> str:
+        prefix = f"{self.module}/" if self.module else ""
+        return f"{prefix}src/{self.source_set}/{'java' if self.language == 'java' else 'kotlin'}/{DEFAULT_PACKAGE}"
+
+    def describe(self) -> str:
+        return "; ".join(
+            [
+                f"{self.role}: {self.directory()}/ ({self.language})",
+                f"content: {self.content}",
+                f"broken by: {self.broken}",
+                "with a catches note" if self.note else "no note",
+                f"checkout: {self.checkout}",
+                f"history: {self.history}",
+            ]
+        )
+
+    def simpler(self):
+        first_set = "test" if self.role == "test set" else "main"
+        first_content = "qualified annotation" if self.role == "test set" else "plain"
+        yield from toward(
+            self,
+            {
+                "checkout": "plain", "history": "add", "module": "", "source_set": first_set,
+                "broken": BREAKS[0], "content": first_content, "language": "kt", "note": False,
+            },
+        )  # fmt: skip
+
+    def text(self, names_key: str, fixed: bool) -> tuple:
+        names = Names(names_key)
+        java = self.language == "java"
+        end = ";" if java else ""
+        stem, method, word = names.pascal(), names.camel(), names.word()
+        token = f"lost {names.word()} {names.suffix()}"
+        note = [f"// why: the {word} must stay consistent for callers", f"// catches: {token}"] if self.note else []
+        function = broken_function(self.language, self.broken, method, fixed)
+        head = [f"package {DEFAULT_PACKAGE}{end}", ""]
+        content = self.content
+        if content in ("qualified annotation", "imported annotation", "in-source check"):
+            qualified = "org.junit.jupiter.api.Test" if java else "org.junit.Test"
+            marker = f"@{qualified}"
+            if content == "imported annotation":
+                head += [f"import {qualified}{end}", ""]
+                marker = "@Test"
+            class_name = stem + ("SelfCheck" if content == "in-source check" else "Test")
+            lines = head + [f"class {class_name} {{"] + ["    " + line for line in note + [marker] + function] + ["}"]
+        elif content == "kotest spec":
+            class_name = stem + "Spec"
+            head += ["import io.kotest.core.spec.style.FunSpec", "import io.kotest.matchers.shouldBe", ""]
+            test = note + [f'test("keeps {word}") {{', "    (1 + 2) shouldBe 3", "}"]
+            lines = head + [f"class {class_name} : FunSpec({{"] + ["    " + line for line in test] + ["})", ""]
+            lines += ["private " + function[0]] + function[1:]
+        elif content == "helper only":
+            class_name = stem + "Support"
+            opener = f"final class {class_name} {{" if java else f"object {class_name} {{"
+            lines = head + [opener] + ["    " + line for line in function] + ["}"]
+        else:
+            class_name = stem + "Rules"
+            lines = head + [f"class {class_name} {{"] + ["    " + line for line in note + function] + ["}"]
+        path = f"{self.directory()}/{class_name}.{'java' if java else 'kt'}"
+        return path, "\n".join(lines) + "\n", token
+
+    def build(self, name: str) -> Case:
+        key = f"{SEED}:{self.salt}:path"
+        path, broken, token = self.text(key, False)
+        readme = {"README.md": "demo\n"}
+        if self.history == "add":
+            commits = [
+                Commit("Start", None, dict(readme)),
+                Commit("Add a file that cannot be read", "red", {**readme, path: broken}),
+            ]
+        else:
+            commits = [
+                Commit("Start", None, {**readme, path: self.text(key, True)[1]}),
+                Commit("Break the file", "red", {**readme, path: broken}),
+            ]
+        return Case(
+            name, self.describe(), commits, kind="path", spec=self,
+            commands="tq lint with the path spelled each way named below; tq lint --since <commit 0> --json;"
+            " tq catches --json. The checkout is at <scratch>/" + (CHECKOUTS[self.checkout] or "<directory>"),
+            extra={
+                "path": path, "test_set": self.role == "test set", "note": self.note, "module": self.module,
+                "checkout": CHECKOUTS[self.checkout], "set": self.source_set, "token": token,
+            },
+        )  # fmt: skip
+
+
+def path_specs(rng: random.Random) -> list:
+    specs: list = []
+
+    def add(spec: PathSpec) -> None:
+        if spec.content == "kotest spec" and spec.language != "kt":
+            spec = replace(spec, content="imported annotation")
+        if spec.content == "helper only":
+            spec = replace(spec, note=False)
+        if spec.valid() and spec not in specs:
+            specs.append(spec)
+
+    def setting() -> dict:
+        return {
+            "broken": rng.choice(BREAKS), "note": rng.random() < 0.5,
+            "checkout": rng.choice(("plain", "plain", "plain", *CHECKOUTS)),
+            "history": rng.choice(("add", "add", "readable, then broken")),
+        }  # fmt: skip
+
+    for role, modules, sets, contents in (
+        ("test set", TEST_MODULES, TEST_SETS, TEST_CONTENTS),
+        ("production set", PRODUCTION_MODULES, PRODUCTION_SETS, PRODUCTION_CONTENTS),
+    ):
+        for module in modules:
+            for source_set in sets:
+                for language in ("kt", "java"):
+                    add(PathSpec(role, module, source_set, language, rng.choice(contents), **setting()))
+        for content in contents:
+            for broken in BREAKS:
+                for language in ("kt", "java"):
+                    for note in (False, True):
+                        add(
+                            PathSpec(
+                                role, rng.choice(modules), rng.choice(sets), language, content, broken, note,
+                                rng.choice(tuple(CHECKOUTS)), rng.choice(("add", "readable, then broken")),
+                            )  # fmt: skip
+                        )
+        for checkout in CHECKOUTS:
+            for source_set in sets:
+                chosen = dict(setting(), checkout=checkout)
+                add(PathSpec(role, rng.choice(modules), source_set, rng.choice(("kt", "java")), rng.choice(contents), **chosen))
+    return [replace(spec, salt=400000 + index) for index, spec in enumerate(specs)]
+
+
+# --------------------------------------------------------------------------
+# Helper code around an ordinary JUnit or kotlin.test test
+# --------------------------------------------------------------------------
+
+# name: (expression, imports, declarations it needs). `§` becomes a tag unique to the file.
+KOTLIN_NOISE = {
+    "string let": ('"a".let { it }', (), ()),
+    "string forEach": ('"ab".forEach { println(it) }', (), ()),
+    "string also": ('"a".also { println(it) }', (), ()),
+    "string run": ('"ab".run { length }', (), ()),
+    "string apply": ('"ab".apply { println(length) }', (), ()),
+    "string split and map": ('"a,b".split(",").map { it.trim() }', (), ()),
+    "with a string": ('with("ab") { length }', (), ()),
+    "list of strings forEach": ('listOf("a", "b").forEach { println(it) }', (), ()),
+    "map of pairs": ('mapOf("a" to 1, "b" to 2).map { it.key }', (), ()),
+    "buildList": ("buildList { add(1) }", (), ()),
+    "repeat": ("repeat(2) { println(it) }", (), ()),
+    "receiver and": (
+        "query§.and { true }", (),
+        ("private class Query§ {", "    fun and(block: () -> Boolean): Query§ = this", "}", "", "private val query§ = Query§()"),
+    ),
+    "receiver include": (
+        'dir§.include("*.kt")', (),
+        ("private class Tree§ {", "    fun include(pattern: String): Tree§ = this", "}", "", "private val dir§ = Tree§()"),
+    ),
+    "Turbine test": (
+        "runBlocking { state§.test { awaitItem() } }",
+        ("app.cash.turbine.test", "kotlinx.coroutines.flow.MutableStateFlow", "kotlinx.coroutines.runBlocking"),
+        ("private val state§ = MutableStateFlow(1)",),
+    ),
+    "Mockito whenever then": (
+        "whenever(repo§.load()).then { 3 }", ("org.mockito.kotlin.mock", "org.mockito.kotlin.whenever"),
+        ("private interface Repo§ {", "    fun load(): Int", "}", "", "private val repo§: Repo§ = mock()"),
+    ),
+    "given block, declared in the file": (
+        "given { stock§.size }", (),
+        ("private fun <R> given(block: () -> R): R = block()", "", "private val stock§ = listOf(1, 2)"),
+    ),
+    "given block, imported": ("given { stock§.size }", ("com.acme.bdd.given",), ("private val stock§ = listOf(1, 2)",)),
+}  # fmt: skip
+# Calls that nobody could read as an assertion: safe inside a test body that has no check.
+PLAIN_KOTLIN_NOISE = frozenset(list(KOTLIN_NOISE)[:13])
+SPEC_MEMBER_NAMES = (
+    "test", "should", "context", "describe", "it", "then", "given", "feature", "scenario",
+    "xtest", "xdescribe", "include",
+)  # fmt: skip
+for _member in SPEC_MEMBER_NAMES:
+    _probe = (
+        "private class Probe§ {", f"    fun {_member}(block: () -> Int): Int = block()", "",
+        f"    fun {_member}(label: String, block: () -> Int): Int = block()", "}", "", "private val probe§ = Probe§()",
+    )  # fmt: skip
+    KOTLIN_NOISE[f"receiver {_member} with a block"] = (f"probe§.{_member} {{ 1 }}", (), _probe)
+    KOTLIN_NOISE[f"receiver {_member} with a label and a block"] = (f'probe§.{_member}("label") {{ 1 }}', (), _probe)
+KOTLIN_PLACEMENTS = (
+    "private method", "expression method", "top-level function", "property initialiser",
+    "top-level property", "set-up method", "companion object", "inside the test body",
+)  # fmt: skip
+
+_JAVA_LOAD = ("private static int load§() {", "    return 3;", "}")
+_JAVA_REPO = ("interface Repo§ {", "    int load();", "}", "", "private final Repo§ repo§ = mock(Repo§.class);")
+# name: (expression, imports, members it needs, whether the expression has no value)
+JAVA_NOISE = {
+    "stream map": ('java.util.List.of("a", "b").stream().map(s -> s.trim()).count()', (), (), False),
+    "list forEach": ('java.util.List.of("a", "b").forEach(v -> System.out.println(v))', (), (), True),
+    "optional map": ('java.util.Optional.of("a").map(s -> s.length())', (), (), False),
+    "executor submit": ("java.util.concurrent.ForkJoinPool.commonPool().submit(() -> load§())", (), _JAVA_LOAD, False),
+    "thread": ("new Thread(() -> load§()).start()", (), _JAVA_LOAD, True),
+    "future then": (
+        "future§.then(() -> load§())", (),
+        _JAVA_LOAD + (
+            "", "static final class Promise§ {", "    Promise§ then(Runnable next) {", "        return this;", "    }", "}",
+            "", "private final Promise§ future§ = new Promise§();",
+        ),
+        False,
+    ),
+    "receiver and": (
+        "query§.and(() -> true)", (),
+        (
+            "static final class Query§ {", "    Query§ and(java.util.function.BooleanSupplier next) {",
+            "        return this;", "    }", "}", "", "private final Query§ query§ = new Query§();",
+        ),
+        False,
+    ),
+    "receiver include": (
+        'dir§.include("*.kt")', (),
+        (
+            "static final class Tree§ {", "    Tree§ include(String pattern) {", "        return this;", "    }", "}",
+            "", "private final Tree§ dir§ = new Tree§();",
+        ),
+        False,
+    ),
+    "Mockito when then": (
+        "when(repo§.load()).then(invocation -> 3)", ("static org.mockito.Mockito.mock", "static org.mockito.Mockito.when"),
+        _JAVA_REPO, False,
+    ),
+    "BDD given": (
+        "given(repo§.load()).willReturn(3)", ("static org.mockito.BDDMockito.given", "static org.mockito.Mockito.mock"),
+        _JAVA_REPO, False,
+    ),
+}  # fmt: skip
+PLAIN_JAVA_NOISE = frozenset(list(JAVA_NOISE)[:8])
+for _member in SPEC_MEMBER_NAMES[:9]:
+    _probe = (
+        "static final class Probe§ {", f"    int {_member}(java.util.function.IntSupplier block) {{",
+        "        return block.getAsInt();", "    }", "",
+        f"    int {_member}(String label, java.util.function.IntSupplier block) {{",
+        "        return block.getAsInt();", "    }", "}", "", "private final Probe§ probe§ = new Probe§();",
+    )  # fmt: skip
+    JAVA_NOISE[f"receiver {_member} with a block"] = (f"probe§.{_member}(() -> 1)", (), _probe, False)
+    JAVA_NOISE[f"receiver {_member} with a label and a block"] = (f'probe§.{_member}("label", () -> 1)', (), _probe, False)
+JAVA_PLACEMENTS = ("private method", "field initialiser", "set-up method", "inside the test body")
+NOISE_FINDINGS = ("notes missing", "no check", "clean")
+SET_UP = {
+    "JUnit 4": ("org.junit.Before", "@Before"),
+    "JUnit 5": ("org.junit.jupiter.api.BeforeEach", "@BeforeEach"),
+    "kotlin.test": ("kotlin.test.BeforeTest", "@BeforeTest"),
+    "TestNG": ("org.testng.annotations.BeforeMethod", "@BeforeMethod"),
+}
+# TestNG is left out: README does not list it as checked, and tq gates its tests as not inventoried.
+NOISE_FRAMEWORKS = {"kt": ("JUnit 4", "JUnit 5", "kotlin.test"), "java": ("JUnit 4", "JUnit 5")}
+
+
+@dataclass(frozen=True)
+class NoiseSpec:
+    framework: str = "JUnit 4"
+    language: str = "kt"
+    noise: str = "string let"
+    placement: str = "private method"
+    finding: str = "notes missing"
+    assertion: str = "framework"  # framework | kotest matchers
+    layout: str = DEFAULT_LAYOUT
+    salt: int = 0
+
+    def canonical(self) -> "NoiseSpec":
+        if self.finding == "no check" or self.language == "java":
+            return replace(self, assertion="framework")
+        return self
+
+    def valid(self) -> bool:
+        java = self.language == "java"
+        table = JAVA_NOISE if java else KOTLIN_NOISE
+        if self.framework not in NOISE_FRAMEWORKS[self.language] or self.noise not in table:
+            return False
+        if self.placement not in (JAVA_PLACEMENTS if java else KOTLIN_PLACEMENTS):
+            return False
+        if java and table[self.noise][3] and self.placement == "field initialiser":
+            return False
+        harmless = PLAIN_JAVA_NOISE if java else PLAIN_KOTLIN_NOISE
+        if self.finding == "no check" and self.placement == "inside the test body" and self.noise not in harmless:
+            return False
+        return True
+
+    def describe(self) -> str:
+        table = JAVA_NOISE if self.language == "java" else KOTLIN_NOISE
+        finding = {
+            "notes missing": "the test has a check and no notes",
+            "no check": "the test has notes and no check",
+            "clean": "the test has notes and a check",
+        }[self.finding]
+        form = [
+            f"{self.framework} ({self.language})",
+            f"helper code: {table[self.noise][0].replace('§', '')}",
+            f"placed: {self.placement}",
+            finding,
+        ]
+        if self.assertion != "framework":
+            form.append("the check is a Kotest matcher")
+        form.append(self.layout)
+        return "; ".join(form)
+
+    def simpler(self):
+        yield from toward(
+            self,
+            {
+                "layout": DEFAULT_LAYOUT, "assertion": "framework", "placement": "private method",
+                "framework": "JUnit 4", "noise": "string let" if self.language == "kt" else "stream map",
+            },
+        )  # fmt: skip
+
+    def build(self, name: str) -> Case:
+        names = Names(f"{SEED}:{self.salt}:noise")
+        tag = names.suffix().capitalize()
+        java = self.language == "java"
+        end = ";" if java else ""
+        framework = FRAMEWORKS[self.framework]
+        entry = (JAVA_NOISE if java else KOTLIN_NOISE)[self.noise]
+        expression = entry[0].replace("§", tag)
+        support = plain(*(line.replace("§", tag) for line in entry[2])) if entry[2] else []
+        package = "com/acme/" + names.word()
+        layout = self.layout.replace("/kotlin", "/java") if java else self.layout
+        class_name, method = names.pascal() + "Test", names.camel()
+        n = names.number()
+        e = expected_value(n)
+        notes = note_lines(names)
+        imports = {f"import {framework['package']}.Test{end}"} | {f"import {item}{end}" for item in entry[1]}
+        if self.finding == "no check":
+            check = f"Subject.value({n})"
+        elif self.assertion == "kotest matchers":
+            imports.add("import io.kotest.matchers.shouldBe")
+            check = f"Subject.value({n}) shouldBe {e}"
+        else:
+            imports.add(f"import static {framework['check']};" if java else f"import {framework['check']}")
+            check = f"assertEquals(Subject.value({n}), {e})" if framework.get("actual_first") else f"assertEquals({e}, Subject.value({n}))"
+        public = "public " if framework.get("public") and java else ""
+        body = ([expression] if self.placement == "inside the test body" else []) + [check]
+        head = [notes["why"], notes["catches"]] if self.finding != "notes missing" else []
+        head += ["@Test", f"{public}void {method}() {{" if java else f"fun {method}() {{"]
+        test = tagged(plain(*head, *(f"    {line}{end}" for line in body), "}"), "d0")
+        helper, sample = f"helper{tag}", f"sample{tag}"
+        set_up = SET_UP[self.framework]
+        members: list = []
+        before: list = []
+        after: list = []
+        if java:
+            members.append(support)
+            if self.placement == "private method":
+                members.append(plain(f"private void {helper}() {{", f"    {expression};", "}"))
+            elif self.placement == "field initialiser":
+                members.append(plain(f"private final Object {sample} = {expression};"))
+            elif self.placement == "set-up method":
+                imports.add(f"import {set_up[0]};")
+                members.append(plain(set_up[1], f"{public}void setUp() {{", f"    {expression};", "}"))
+        else:
+            before.append(support)
+            if self.placement == "private method":
+                members.append(plain(f"private fun {helper}() {{", f"    {expression}", "}"))
+            elif self.placement == "expression method":
+                members.append(plain(f"private fun {helper}() = {expression}"))
+            elif self.placement == "property initialiser":
+                members.append(plain(f"private val {sample} = {expression}"))
+            elif self.placement == "set-up method":
+                imports.add(f"import {set_up[0]}")
+                members.append(plain(set_up[1], "fun setUp() {", f"    {expression}", "}"))
+            elif self.placement == "companion object":
+                members.append(plain("companion object {", f"    private fun {sample}() = {expression}", "}"))
+            elif self.placement == "top-level function":
+                after.append(plain(f"private fun {helper}() {{", f"    {expression}", "}"))
+            elif self.placement == "top-level property":
+                before.append(plain(f"private val {sample} = {expression}"))
+        section = plain(f"{public}class {class_name} {{") + shift(joined(members + [test])) + plain("}")
+        lines = (java_file if java else kotlin_file)(package, imports, before + [section] + after)
+        path = f"{layout}/{package}/{class_name}.{'java' if java else 'kt'}"
+        product = product_tree(DeclSpec("annotated", layout=self.layout, language=self.language, package=package))
+        commits = [
+            Commit("Add the subject", None, dict(product)),
+            Commit("Add a test and its helper code", "red", {**product, path: render(lines)}),
+        ]
+        required = frozenset({"no-assert"}) if self.finding == "no check" else NOTE_RULES
+        declaration = Declaration(f"the test method {method}", regions(path, lines, "d0"), {path}, required, notes["token"])
+        return Case(
+            name, self.describe(), commits, [declaration], kind="noise", spec=self,
+            commands="tq lint --since <commit 0> --json; tq lint PATH --json"
+            + ("; tq catches --json" if self.finding == "clean" else ""),
+            extra={"path": path, "finding": self.finding, "framework": self.framework},
+        )  # fmt: skip
+
+
+def noise_specs(rng: random.Random) -> list:
+    specs: list = []
+
+    def add(spec: NoiseSpec) -> None:
+        if not spec.valid() and spec.finding == "no check":
+            spec = replace(spec, finding="notes missing")
+        if not spec.valid() and spec.placement == "field initialiser":
+            spec = replace(spec, placement="private method")
+        spec = spec.canonical()
+        if spec.valid() and spec not in specs:
+            specs.append(spec)
+
+    def matcher(language: str) -> str:
+        return "kotest matchers" if language == "kt" and rng.random() < 0.15 else "framework"
+
+    for language, table, placements in (("kt", KOTLIN_NOISE, KOTLIN_PLACEMENTS), ("java", JAVA_NOISE, JAVA_PLACEMENTS)):
+        for framework in NOISE_FRAMEWORKS[language]:
+            for noise in table:
+                add(
+                    NoiseSpec(
+                        framework, language, noise, rng.choice(placements), rng.choice(NOISE_FINDINGS),
+                        matcher(language), rng.choice(STANDARD_LAYOUTS),
+                    )  # fmt: skip
+                )
+        for placement in placements:
+            for finding in NOISE_FINDINGS:
+                for _ in range(3):
+                    add(
+                        NoiseSpec(
+                            rng.choice(NOISE_FRAMEWORKS[language]), language, rng.choice(tuple(table)), placement,
+                            finding, matcher(language), rng.choice(STANDARD_LAYOUTS),
+                        )  # fmt: skip
+                    )
+    return [replace(spec, salt=500000 + index) for index, spec in enumerate(specs)]
+
+
+# --------------------------------------------------------------------------
+# Assertions reached through helpers, chains and scope functions
+# --------------------------------------------------------------------------
+
+COMPOSE_LINKS = (
+    "onChild()", "onChildAt(0)", "onParent()", "onSibling()", "onChildren().onFirst()",
+    "onAncestors().onFirst()", "performClick()", "performScrollTo()",
+    'performScrollToNode(hasText("Row 7"))', "performSemanticsAction(SemanticsActions.OnClick)",
+    "performTouchInput { swipeUp() }",
+)  # fmt: skip
+COMPOSE_TERMINALS = (
+    "assertIsDisplayed()", "assertExists()", "assertIsEnabled()", 'assertTextEquals("Saved")',
+    "assertHasClickAction()", "assertIsNotEnabled()", 'assert(hasText("Saved"))', "assertIsSelected()",
+)  # fmt: skip
+COMPOSE_ORIGINS = (
+    "finder", "root", "helper method", "typed helper method", "block helper method", "helper property",
+    "rule extension helper", "top-level helper taking the rule", "helper in another file",
+    "scope finder", "scope root",
+)  # fmt: skip
+CHAIN_SCOPES = ("chain", "let it", "let named", "also it", "run", "apply", "with", "local val")
+COMPOSE_API = COMPOSE_NAMES + (
+    "assert", "assertHasClickAction", "assertIsEnabled", "onAncestors", "onChild", "onChildAt", "onParent",
+    "onRoot", "onSibling", "performScrollTo", "performScrollToNode", "performSemanticsAction",
+    "performTouchInput", "swipeUp",
+)  # fmt: skip
+PLAIN_ORIGINS = ("constructor call", "local val", "typed local val", "class property", "object")
+PLAIN_DEFINITIONS = ("empty method", "printing method", "method returning the receiver")
+PLAIN_TERMINALS = tuple(text for text in COMPOSE_TERMINALS if text.endswith("()"))
+HELPER_ORIGINS = (
+    "function in the file", "untyped function in the file", "constructor call",
+    "method of a class in the file", "imported function",
+)  # fmt: skip
+HELPER_DEFINITIONS = (
+    "extension in the file", "expression extension", "extension with a parameter", "member",
+    "member returning the receiver", "member, second class",
+)  # fmt: skip
+HELPER_SCOPES = ("chain", "let it", "local val", "with", "run")
+HELPER_FRAMEWORKS = NOISE_FRAMEWORKS
+UI_TEST = "import androidx.compose.ui.test."
+
+
+def chain_statements(node: str, links: tuple, terminal: str, scope: str) -> list:
+    chain = ".".join((node, *links))
+    return {
+        "chain": [f"{chain}.{terminal}"],
+        "let it": [f"{chain}.let {{ it.{terminal} }}"],
+        "let named": [f"{chain}.let {{ found -> found.{terminal} }}"],
+        "also it": [f"{chain}.also {{ it.{terminal} }}"],
+        "run": [f"{chain}.run {{ {terminal} }}"],
+        "apply": [f"{chain}.apply {{ {terminal} }}"],
+        "with": [f"with({chain}) {{ {terminal} }}"],
+        "local val": [f"val found = {chain}", f"found.{terminal}"],
+    }[scope]
+
+
+def compose_imports(texts: list, style: str) -> set:
+    text = " ".join(texts)
+    if style == "wildcard":
+        found = {UI_TEST + "*"}
+    else:
+        found = {UI_TEST + name for name in COMPOSE_API if re.search(rf"\b{name}\b", text)}
+    if "SemanticsActions" in text:
+        found.add("import androidx.compose.ui.semantics.SemanticsActions")
+    return found
+
+
+@dataclass(frozen=True)
+class ChainSpec:
+    family: str  # compose | plain receiver | helper
+    origin: str = "finder"
+    links: tuple = ()
+    terminal: str = "assertIsDisplayed()"
+    scope: str = "chain"
+    imports: str = "named"
+    definition: str = ""
+    prefix: str = "assert"
+    language: str = "kt"
+    framework: str = "JUnit 4"
+    companion: bool = False
+    layout: str = "app/src/androidTest/kotlin"
+    salt: int = 0
+
+    def canonical(self) -> "ChainSpec":
+        if self.family == "compose":
+            return replace(self, definition="", prefix="assert", language="kt", framework="JUnit 4", companion=False)
+        if self.family == "plain receiver":
+            return replace(self, links=(), scope="chain", prefix="assert", language="kt", framework="JUnit 4")
+        return replace(self, links=(), terminal="", imports="named", companion=False, layout=DEFAULT_LAYOUT)
+
+    def valid(self) -> bool:
+        if self.family == "compose":
+            return (
+                self.origin in COMPOSE_ORIGINS and self.scope in CHAIN_SCOPES
+                and self.terminal in COMPOSE_TERMINALS and all(link in COMPOSE_LINKS for link in self.links)
+            )  # fmt: skip
+        if self.family == "plain receiver":
+            return (
+                self.origin in PLAIN_ORIGINS and self.definition in PLAIN_DEFINITIONS
+                and self.terminal in PLAIN_TERMINALS
+            )  # fmt: skip
+        if self.framework not in HELPER_FRAMEWORKS[self.language] or self.prefix not in ("assert", "check", "expect"):
+            return False
+        if self.language == "java":
+            return (
+                self.origin in ("function in the file", "constructor call")
+                and self.definition in ("member", "member, second class") and self.scope in ("chain", "local val")
+            )  # fmt: skip
+        if self.origin not in HELPER_ORIGINS or self.scope not in HELPER_SCOPES:
+            return False
+        if self.definition not in HELPER_DEFINITIONS[:5]:
+            return False
+        return self.origin != "imported function" or "extension" in self.definition
+
+    def describe(self) -> str:
+        if self.family == "compose":
+            chain = " then ".join(self.links) if self.links else "no step between"
+            form = [
+                "Compose", f"node from: {self.origin}", f"steps: {chain}", f"assertion: {self.terminal}",
+                f"written as: {self.scope}", f"imports: {self.imports}",
+            ]  # fmt: skip
+        elif self.family == "plain receiver":
+            form = [
+                "a class of the test file that is not a Compose node", f"receiver: {self.origin}",
+                f"its {self.terminal[:-2]} is: {self.definition}", f"imports: {self.imports}",
+            ]  # fmt: skip
+            if self.companion:
+                form.append("beside a test with a real Compose assertion")
+        else:
+            form = [
+                f"{self.framework} ({self.language})", f"receiver: {self.origin}",
+                f"{self.prefix}* method that calls assertEquals: {self.definition}", f"written as: {self.scope}",
+            ]  # fmt: skip
+        return "; ".join(form + [self.layout])
+
+    def simpler(self):
+        yield replace(self, salt=0)
+        for index in range(len(self.links)):
+            yield replace(self, links=self.links[:index] + self.links[index + 1 :])
+        defaults = {"scope": "chain", "imports": "named", "companion": False, "prefix": "assert"}
+        if self.family == "compose":
+            defaults.update(origin="finder", terminal="assertIsDisplayed()", layout="app/src/androidTest/kotlin")
+        elif self.family == "plain receiver":
+            defaults.update(origin="constructor call", definition="empty method", terminal="assertIsDisplayed()")
+        else:
+            defaults.update(framework="JUnit 4", origin="constructor call", definition="member")
+        for name, default in defaults.items():
+            if getattr(self, name) != default:
+                yield replace(self, **{name: default})
+
+    def build(self, name: str) -> Case:
+        names = Names(f"{SEED}:{self.salt}:chain")
+        tag = names.suffix().capitalize()
+        notes = note_lines(names)
+        package = "com/acme/" + names.word()
+        if self.family == "helper":
+            return self.build_helper(name, names, tag, notes, package)
+        rule = names.pick(("rule", "composeTestRule", "compose"))
+        class_name, method = names.pascal() + "ScreenTest", names.camel("shows")
+        helper = names.pick(("saveButton", "titleNode", "firstRow")) + tag
+        finder = names.pick(('onNodeWithText("Save")', 'onNodeWithTag("save")'))
+        receiver = names.pick(("Badge", "Chip", "Marker")) + tag
+        node_type = UI_TEST + "SemanticsNodeInteraction"
+        rule_type = UI_TEST + "junit4.ComposeContentTestRule"
+        imports = {"import org.junit.Test"}
+        members: list = []
+        top: list = []
+        files: dict = {}
+        origin = self.origin
+        scoped = origin.startswith("scope")
+        if self.family == "compose":
+            used = [finder]
+            if origin == "finder":
+                node = f"{rule}.{finder}"
+            elif origin == "root":
+                node = f"{rule}.onRoot()"
+            elif origin == "helper method":
+                members.append(plain(f"private fun {helper}() = {rule}.{finder}"))
+                node = f"{helper}()"
+            elif origin == "typed helper method":
+                members.append(plain(f"private fun {helper}(): SemanticsNodeInteraction = {rule}.{finder}"))
+                imports.add(node_type)
+                node = f"{helper}()"
+            elif origin == "block helper method":
+                members.append(
+                    plain(f"private fun {helper}(): SemanticsNodeInteraction {{", f"    return {rule}.{finder}", "}")
+                )
+                imports.add(node_type)
+                node = f"{helper}()"
+            elif origin == "helper property":
+                members.append(plain(f"private val {helper} get() = {rule}.{finder}"))
+                node = helper
+            elif origin == "rule extension helper":
+                top.append(plain(f"private fun ComposeContentTestRule.{helper}() = {finder}"))
+                imports.add(rule_type)
+                node = f"{rule}.{helper}()"
+            elif origin == "top-level helper taking the rule":
+                top.append(
+                    plain(f"private fun {helper}(rule: ComposeContentTestRule): SemanticsNodeInteraction = rule.{finder}")
+                )
+                imports |= {rule_type, node_type}
+                node = f"{helper}({rule})"
+            elif origin == "helper in another file":
+                files[f"{self.layout}/{package}/ScreenNodes{tag}.kt"] = render(
+                    kotlin_file(
+                        package, {rule_type, node_type} | compose_imports([finder], "named"),
+                        [plain(f"fun ComposeContentTestRule.{helper}(): SemanticsNodeInteraction = {finder}")],
+                    )  # fmt: skip
+                )
+                used = []
+                node = f"{rule}.{helper}()"
+            else:
+                node = finder if origin == "scope finder" else "onRoot()"
+            statements = chain_statements(node, self.links, self.terminal, self.scope)
+            used += statements
+        else:
+            method_name = self.terminal[:-2]
+            definition = {
+                "empty method": [f"    fun {method_name}() {{", "    }"],
+                "printing method": [f"    fun {method_name}() {{", f'        println("{method_name}")', "    }"],
+                "method returning the receiver": [f"    fun {method_name}(): {receiver} = this"],
+            }[self.definition]
+            keyword, made = ("object", receiver) if origin == "object" else ("class", f"{receiver}()")
+            if origin in ("constructor call", "object"):
+                statements = [f"{made}.{self.terminal}"]
+            elif origin == "local val":
+                statements = [f"val badge = {made}", f"badge.{self.terminal}"]
+            elif origin == "typed local val":
+                statements = [f"val badge: {receiver} = {made}", f"badge.{self.terminal}"]
+            else:
+                members.append(plain(f"private val badge = {made}"))
+                statements = [f"badge.{self.terminal}"]
+            top.append(plain(f"{keyword} {receiver} {{", *definition, "}"))
+            used = [self.terminal]
+        if scoped:
+            imports |= {UI_TEST + "ExperimentalTestApi", UI_TEST + "runComposeUiTest"}
+            head = ["@OptIn(ExperimentalTestApi::class)", "@Test", f"fun {method}() = runComposeUiTest {{"]
+            body = ["setContent { PlanScreen() }"] + statements
+        else:
+            imports |= {UI_TEST + "junit4.createComposeRule", "import org.junit.Rule"}
+            members.insert(0, plain("@get:Rule", f"val {rule} = createComposeRule()"))
+            head = ["@Test", f"fun {method}() {{"]
+            body = [f"{rule}.setContent {{ PlanScreen() }}"] + statements
+        test = tagged(plain(notes["why"], notes["catches"], *head, *("    " + text for text in body), "}"), "d0")
+        members.append(test)
+        if self.companion:
+            other = note_lines(names)
+            real = f'{rule}.onNodeWithText("Save").assertIsDisplayed()'
+            used.append(real)
+            members.append(
+                plain(
+                    other["why"], other["catches"], "@Test", f"fun {names.camel('shows')}() {{",
+                    f"    {rule}.setContent {{ PlanScreen() }}", f"    {real}", "}",
+                )  # fmt: skip
+            )
+        imports |= compose_imports(used, self.imports)
+        section = plain(f"class {class_name} {{") + shift(joined(members)) + plain("}")
+        lines = kotlin_file(package, imports, [section] + top)
+        path = f"{self.layout}/{package}/{class_name}.kt"
+        screen = f"{PRODUCT_ROOT[self.layout]}/{package}/PlanScreen.kt"
+        product = {
+            screen: f"package {package.replace('/', '.')}\n\nimport androidx.compose.runtime.Composable\n\n"
+            "@Composable\nfun PlanScreen() {\n}\n"
+        }
+        commits = [
+            Commit("Add the screen", None, dict(product)),
+            Commit("Add a screen test", "red", {**product, **files, path: render(lines)}),
+        ]
+        declaration = Declaration(
+            f"the test method {method}", regions(path, lines, "d0"), {path}, frozenset({"no-assert"})
+        )
+        counts = self.family == "compose"
+        return Case(
+            name, self.describe(), commits, [declaration], kind="check" if counts else "no-check", spec=self,
+            extra={"check": "the Compose assertion"},
+        )  # fmt: skip
+
+    def build_helper(self, name: str, names: Names, tag: str, notes: dict, package: str) -> Case:
+        java = self.language == "java"
+        framework = FRAMEWORKS[self.framework]
+        layout = self.layout.replace("/kotlin", "/java") if java else self.layout
+        class_name, method = names.pascal() + "Test", names.camel("answers")
+        reply, run, client = f"Reply{tag}", f"exec{tag}", f"client{tag}"
+        parameter = self.definition == "extension with a parameter"
+        checker = self.prefix + ("Status" if parameter else "Ok")
+        call = f"{checker}(200)" if parameter else f"{checker}()"
+        wanted = "expected" if parameter else "200"
+        equal = f"assertEquals(code, {wanted})" if framework.get("actual_first") else f"assertEquals({wanted}, code)"
+        public = "public " if framework.get("public") and java else ""
+        head = [notes["why"], notes["catches"], "@Test"]
+        if java:
+            imports = {f"import {framework['package']}.Test;", f"import static {framework['check']};"}
+            made = f'{run}("/")' if self.origin == "function in the file" else f"new {reply}(200)"
+            statements = [f"{made}.{call};"] if self.scope == "chain" else [f"{reply} reply = {made};", f"reply.{call};"]
+            nested = self.definition == "member"
+            holder = plain(
+                f"{'static ' if nested else ''}final class {reply} {{", "    final int code;", "",
+                f"    {reply}(int code) {{", "        this.code = code;", "    }", "",
+                f"    void {checker}() {{", f"        {equal};", "    }", "}",
+            )  # fmt: skip
+            test = tagged(plain(*head, f"{public}void {method}() {{", *("    " + text for text in statements), "}"), "d0")
+            members = [test]
+            if self.origin == "function in the file":
+                members.append(plain(f"private static {reply} {run}(String path) {{", f"    return new {reply}(200);", "}"))
+            if nested:
+                members.append(holder)
+            section = plain(f"{public}class {class_name} {{") + shift(joined(members)) + plain("}")
+            lines = java_file(package, imports, [section] + ([] if nested else [holder]))
+        else:
+            imports = {f"import {framework['package']}.Test", f"import {framework['check']}"}
+            members = []
+            top: list = []
+            origin = self.origin
+            made = f'{run}("/")'
+            if origin == "function in the file":
+                top.append(plain(f"private fun {run}(path: String): {reply} = {reply}(200)"))
+            elif origin == "untyped function in the file":
+                top.append(plain(f"private fun {run}(path: String) = {reply}(200)"))
+            elif origin == "constructor call":
+                made = f"{reply}(200)"
+            elif origin == "method of a class in the file":
+                top.append(plain(f"private class Client{tag} {{", f"    fun get(path: String): {reply} = {reply}(200)", "}"))
+                members.append(plain(f"private val {client} = Client{tag}()"))
+                made = f'{client}.get("/")'
+            else:
+                imports |= {f"import com.acme.http.{reply}", f"import com.acme.http.{run}"}
+            holder = [f"private class {reply}(val code: Int)"]
+            if self.definition == "member":
+                holder = [holder[0] + " {", f"    fun {checker}() {{", f"        {equal}", "    }", "}"]
+            elif self.definition == "member returning the receiver":
+                holder = [
+                    holder[0] + " {", f"    fun {checker}(): {reply} {{", f"        {equal}", "        return this",
+                    "    }", "}",
+                ]  # fmt: skip
+            if origin != "imported function":
+                top.insert(0, plain(*holder))
+            if self.definition == "extension in the file":
+                top.append(plain(f"private fun {reply}.{checker}() {{", f"    {equal}", "}"))
+            elif self.definition == "expression extension":
+                top.append(plain(f"private fun {reply}.{checker}() = {equal}"))
+            elif parameter:
+                top.append(plain(f"private fun {reply}.{checker}(expected: Int) {{", f"    {equal}", "}"))
+            statements = {
+                "chain": [f"{made}.{call}"],
+                "let it": [f"{made}.let {{ it.{call} }}"],
+                "local val": [f"val reply = {made}", f"reply.{call}"],
+                "with": [f"with({made}) {{ {call} }}"],
+                "run": [f"{made}.run {{ {call} }}"],
+            }[self.scope]
+            test = tagged(plain(*head, f"fun {method}() {{", *("    " + text for text in statements), "}"), "d0")
+            section = plain(f"class {class_name} {{") + shift(joined(members + [test])) + plain("}")
+            lines = kotlin_file(package, imports, [section] + top)
+        path = f"{layout}/{package}/{class_name}.{'java' if java else 'kt'}"
+        readme = {"README.md": "demo\n"}
+        commits = [
+            Commit("Start", None, dict(readme)),
+            Commit("Add a test that checks through a helper", "red", {**readme, path: render(lines)}),
+        ]
+        declaration = Declaration(
+            f"the test method {method}", regions(path, lines, "d0"), {path}, frozenset({"no-assert"})
+        )
+        return Case(
+            name, self.describe(), commits, [declaration], kind="check", spec=self,
+            extra={"check": f"{checker}, a method of this file that calls assertEquals,"},
+        )  # fmt: skip
+
+
+def chain_specs(rng: random.Random) -> list:
+    specs: list = []
+
+    def add(spec: ChainSpec) -> None:
+        spec = spec.canonical()
+        if spec.valid() and spec not in specs:
+            specs.append(spec)
+
+    def compose(origin: str, scope: str, links: tuple) -> None:
+        add(
+            ChainSpec(
+                "compose", origin, links, rng.choice(COMPOSE_TERMINALS), scope,
+                rng.choice(("named", "named", "wildcard")),
+                layout=rng.choice(("app/src/androidTest/kotlin", "app/src/test/kotlin")),
+            )  # fmt: skip
+        )
+
+    for origin in COMPOSE_ORIGINS:
+        for scope in CHAIN_SCOPES:
+            compose(origin, scope, tuple(rng.sample(COMPOSE_LINKS, rng.choice((0, 0, 1, 2)))))
+    for link in COMPOSE_LINKS:
+        for origin in rng.sample(COMPOSE_ORIGINS, 3):
+            compose(origin, "chain", (link,))
+    for _ in range(50):
+        compose(rng.choice(COMPOSE_ORIGINS), rng.choice(CHAIN_SCOPES), tuple(rng.sample(COMPOSE_LINKS, rng.choice((1, 2, 3)))))
+    for origin in PLAIN_ORIGINS:
+        for definition in PLAIN_DEFINITIONS:
+            for terminal in rng.sample(PLAIN_TERMINALS, 2):
+                add(
+                    ChainSpec(
+                        "plain receiver", origin, terminal=terminal, definition=definition,
+                        imports=rng.choice(("named", "wildcard")), companion=rng.random() < 0.4,
+                        layout=rng.choice(("app/src/androidTest/kotlin", "app/src/test/kotlin")),
+                    )  # fmt: skip
+                )
+    for origin in HELPER_ORIGINS:
+        for definition in HELPER_DEFINITIONS[:5]:
+            for _ in range(2):
+                add(
+                    ChainSpec(
+                        "helper", origin, definition=definition, scope=rng.choice(HELPER_SCOPES),
+                        prefix=rng.choice(("assert", "assert", "check", "expect")),
+                        framework=rng.choice(HELPER_FRAMEWORKS["kt"]),
+                    )  # fmt: skip
+                )
+    for scope in HELPER_SCOPES:
+        for prefix in ("assert", "check", "expect"):
+            add(
+                ChainSpec(
+                    "helper", rng.choice(HELPER_ORIGINS[:4]), definition=rng.choice(HELPER_DEFINITIONS[:5]),
+                    scope=scope, prefix=prefix, framework=rng.choice(HELPER_FRAMEWORKS["kt"]),
+                )  # fmt: skip
+            )
+    for framework in HELPER_FRAMEWORKS["java"]:
+        for origin in ("function in the file", "constructor call"):
+            for definition in ("member", "member, second class"):
+                for scope in ("chain", "local val"):
+                    add(
+                        ChainSpec(
+                            "helper", origin, definition=definition, scope=scope, language="java",
+                            framework=framework, prefix=rng.choice(("assert", "assert", "check", "expect")),
+                        )  # fmt: skip
+                    )
+    return [replace(spec, salt=600000 + index) for index, spec in enumerate(specs)]
+
+
 # --------------------------------------------------------------------------
 # Printing a history
 # --------------------------------------------------------------------------
@@ -2430,10 +4177,13 @@ class JvmInventoryOracle(unittest.TestCase):
             if cls.base_script or cls.base_reason:
                 return cls.base_script
             given = os.environ.get("TQ_ORACLE_BASE")
+            command = shlex.split(os.environ.get("TQ_ORACLE_BASE_COMMAND", ""))
             if given:
                 script = Path(given) / "tq"
                 if script.is_file():
                     cls.base_script = script
+                    if command:
+                        LAUNCHERS[str(script)] = command
                 else:
                     cls.base_reason = f"TQ_ORACLE_BASE={given} holds no tq script"
                 return cls.base_script
@@ -2442,6 +4192,8 @@ class JvmInventoryOracle(unittest.TestCase):
                 git(cls.scratch, cls.env, "clone", "-q", "--shared", "--no-checkout", str(CHECKOUT), str(target))
                 git(target, cls.env, "checkout", "-q", "--detach", COMPARISON_REVISION)
                 cls.base_script = target / "tq"
+                if command:
+                    LAUNCHERS[str(cls.base_script)] = command
             except (RuntimeError, OSError) as error:
                 cls.base_reason = (
                     f"revision {COMPARISON_REVISION} is not available from {CHECKOUT} ({error});"
@@ -2453,6 +4205,9 @@ class JvmInventoryOracle(unittest.TestCase):
 
     def examine(self, case: Case) -> list:
         """Build the repository, run tq and return what the model objects to."""
+        special = {"empty": self.examine_empty, "path": self.examine_path, "noise": self.examine_noise}
+        if case.kind in special:
+            return special[case.kind](case)
         root = self.fresh_directory()
         try:
             revisions = materialise(root, case.commits, self.env)
@@ -2486,10 +4241,12 @@ class JvmInventoryOracle(unittest.TestCase):
         return hits
 
     @staticmethod
-    def rules_in(lint: Observation, spans: list) -> set:
+    def rules_in(lint: Observation, spans: list, any_level: bool = False) -> set:
         rules = set()
         for row in lint.findings:
-            if row.get("level", "error") != "error" or not isinstance(row.get("line"), int):
+            if not isinstance(row.get("line"), int):
+                continue
+            if not any_level and row.get("level", "error") != "error":
                 continue
             for path, first, last in spans:
                 if row.get("path") == path and first <= row["line"] <= last:
@@ -2515,17 +4272,21 @@ class JvmInventoryOracle(unittest.TestCase):
                     failures.append(
                         Failure(
                             "check-not-counted", case, declaration.label,
-                            f"the Compose assertion counts as a check: no gating finding at {where} and exit 0",
+                            f"{case.extra.get('check', 'the Compose assertion')} counts as a check:"
+                            f" no gating finding at {where} and exit 0",
                             lint.summary(),
                         )  # fmt: skip
                     )
                 continue
             if gates:
+                case.outcome = case.outcome or "gated"
                 continue
             if case.kind == "inventory":
                 if found:
+                    case.outcome = case.outcome or "reported"
                     continue
                 tokens = [str(row.get("description", "")) for row in listed or []]
+                case.outcome = case.outcome or "listed"
                 if not any(declaration.token in text for text in tokens):
                     failures.append(
                         Failure(
@@ -2537,6 +4298,7 @@ class JvmInventoryOracle(unittest.TestCase):
                     )
                 continue
             missing = declaration.required - found
+            case.outcome = case.outcome or "reported"
             if not missing:
                 continue
             wanted = " and ".join(sorted(declaration.required))
@@ -2576,11 +4338,240 @@ class JvmInventoryOracle(unittest.TestCase):
                 )
         return failures
 
+    # ----- judging the cases that need more than one command -----
+
+    @staticmethod
+    def span_text(declaration: Declaration) -> str:
+        return ", ".join(f"{path}:{first}-{last}" for path, first, last in declaration.spans)
+
+    @staticmethod
+    def broken_runs(case: Case, runs: list) -> list:
+        """A failure for every run that crashed or left the documented exit codes."""
+        return [
+            Failure("tq-error", case, label, "exit 0, 1 or 3 with the documented JSON and no traceback", lint.summary())
+            for label, lint in runs
+            if lint.crashed() or lint.code not in (0, 1, 3)
+        ]
+
+    def examine_empty(self, case: Case) -> list:
+        root = self.fresh_directory()
+        path = case.extra["path"]
+        try:
+            revisions = materialise(root, case.commits, self.env)
+            runs = [
+                ("tq lint --since <commit 0>", observe_lint(TQ, root, self.env, "--since", revisions[0])),
+                (f"tq lint {path}", observe_lint(TQ, root, self.env, path)),
+                ("tq lint .", observe_lint(TQ, root, self.env, ".")),
+            ]
+            catches = tq_json(TQ, root, self.env, "catches", "--json")
+            ledger = root.parent / f"{root.name}.jsonl"
+            record = run_tq(
+                TQ, root, self.env, "log", "record", "--since", revisions[0],
+                "--ledger", str(ledger), "--global-ledger", "none",
+            )  # fmt: skip
+            ledger.unlink(missing_ok=True)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        failures = self.broken_runs(case, runs)
+        code, data, err = catches
+        if not isinstance(data, list) or TRACEBACK in err:
+            failures.append(
+                Failure("tq-error", case, "tq catches --json", "a JSON list and no traceback", f"exit {code}: {err.strip()[-400:]!r}")
+            )
+        if TRACEBACK in record[2]:
+            failures.append(
+                Failure(
+                    "tq-error", case, "tq log record --since <commit 0>", "no traceback",
+                    f"exit {record[0]}: {record[2].strip()[-400:]!r}",
+                )  # fmt: skip
+            )
+        if failures:
+            return failures
+        declaration = case.declarations[0]
+        where = self.span_text(declaration)
+        for index, (label, lint) in enumerate(runs):
+            if self.gating_inconclusive(lint, declaration.gate_paths):
+                case.outcome = case.outcome or "gated"
+                continue
+            gating = self.rules_in(lint, declaration.spans)
+            if index == 0 and not case.extra["noted"]:
+                case.outcome = case.outcome or "reported"
+                missing = NOTE_RULES - gating
+                if missing:
+                    kind = "silent-pass" if lint.code == 0 and missing == NOTE_RULES else "not-reported"
+                    failures.append(
+                        Failure(
+                            kind, case, f"{declaration.label}, {label}",
+                            f"missing-why and missing-catches at {where}, or a gating inconclusive for {path}",
+                            lint.summary(),
+                        )  # fmt: skip
+                    )
+                continue
+            if case.extra["ordinary"]:
+                settled = "no-assert" in gating
+                expected = f"no-assert at {where}, because the body is empty; or a gating inconclusive for {path}"
+            else:
+                settled = bool(self.rules_in(lint, declaration.spans, any_level=True) & VERDICT_RULES)
+                expected = (
+                    f"a verdict on the empty body at {where}: no-assert or no-crash; or a gating inconclusive for {path}"
+                )
+            case.outcome = case.outcome or "reported"
+            if not settled:
+                failures.append(Failure("no-verdict", case, f"{declaration.label}, {label}", expected, lint.summary()))
+        return failures
+
+    def examine_path(self, case: Case) -> list:
+        extra = case.extra
+        path, module = extra["path"], extra["module"]
+        root = self.fresh_directory()
+        repo = root / extra["checkout"] if extra["checkout"] else root
+        try:
+            revisions = materialise(repo, case.commits, self.env)
+
+            def lint(cwd: Path, *arguments: str) -> Observation:
+                return observe_from(TQ, cwd, repo, self.env, *arguments)
+
+            runs = [
+                (f"tq lint {path}", lint(repo, path)),
+                (f"tq lint <absolute path of the checkout>/{path}", lint(repo, str(repo / path))),
+                (f"tq lint ./{path}", lint(repo, "./" + path)),
+                (f"tq lint {os.path.dirname(path)}", lint(repo, os.path.dirname(path))),
+                ("tq lint .", lint(repo, ".")),
+            ]
+            if module:
+                inner = path[len(module) + 1 :]
+                runs.append((f"cd {module} && tq lint {inner}", lint(repo / module, inner)))
+            runs.append(("tq lint --since <commit 0>", lint(repo, "--since", revisions[0])))
+            catches = tq_json(TQ, repo, self.env, "catches", "--json")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        failures = self.broken_runs(case, runs)
+        broken = {label for failure in failures for label in [failure.subject]}
+        for label, lint_ in runs:
+            if label in broken:
+                continue
+            gates = self.gating_inconclusive(lint_, {path})
+            mine = [row for row in lint_.findings if row.get("path") == path]
+            if extra["test_set"]:
+                if not gates or lint_.code == 0:
+                    failures.append(
+                        Failure(
+                            "unreadable-test-file-passes", case, label,
+                            f"a gating parse-error (or inconclusive) that names {path} and a non-zero exit:"
+                            f" the file is in the test source set src/{extra['set']} and cannot be read",
+                            lint_.summary(),
+                        )  # fmt: skip
+                    )
+            elif gates or lint_.code != 0 or any(row.get("level", "error") == "error" for row in mine):
+                failures.append(
+                    Failure(
+                        "production-file-gates", case, label,
+                        f"exit 0 and no gating finding: {path} is in the production source set src/{extra['set']}",
+                        lint_.summary(),
+                    )  # fmt: skip
+                )
+            elif "--since" not in label and not any(row.get("level") == "advisory" for row in mine):
+                failures.append(
+                    Failure(
+                        "advisory-missing", case, label,
+                        f"an advisory finding that names {path} (README: unreadable production files"
+                        " under a main source set produce an advisory finding)",
+                        lint_.summary(),
+                    )  # fmt: skip
+                )
+        code, data, err = catches
+        shown = f"exit {code}, rows {json.dumps(data)[:400] if data is not None else err.strip()[-400:]!r}"
+        if not isinstance(data, list) or TRACEBACK in err:
+            failures.append(Failure("tq-error", case, "tq catches --json", "a JSON list and no traceback", shown))
+            return failures
+        named = [row for row in data if path in json.dumps(row)]
+        if extra["note"]:
+            if code == 0 or not any("inconclusive" in json.dumps(row).lower() for row in named):
+                failures.append(
+                    Failure(
+                        "catches-drops-unreadable-file", case, "tq catches --json",
+                        f"a non-zero exit and an inconclusive row that names {path}: its `catches:` note"
+                        f" ({extra['token']!r}) cannot be read",
+                        shown,
+                    )  # fmt: skip
+                )
+        elif not extra["test_set"] and (named or code != 0):
+            failures.append(
+                Failure(
+                    "catches-names-production-file", case, "tq catches --json",
+                    f"exit 0 and no row for {path}: it has no note and belongs to no replay", shown,
+                )  # fmt: skip
+            )
+        return failures
+
+    def examine_noise(self, case: Case) -> list:
+        root = self.fresh_directory()
+        path, finding = case.extra["path"], case.extra["finding"]
+        listed = None
+        try:
+            revisions = materialise(root, case.commits, self.env)
+            runs = [
+                ("tq lint --since <commit 0>", observe_lint(TQ, root, self.env, "--since", revisions[0])),
+                (f"tq lint {path}", observe_lint(TQ, root, self.env, path)),
+            ]
+            if finding == "clean":
+                listed = tq_json(TQ, root, self.env, "catches", "--json")
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        failures = self.broken_runs(case, runs)
+        if failures:
+            return failures
+        declaration = case.declarations[0]
+        where = self.span_text(declaration)
+        for index, (label, lint) in enumerate(runs):
+            if self.gating_inconclusive(lint, {path}):
+                failures.append(
+                    Failure(
+                        "helper-code-gates", case, label,
+                        f"no gating inconclusive for {path}: it holds one ordinary {case.extra['framework']} test"
+                        " and helper code that registers nothing",
+                        lint.summary(),
+                    )  # fmt: skip
+                )
+                continue
+            found = self.rules_in(lint, declaration.spans)
+            gating = [row for row in lint.findings if row.get("path") == path and row.get("level", "error") == "error"]
+            if finding == "no check" or (finding == "notes missing" and index == 0):
+                missing = declaration.required - found
+                if missing:
+                    failures.append(
+                        Failure(
+                            "finding-hidden", case, f"{declaration.label}, {label}",
+                            f"{' and '.join(sorted(declaration.required))} at {where}", lint.summary(),
+                        )  # fmt: skip
+                    )
+            elif gating or lint.code != 0:
+                failures.append(
+                    Failure(
+                        "unexpected-finding", case, label,
+                        f"exit 0 and no gating finding for {path}: the test has a check"
+                        + (" and its notes" if finding == "clean" else ", and notes are not asked for without --since"),
+                        lint.summary(),
+                    )  # fmt: skip
+                )
+        if listed is not None and not failures:
+            code, data, err = listed
+            tokens = [str(row.get("description", "")) for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+            if not any(declaration.token in text for text in tokens):
+                failures.append(
+                    Failure(
+                        "not-in-inventory", case, declaration.label,
+                        f"`tq catches --json` lists its note {declaration.token!r}",
+                        f"exit {code}, descriptions {tokens or 'none'}",
+                    )  # fmt: skip
+                )
+        return failures
+
     def examine_spec(self, spec: DeclSpec, name: str = "shrunk") -> tuple:
         with self.lock:
             cached = self.cache.get(spec)
         if cached is None:
-            case = build_declaration_case(spec, name)
+            case = build_case(spec, name)
             cached = (case, self.examine(case))
             with self.lock:
                 self.cache[spec] = cached
@@ -2604,7 +4595,10 @@ class JvmInventoryOracle(unittest.TestCase):
 
     def declaration_failures(self, noted: bool) -> tuple:
         specs = [spec for spec in declaration_specs(random.Random(SEED)) if spec.noted == noted]
-        prefix = "N" if noted else "D"
+        return self.spec_failures(specs, "N" if noted else "D")
+
+    def spec_failures(self, specs: list, prefix: str) -> tuple:
+        """Examine every specification, shrink the failing ones and group them by smallest history."""
         named = [(spec, f"{prefix}{index + 1:04d}") for index, spec in enumerate(specs)]
         results = self.in_parallel(lambda item: self.examine_spec(*item), named)
         failing = [(spec, name) for (spec, name), (_, failures) in zip(named, results) if failures]
@@ -2613,6 +4607,21 @@ class JvmInventoryOracle(unittest.TestCase):
         for (spec, name), smallest in zip(failing, shrunk):
             groups.setdefault(smallest, []).append((name, spec))
         return len(named), len(failing), groups
+
+    @staticmethod
+    def variation(smallest, members: list) -> str:
+        """Field values among the failing cases that the smallest history does not show."""
+        parts = []
+        for name in smallest.__dataclass_fields__:
+            values: list = []
+            for spec in members:
+                value = getattr(spec, name)
+                if name != "salt" and value != getattr(smallest, name) and value not in values:
+                    values.append(value)
+            if values:
+                shown = ", ".join(str(value) or "none" for value in values[:12])
+                parts.append(f"{name} ({shown}{', ...' if len(values) > 12 else ''})")
+        return "; ".join(parts)
 
     def render_groups(self, total: int, failing: int, groups: dict) -> list:
         lines = [f"{total} generated repositories, {failing} fail, {len(groups)} distinct smallest histories."]
@@ -2625,12 +4634,31 @@ class JvmInventoryOracle(unittest.TestCase):
             lines.append(f"  seed {SEED}; reduced from {len(members)} generated case(s): {names}")
             if len(members) > 1 or members[0][1] != smallest:
                 lines.append(f"  first of them: {members[0][1].describe()}")
-            lines.append("  history (command: tq lint --since <commit 0> --json):")
+            varied = self.variation(smallest, [spec for _, spec in members])
+            if varied:
+                lines.append(f"  the failing cases also vary in: {varied}")
+            lines.append(f"  history (command: {case.commands}):")
             lines += print_history(case.commits, test_paths(case))
             for failure in failures:
                 lines.append(f"  expected for {failure.subject}: {failure.expected}")
                 lines.append(f"  actual: {failure.actual}")
         return lines
+
+    def check_specs(self, title: str, what: str, specs: list, prefix: str) -> None:
+        """One generated class: examine it, publish the report and fail on any smallest history."""
+        total, failing, groups = self.spec_failures(specs, prefix)
+        settled: dict = {}
+        for spec in specs:
+            outcome = self.cache[spec][0].outcome
+            if outcome:
+                settled[outcome] = settled.get(outcome, 0) + 1
+        how = ", ".join(f"{count} {outcome}" for outcome, count in sorted(settled.items()))
+        lines = self.render_groups(total, failing, groups)
+        if how:
+            lines.insert(1, f"How tq settled the declaration: {how}.")
+        report = self.publish(title, lines)
+        sys.stderr.write(f"jvm inventory oracle: {total} {what}, {failing} fail" + (f" ({how})" if how else "") + "\n")
+        self.assertFalse(groups, "\n" + report)
 
     def render_failures(self, total: int, failures_by_case: list) -> list:
         failing = [(case, failures) for case, failures in failures_by_case if failures]
@@ -2682,6 +4710,54 @@ class JvmInventoryOracle(unittest.TestCase):
         )
         sys.stderr.write(f"jvm inventory oracle: {len(cases)} Compose histories\n")
         self.assertFalse([failures for failures in results if failures], "\n" + report)
+
+    def test_computed_kotest_title_is_inventoried_or_gates(self):
+        self.check_specs(
+            "Kotest registrations with a computed title that tq neither inventories nor gates",
+            "computed-title histories",
+            computed_title_specs(random.Random(f"{SEED}:computed")),
+            "T",
+        )
+
+    def test_renamed_test_annotation_is_reported_or_gates(self):
+        self.check_specs(
+            "Tests under a typealiased, renamed or composed annotation that tq neither reports nor gates",
+            "renamed-annotation histories",
+            renamed_annotation_specs(random.Random(f"{SEED}:renamed")),
+            "A",
+        )
+
+    def test_empty_test_body_gets_a_verdict_and_never_crashes(self):
+        self.check_specs(
+            "Empty test bodies: a crash, or no verdict",
+            "empty-body histories",
+            empty_specs(random.Random(f"{SEED}:empty")),
+            "E",
+        )
+
+    def test_unreadable_file_gates_in_a_test_set_and_is_advisory_in_production(self):
+        self.check_specs(
+            "Unreadable files judged by source set, path spelling and checkout location",
+            "unreadable-file histories",
+            path_specs(random.Random(f"{SEED}:paths")),
+            "P",
+        )
+
+    def test_helper_code_never_hides_a_junit_test(self):
+        self.check_specs(
+            "Helper code that makes a JUnit or kotlin.test file inconclusive or hides its finding",
+            "helper-code histories",
+            noise_specs(random.Random(f"{SEED}:noise")),
+            "H",
+        )
+
+    def test_assertion_through_a_helper_or_chain_counts(self):
+        self.check_specs(
+            "Assertions reached through a helper, a chain or a scope function",
+            "helper-and-chain histories",
+            chain_specs(random.Random(f"{SEED}:chains")),
+            "X",
+        )
 
     def language_available(self, script: Path, language: str) -> str | None:
         """None when tq at the comparison revision can judge this language here, else why not."""
@@ -2743,11 +4819,24 @@ class JvmInventoryOracle(unittest.TestCase):
         return [rows, differences]
 
     def test_python_dart_rust_results_match_the_comparison_revision(self):
+        self.compare_with_base(
+            plain_histories(random.Random(f"{SEED}:plain")),
+            "Python, Dart and Rust results that differ from the comparison revision",
+            "Python, Dart and Rust histories",
+        )
+
+    def test_reused_test_name_matches_the_comparison_revision(self):
+        self.compare_with_base(
+            name_reuse_histories(random.Random(f"{SEED}:reuse")),
+            "Reused Python, Dart and Rust test names whose result differs from the comparison revision",
+            "reused-name histories",
+        )
+
+    def compare_with_base(self, histories: list, title: str, what: str) -> None:
         base = self.base_tq()
         if base is None:
             sys.stderr.write(f"jvm inventory oracle: comparison skipped: {self.base_reason}\n")
             self.skipTest(self.base_reason)
-        histories = plain_histories(random.Random(f"{SEED}:plain"))
         skipped = {}
         for language in ("python", "dart", "rust"):
             reason = self.language_available(base, language)
@@ -2781,8 +4870,8 @@ class JvmInventoryOracle(unittest.TestCase):
                 else:
                     lines.append(f"    expected ({COMPARISON_REVISION}): {before}")
                     lines.append(f"    actual: {after}")
-        report = self.publish("Python, Dart and Rust results that differ from the comparison revision", lines)
-        sys.stderr.write(f"jvm inventory oracle: {len(histories)} Python, Dart and Rust histories, {differing} differ\n")
+        report = self.publish(title, lines)
+        sys.stderr.write(f"jvm inventory oracle: {len(histories)} {what}, {differing} differ\n")
         for language, rows in seen.items():
             self.assertGreater(rows, 0, f"the {language} histories produced no rows at all, so they compare nothing")
         self.assertEqual(differing, 0, "\n" + report)
