@@ -492,7 +492,7 @@ Flags a `# tq: allow` (or `// tq: allow`) comment that names an unknown rule or 
 
 Flags a source file that `tq` could not parse or decode as UTF-8. JVM grammar errors remain gating diagnostics with an inconclusive message, even if the parser recovered some tests.
 
-Test-source files importing io.kotest.core.spec or inheriting a repository class from such a file give one named "not supported yet" result; production sources, configuration-only imports and matcher-only annotated tests keep their usual checks.
+Test-source files importing io.kotest.core.spec or inheriting a repository class from such a file give one named "not supported yet" result; main source sets keep their existing verdicts, including test findings; configuration-only imports and matcher-only annotated tests keep their usual checks.
 
 **Fix.** Repair the syntax or file encoding before scanning. This diagnostic cannot be suppressed.
 

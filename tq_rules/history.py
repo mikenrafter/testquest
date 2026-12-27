@@ -83,11 +83,23 @@ def jvm_annotation_files(repository, revision):
             files[path] = blob
     return files
 
-def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_errors=None, jvm_context=None):
+def jvm_specification_files(repository, revision):
+    files = {}
+    for entry in repo.git(repository, "ls-tree", "-r", "-z", revision).split(b"\0"):
+        if entry:
+            header, name = entry.split(b"\t", 1)
+            mode, _, blob = header.decode().split()
+            path = Path(os.fsdecode(name))
+            if path.suffix in JVM_LANGUAGES and (blob := repo.regular_blob(mode, blob)):
+                files[path] = blob
+    return files
+
+
+def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_errors=None, jvm_context=None, kotest_context=None):
     """Read Git blobs into isolated language scopes and return tests with their source."""
     selected_jvm = {path: blob for path, blob in files.items() if path.suffix in JVM_LANGUAGES}
     context = (jvm_context or {}) if selected_jvm else {}
-    blobs = read_blobs(repository, [*files.values(), *context.values()])
+    blobs = read_blobs(repository, [*files.values(), *context.values(), *(kotest_context or {}).values()])
     with tempfile.TemporaryDirectory(prefix="tq-history-") as directory:
         base = Path(directory)
         with tempfile.TemporaryDirectory(prefix="tq-jvm-history-") as jvm_directory:
@@ -97,6 +109,11 @@ def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_erro
                 repo.git(jvm_base, "init", "-q")
             for path, blob in context.items():
                 output = jvm_base / path
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(blobs[blob])
+            for path, blob in (kotest_context or {}).items():
+                # Keep classifier-only repo sources out of ordinary package/type lookup.
+                output = jvm_base / ".tq-kotest-index" / path
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(blobs[blob])
             roots = {}
@@ -142,6 +159,7 @@ class ChangedTests:
         self.parser = parser
         self.ref = repo.resolve(repository, ref)
         self.unreadable = set()
+        self.supported_replacements = set()
         self.untracked = repo.untracked(repository)
         self.changed = {
             new: (old, blob) for old, new, blob, _ in
@@ -161,7 +179,7 @@ class ChangedTests:
             return tests
         if not tests or relative not in self.changed:
             return []
-        if relative in self.unreadable:
+        if relative in self.unreadable or relative in self.supported_replacements:
             return tests
         old, blob = self.changed[relative]
         paths = [relative] if old == relative else [old, relative]
@@ -182,6 +200,9 @@ class ChangedTests:
                                        parser=self.parser, parse_errors=errors)
             previous = {test.qualified for _, old_tests, _, _ in previous_files for test in old_tests
                         if any(overlaps(test, start, count) for start, count in old_hunks)}
+            if errors and all("Kotest specification styles are not supported yet" in row.get("message", "")
+                              for row in errors):
+                return tests
             if any(Path(row['path']).suffix in {'.kt', '.kts', '.java'} for row in errors):
                 self.unreadable.add(relative)
                 return tests
@@ -211,10 +232,10 @@ class TestVersion:
         return {"test": self.test, "hash": self.hash}
 
 
-def inventory(repository, files, *, require_parse=True, parse_errors=None, jvm_context=None):
+def inventory(repository, files, *, require_parse=True, parse_errors=None, jvm_context=None, kotest_context=None):
     versions = {}
     for path, tests, comments, lines in scan_blobs(repository, files, require_parse=require_parse,
-                                                 parse_errors=parse_errors, jvm_context=jvm_context):
+                                                 parse_errors=parse_errors, jvm_context=jvm_context, kotest_context=kotest_context):
         for test in tests:
             name = f"{path}::{test.qualified}"
             from .quality_notes import annotations
@@ -293,7 +314,7 @@ def commits(repository, base, head, *, first_parent=False):
                build_loop.strip() or None)
 
 
-def versions_in_commit(repository, commit, parents, *, suffixes=None, require_parse=True, parse_errors=None):
+def versions_in_commit(repository, commit, parents, *, suffixes=None, require_parse=True, parse_errors=None, supported_replacements=None):
     def included(path):
         return path.suffix in suffixes if suffixes is not None else source_path(path)
 
@@ -308,7 +329,7 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
                     files[path] = blob
         context = jvm_annotation_files(repository, commit) if any(path.suffix in JVM_LANGUAGES for path in files) else None
         return {}, inventory(repository, files, require_parse=require_parse, parse_errors=parse_errors,
-                             jvm_context=context), {}
+                             jvm_context=context, kotest_context=jvm_specification_files(repository, commit)), {}
     before, after, moves = {}, {}, {}
     for old, new, old_blob, new_blob in repo.differences(repository, parents[0], commit, renames=True):
         if old_blob and included(old):
@@ -321,10 +342,27 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
                       if any(path.suffix in JVM_LANGUAGES for path in before) else None)
     after_context = (jvm_annotation_files(repository, commit)
                      if any(path.suffix in JVM_LANGUAGES for path in after) else None)
-    return (inventory(repository, before, require_parse=require_parse, parse_errors=parse_errors,
-                      jvm_context=before_context),
-            inventory(repository, after, require_parse=require_parse, parse_errors=parse_errors,
-                      jvm_context=after_context), moves)
+    before_errors, after_errors = [], []
+    previous = inventory(repository, before, require_parse=require_parse, parse_errors=before_errors,
+                         jvm_context=before_context, kotest_context=jvm_specification_files(repository, parents[0]))
+    current = inventory(repository, after, require_parse=require_parse, parse_errors=after_errors,
+                        jvm_context=after_context, kotest_context=jvm_specification_files(repository, commit))
+    unreadable = {Path(row["path"]) for row in after_errors}
+    replaced = {moves.get(Path(row["path"]), Path(row["path"])) for row in before_errors
+                if "Kotest specification styles are not supported yet" in row.get("message", "")
+                and moves.get(Path(row["path"]), Path(row["path"])) in after
+                and moves.get(Path(row["path"]), Path(row["path"])) not in unreadable}
+    if supported_replacements is not None:
+        supported_replacements.update(replaced)
+    errors = [row for row in before_errors
+              if moves.get(Path(row["path"]), Path(row["path"])) not in replaced] + after_errors
+    if parse_errors is not None:
+        parse_errors.extend(errors)
+    elif require_parse:
+        fatal = next((row for row in errors if row.get("level", "error") == "error"), None)
+        if fatal is not None:
+            raise ValueError(f"Unable to inventory {fatal['path']}:{fatal['line']}: {fatal['message']}")
+    return previous, current, moves
 
 
 def commit_generations(repository, base, head):

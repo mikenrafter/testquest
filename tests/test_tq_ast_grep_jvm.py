@@ -985,7 +985,7 @@ class AstGrepJvm(TqCase):
                 named = [row for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
                 self.assertEqual(sorted(row["path"] for row in named), expected)
                 self.assertEqual(len(named), len(rows) if expected else 0)
-                if label in {"assertion exception", "view model", "qualified alias"}:
+                if label in {"assertion exception", "view model", "qualified alias", "main spec"}:
                     self.assertEqual([row["rule"] for row in rows], ["no-assert"])
                 elif not expected:
                     self.assertEqual(rows, [])
@@ -1014,3 +1014,67 @@ class AstGrepJvm(TqCase):
         rows = self.findings("Spec.kt")
         self.assertEqual([row["rule"] for row in rows], ["parse-error"])
         self.assertIn("Kotest specification styles are not supported yet", rows[0]["message"])
+
+    def test_repository_specification_probe_files(self):
+        # why: file ancestry must resolve independently of module layout and declaration ambiguity.
+        # catches: losing a subclass or promoting an implemented interface to a superclass
+        import shutil
+        cases = json.loads((FIXTURES / "kotlin/repository_specification_cases.json").read_text())
+        for index, case in enumerate(cases):
+            with self.subTest(case=case["name"]):
+                self.repo = self.scratch / f"repository-{index}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                for path, source in case["files"].items():
+                    self.write(path, source)
+                rows = self.findings(".")
+                named = [row for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
+                self.assertEqual(sorted(row["path"] for row in named), sorted(case["named"]))
+                self.assertTrue(all(row["line"] == 1 for row in named))
+                if "rules" in case:
+                    self.assertEqual(sorted(row["rule"] for row in rows), case["rules"])
+                if case["name"].startswith("ancestry main set") and "empty test" in case["name"]:
+                    self.assertIn("no-assert", [row["rule"] for row in rows])
+                shutil.rmtree(self.repo)
+
+    def test_kotest_to_junit_history_is_a_new_supported_test(self):
+        # why: an intentionally unsupported old inventory does not taint a supported replacement.
+        # catches: skipping catches-note requirements after a framework rewrite
+        for noted in (False, True):
+            with self.subTest(noted=noted):
+                self.repo = self.scratch / str(noted)
+                self.repo.mkdir()
+                self.git("init", "-q")
+                self.write("src/test/kotlin/T.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                           'class T : FunSpec({ test("x") { check(f()) } })\n')
+                self.commit("Specification")
+                notes = "// why: output\n// catches: dropped output\n" if noted else ""
+                self.write("src/test/kotlin/T.kt", "import org.junit.Test\nimport org.junit.Assert.assertEquals\n"
+                           "class T {\n" + notes + "@Test fun x() { assertEquals(37, f()) }\n}\n")
+                self.commit("Supported test\n\nTest-Phase: red")
+                result = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(0,) if noted else (1,)))
+                self.assertEqual(result.get("skipped", []), [])
+                self.assertEqual(sorted(row["rule"] for row in result["findings"]), [] if noted else ["missing-catches", "missing-why"])
+
+    def test_specification_transition_probe_histories(self):
+        # why: framework replacements, deletions and ancestry edits have defined history verdicts.
+        # catches: carrying unsupported inventory uncertainty into newly supported tests
+        cases = json.loads((FIXTURES / "kotlin/specification_transition_cases.json").read_text())
+        for index, case in enumerate(cases):
+            with self.subTest(case=case["name"]):
+                self.repo = self.scratch / f"transition-{index}"
+                self.repo.mkdir()
+                self.git("init", "-q")
+                for number, tree in enumerate(case["commits"]):
+                    for path, source in tree.items():
+                        if source is None:
+                            (self.repo / path).unlink()
+                        else:
+                            self.write(path, source)
+                    self.commit("Fixture" + ("\n\nTest-Phase: red" if number else ""))
+                result = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(0, 1)))
+                self.assertEqual(result.get("skipped", []), [])
+                if case["name"] == "kotest -> junit, no notes":
+                    self.assertIn("missing-catches", [row["rule"] for row in result["findings"]])
+                if case["name"] in {"kotest -> junit, noted", "delete kotest file", "delete kotest file, add clean junit", "kotest legacy untouched, junit edited", "subclass becomes junit, base untouched kotest"}:
+                    self.assertEqual(result["findings"], [])

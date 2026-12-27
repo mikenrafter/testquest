@@ -1,0 +1,165 @@
+[
+  {
+    "name": "kotest -> junit, no notes",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { check(f()) } })\n"
+      },
+      {
+        "src/test/kotlin/T.kt": "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T { @Test fun x() { assertEquals(37, f()) } }\n"
+      }
+    ]
+  },
+  {
+    "name": "kotest -> junit, noted",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { check(f()) } })\n"
+      },
+      {
+        "src/test/kotlin/T.kt": "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun x() { assertEquals(37, f()) }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "junit -> kotest",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun x() { assertEquals(37, f()) }\n}\n"
+      },
+      {
+        "src/test/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({\n// why: a b c d e f\n// catches: dropping the output of f\ntest(\"x\") { check(f()) }\n})\n"
+      }
+    ]
+  },
+  {
+    "name": "delete kotest file",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { check(f()) } })\n",
+        "src/test/kotlin/Z.kt": "class Z\n"
+      },
+      {
+        "src/test/kotlin/T.kt": null
+      }
+    ]
+  },
+  {
+    "name": "delete kotest file, add clean junit",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { check(f()) } })\n",
+        "src/test/kotlin/Z.kt": "class Z\n"
+      },
+      {
+        "src/test/kotlin/T.kt": null,
+        "src/test/kotlin/U.kt": "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass U {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun x() { assertEquals(37, f()) }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "rename kotest file",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { check(f()) } })\n",
+        "src/test/kotlin/Z.kt": "class Z\n"
+      },
+      {
+        "src/test/kotlin/T.kt": null,
+        "src/test/kotlin/T2.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { check(f()) } })\n"
+      }
+    ]
+  },
+  {
+    "name": "kotest legacy untouched, junit edited",
+    "commits": [
+      {
+        "src/test/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { check(f()) } })\n",
+        "src/test/kotlin/T.kt": "class T\n"
+      },
+      {
+        "src/test/kotlin/T.kt": "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun x() { assertEquals(37, f()) }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "base becomes kotest, subclass untouched",
+    "commits": [
+      {
+        "src/test/kotlin/p/Base.kt": "package p\nabstract class Base\n",
+        "src/test/kotlin/p/T.kt": "package p\nclass T : Base() { init { test(\"x\") { } } }\n"
+      },
+      {
+        "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n"
+      }
+    ]
+  },
+  {
+    "name": "subclass edited, base untouched kotest",
+    "commits": [
+      {
+        "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+        "src/test/kotlin/p/T.kt": "package p\nclass T : Base() { init { test(\"x\") { } } }\n"
+      },
+      {
+        "src/test/kotlin/p/T.kt": "package p\nclass T : Base() { init { test(\"x\") { }; test(\"y\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "subclass becomes junit, base untouched kotest",
+    "commits": [
+      {
+        "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+        "src/test/kotlin/p/T.kt": "package p\nclass T : Base() { init { test(\"x\") { } } }\n"
+      },
+      {
+        "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun x() { assertEquals(37, f()) }\n}\n"
+      }
+    ]
+  },
+  {
+    "name": "main spec empty new",
+    "commits": [
+      {
+        "src/main/kotlin/T.kt": "class T\n"
+      },
+      {
+        "src/main/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "commonMain spec empty new",
+    "commits": [
+      {
+        "src/commonMain/kotlin/T.kt": "class T\n"
+      },
+      {
+        "src/commonMain/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({ test(\"x\") { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "unresolved Product.assertInvented",
+    "commits": [
+      {
+        "src/test/kotlin/Z.kt": "class Z\n"
+      },
+      {
+        "src/test/kotlin/T.kt": "import org.junit.Test\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun x() { val product = Product(); product.assertInvented() } }\n"
+      }
+    ]
+  },
+  {
+    "name": "wildcard alias to @Test",
+    "commits": [
+      {
+        "src/test/kotlin/p/Al.kt": "package p\ntypealias Trial = org.junit.Test\n"
+      },
+      {
+        "src/test/kotlin/q/T.kt": "package q\nimport p.*\nclass T { @Trial fun e() { } }\n"
+      }
+    ]
+  }
+]

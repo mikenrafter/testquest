@@ -23,8 +23,12 @@ class QualityHistory:
                 history.commits(repository, selection.ref, 'HEAD', first_parent=True)):
             parents = repo.git(repository, 'rev-list', '--parents', '-n', '1', commit).decode().split()[1:]
             errors = []
+            replacements = set()
             before, after, moves = history.versions_in_commit(repository, commit, parents, suffixes=QUALITY_SUFFIXES,
-                                                               require_parse=False, parse_errors=errors)
+                                                               require_parse=False, parse_errors=errors, supported_replacements=replacements)
+            selection.unreadable.difference_update(replacements)
+            selection.supported_replacements.update(replacements)
+            legacy = {identity for identity in legacy if Path(identity.split("::", 1)[0]) not in replacements}
             selection.unreadable.update(Path(row['path']) for row in errors
                                         if Path(row['path']).suffix in {'.kt', '.kts', '.java'})
             selection.unreadable.update(new for old, new in moves.items() if old in selection.unreadable)

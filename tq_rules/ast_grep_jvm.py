@@ -313,6 +313,13 @@ def string_title(node):
     return node.text().removeprefix('"""').removesuffix('"""') if node.text().startswith('"""') else node.text()[1:-1]
 
 
+@dataclass
+class Registration:
+    title: str
+    body: object
+    is_test: bool
+    ignored: bool = False
+
 
 @dataclass(frozen=True)
 class Recorder:
@@ -377,12 +384,101 @@ def _pick_helper(candidates, call):
     return None
 
 
-@dataclass
-class Registration:
-    title: str
-    body: object
-    is_test: bool
-    ignored: bool = False
+@lru_cache(maxsize=16)
+def kotest_files(snapshot):
+    """Resolve repo class ancestry independently of the general JVM type resolver."""
+    declarations = []
+    qualified = defaultdict(list)
+    simple = defaultdict(list)
+    seeds = set()
+    contexts = {}
+    for path, modified, size in snapshot:
+        try:
+            file = cached_file(path, path.parent, modified, size)
+        except (OSError, UnicodeError, SyntaxError):
+            continue
+        imports, wildcards = {}, []
+        for imported in query(file.syntax.root, "import_header", "import_declaration"):
+            target = child(imported, "identifier", "scoped_identifier")
+            if target is None:
+                continue
+            value = target.text().replace("`", "")
+            if value == "io.kotest.core.spec" or value.startswith("io.kotest.core.spec."):
+                seeds.add(path)
+            if any(token.kind() in {"*", "asterisk", "wildcard_import"} for token in imported.children()):
+                wildcards.append(value)
+            else:
+                alias = child(child(imported, "import_alias"), *IDENTIFIERS)
+                imports[name(alias) or value.rsplit(".", 1)[-1]] = value
+        contexts[path] = file.package, imports, wildcards
+        for node in query(file.syntax.root, "class_declaration", "object_declaration", "object_literal", "type_alias"):
+            parents = [declaration_name(parent) for parent in reversed(list(node.ancestors()))
+                       if parent.kind() in CLASSES]
+            local = ".".join([*parents, declaration_name(node)]).replace("`", "")
+            full = ".".join(part for part in (file.package, local) if part)
+            alias = node.kind() == "type_alias"
+            targets = []
+            if alias:
+                target = child(node, "user_type")
+                if target is not None:
+                    targets.append(target.text().split("<", 1)[0].replace("`", ""))
+            else:
+                for specifier in children(node):
+                    if specifier.kind() == "superclass":
+                        target = child(specifier, "type_identifier", "scoped_type_identifier", "generic_type")
+                    elif specifier.kind() == "delegation_specifier":
+                        invocation = child(specifier, "constructor_invocation")
+                        target = child(invocation, "user_type")
+                        if target is None and any("super(" in entry.text().replace(" ", "")
+                                                  for entry in query(node, "secondary_constructor")):
+                            target = child(specifier, "user_type")
+                    else:
+                        continue
+                    if target is not None:
+                        targets.append(target.text().split("<", 1)[0].replace("`", ""))
+            index = len(declarations)
+            declarations.append((path, local, alias, tuple(targets)))
+            qualified[full].append(index)
+            simple[local.rsplit(".", 1)[-1]].append(index)
+
+    def resolve(path, local, target):
+        package, imports, wildcards = contexts[path]
+        first, dot, rest = target.partition(".")
+        explicit = imports.get(first)
+        tiers = []
+        if explicit:
+            tiers.append([explicit + (dot + rest if dot else "")])
+        tiers.append([target])
+        outer = local.rpartition(".")[0]
+        tiers.append([".".join(part for part in (package, outer, target) if part),
+                      ".".join(part for part in (package, target) if part)])
+        tiers.append([prefix + "." + target for prefix in wildcards])
+        for tier in tiers:
+            found = [index for candidate in tier for index in qualified.get(candidate, ())]
+            if found:
+                return found
+        return simple.get(target.rsplit(".", 1)[-1], ())
+
+    def bases(path, local, target, active=frozenset()):
+        result = set()
+        for index in resolve(path, local, target):
+            if index in active:
+                continue
+            origin, title, alias, targets = declarations[index]
+            if alias:
+                for reference in targets:
+                    result.update(bases(origin, title, reference, active | {index}))
+            else:
+                result.add(origin)
+        return result
+
+    marked = set(seeds)
+    while True:
+        added = {path for path, local, alias, targets in declarations if not alias and path not in marked
+                 and any(bases(path, local, target) & marked for target in targets)}
+        if not added:
+            return frozenset(marked)
+        marked.update(added)
 
 
 class File:
@@ -1174,36 +1270,25 @@ class File:
                 return binding.field("value")
         return None
 
-    def declared_type(self, binding):
-        declared = binding.field("type") or (
-            binding.parent().field("type") if binding.parent() is not None else None)
-        if declared is None and self.syntax.language == "kotlin":
-            declared = child(binding, "user_type") or child(binding.parent(), "user_type")
-        return declared.text().split("<", 1)[0] if declared is not None else ""
-
     def kotest_specification(self):
-        """Classify files by imports and repo superclass reachability, without reading calls."""
-        pending = [self]
-        visited = set()
-        while pending:
-            file = pending.pop()
-            if file.path in visited:
-                continue
-            visited.add(file.path)
-            for imported in query(file.syntax.root, "import_header", "import_declaration"):
-                target = child(imported, "identifier", "scoped_identifier")
-                if target is not None and (target.text() == "io.kotest.core.spec"
-                                           or target.text().startswith("io.kotest.core.spec.")):
-                    return self.syntax.root
-            for specifier in query(file.syntax.root, "delegation_specifier", "superclass"):
-                target = (child(child(specifier, "constructor_invocation"), "user_type")
-                          or child(specifier, "user_type", "type_identifier",
-                                   "scoped_type_identifier", "generic_type"))
-                if target is not None:
-                    resolved = file.type_named(target.text().split("<", 1)[0])
-                    if resolved is not None:
-                        pending.append(resolved[0])
-        return None
+        """Use a repository-wide declaration index only for Kotest file classification."""
+        root = getattr(self, "kotest_root", None) or next(
+            (parent for parent in project_ancestors(self.path.parent) if has_project_marker(parent, {".git"})),
+            self.module or self.path.parent)
+        files = []
+        import os
+        for directory, directories, names in os.walk(root):
+            directories[:] = [name for name in directories if name != ".git"
+                              and not (Path(directory) / name).is_symlink()]
+            for name_ in names:
+                path = Path(directory) / name_
+                if path.suffix in JVM_LANGUAGES and not path.is_symlink():
+                    try:
+                        stat = path.stat()
+                        files.append((path, stat.st_mtime_ns, stat.st_size))
+                    except OSError:
+                        continue
+        return self.syntax.root if self.path in kotest_files(tuple(sorted(files))) else None
 
     def style(self, owner, *, inherited=True):
         key = node_key(owner), inherited
@@ -1264,6 +1349,13 @@ class File:
             title = f"<dynamic:{expression}#{self.dynamic_titles[expression]}>"
         return Registration(title, callbacks[-1], method in tests, disabled)
 
+
+    def declared_type(self, binding):
+        declared = binding.field("type") or (
+            binding.parent().field("type") if binding.parent() is not None else None)
+        if declared is None and self.syntax.language == "kotlin":
+            declared = child(binding, "user_type") or child(binding.parent(), "user_type")
+        return declared.text().split("<", 1)[0] if declared is not None else ""
 
     def specification_receiver(self, receiver):
         if receiver is None:
@@ -1381,8 +1473,6 @@ class File:
                         TEST_NAMESPACES + ("org.testng.",)) or qualified.rsplit(".", 1)[-1] not in TEST_ANNOTATIONS)):
                 yield declaration, declaration_name(declaration) or qualified
 
-        if self.kotest_specification() is not None:
-            return
         call_kinds = ("call_expression", "additive_expression") if kotlin else ("method_invocation",)
         for node in query(self.syntax.root, *call_kinds):
             if (node_key(node) in self.registrations
@@ -1443,8 +1533,7 @@ class File:
 
     def inventory(self):
         kotlin = self.syntax.language == "kotlin"
-        kinds = (("function_declaration",) if self.kotest_specification() is not None else
-                 ("function_declaration", "call_expression", "additive_expression")) if kotlin else ("method_declaration",)
+        kinds = ("function_declaration", "call_expression", "additive_expression") if kotlin else ("method_declaration",)
         for node in query(self.syntax.root, *kinds):
             owners = [parent for parent in node.ancestors() if parent.kind() in CLASSES]
             namespace = [declaration_name(owner) for owner in reversed(owners)]
@@ -1495,7 +1584,6 @@ class File:
                                            or any(self.ignored(owner) for owner in owners))
                                 yield make_test(registration.title, namespace + groups, line(node), registration.body), registration.body, ignored, False
                         break
-
 
 
 def make_test(title, namespace, registration, body):
@@ -1707,15 +1795,22 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         raise error
     resolved = path.resolve()
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))
+    file.kotest_root = next((parent for parent in project_ancestors(resolved.parent)
+                             if has_project_marker(parent, {".git"})),
+                            scan_root.resolve() if scan_root is not None and scan_root.is_dir() else file.module)
     boundary = next((parent for parent in project_ancestors(resolved.parent)
                      if has_project_marker(parent, {".git"})), (scan_root or Path.cwd()).resolve())
+    boundary = next((parent for parent in project_ancestors(resolved.parent)
+                     if (parent / "module.yaml").is_file()), file.module or boundary)
     try:
         parts = resolved.relative_to(boundary).parts
     except ValueError:
         parts = ()
-    source_name = next((parts[index + 1] for index in range(len(parts) - 2, -1, -1)
+    source_name = next((parts[index + 1] for index in range(len(parts) - 1)
                         if parts[index] == "src"), "")
-    production = source_name == "main" or source_name != "Main" and source_name.endswith("Main")
+    production = (source_name == "main" or source_name != "Main" and source_name.endswith("Main")
+                  or (boundary / "module.yaml").is_file() and parts[:1] == ("src",)
+                  and len(parts) == 2)
     specification = None if production else file.kotest_specification()
     if specification is not None:
         raise SyntaxError(f"inconclusive: Kotest specification styles are not supported yet: {path}",

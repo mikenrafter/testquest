@@ -112,7 +112,7 @@ test failures. C replay is supported by `tq catches`, not the slice runner.
 
 The default scanner checks JUnit 4, JUnit 5 and `kotlin.test` tests in `.kt`,
 `.kts` and `.java` files for weak checks and fixtures.
-Test-source files importing io.kotest.core.spec or inheriting a repository class from such a file give one named "not supported yet" result; production sources, configuration-only imports and matcher-only annotated tests keep their usual checks.
+Test-source files importing io.kotest.core.spec or inheriting a repository class from such a file give one named "not supported yet" result; main source sets keep their existing verdicts, including test findings; configuration-only imports and matcher-only annotated tests keep their usual checks.
 With `--since`, it also checks changed tests for `missing-why`, `missing-catches`
 and `launch-budget`. Put `// why:` and `// catches:` above the first annotation
 or registration, in a KDoc block above it, or inside the test body.
