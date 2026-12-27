@@ -198,14 +198,16 @@ class ValueTest {
         self.assertEqual(sum(not call["broken"] and "--tests" in call["args"] for call in calls), 1)
 
     def test_replay_errors_take_precedence_over_surviving_patch(self):
-        # why: a broken baseline needs attention even when another explicit fault survives.
-        # catches: exit status one hiding errors or informational derived rows changing the gate.
-        # reaches: mixed replay rows select error, explicit survival and unsupported evidence in order.
+        # why: derived baseline errors must be visible without changing existing explicit replay exits.
+        # catches: a new derived baseline error being hidden or changing legacy C error precedence.
+        # reaches: mixed replay rows distinguish derived errors from the existing explicit status rules.
         from tq_rules.cli import print_replays
         from contextlib import redirect_stdout
         import io
         base = dict(path="test.kt", line=1, test="Test.value", description="fault", detail="")
-        for rows, expected in (([dict(base, status="green"), dict(base, status="error")], 2),
+        for rows, expected in (([dict(base, status="green"), dict(base, status="error")], 1),
+                               ([dict(base, status="green"),
+                                 dict(base, status="error", strategy="derived-source-v1")], 2),
                                ([dict(base, status="green")], 1),
                                ([dict(base, status="inconclusive")], 3),
                                ([dict(base, status="green", strategy="derived-source-v1")], 0),
