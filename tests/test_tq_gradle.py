@@ -89,6 +89,89 @@ class JvmQualityTests(TqCase):
                 result = json.loads(self.tq("lint", "Foreign.kt", "--json", code=(1,)))
                 self.assertEqual([row["rule"] for row in result["findings"]], ["no-assert"])
 
+    def test_compose_actions_are_not_assertions_on_any_receiver(self):
+        # why: performing an action does not verify the UI's response.
+        # catches: accepting performClick as a Compose assertion through any receiver form
+        from tq_rules.ast_grep_jvm import File, call_of, parse_syntax
+        from tq_rules.ast_grep_jvm_signatures import accepts, signature
+        from tq_rules.ast_grep import query
+        cases = ("compose.onNodeWithTag(\"x\").performClick()",
+                 "val node = onNodeWithTag(\"x\"); node.performClick()",
+                 "val node: SemanticsNodeInteraction = makeNode(); node.performClick()")
+        for action in cases:
+            with self.subTest(action=action):
+                source = ("import org.junit.Test\nimport androidx.compose.ui.test.*\n"
+                          "import androidx.compose.ui.test.SemanticsNodeInteraction\n"
+                          "import androidx.compose.ui.test.onNodeWithTag\n"
+                          "import androidx.compose.ui.test.performClick\n"
+                          "class Actions { @Test fun clicks() { " + action + " } }\n")
+                self.write("Actions.kt", source)
+                result = json.loads(self.tq("lint", "Actions.kt", "--json", code=(1,)))
+                self.assertEqual([row["rule"] for row in result["findings"]], ["no-assert"])
+                file = File(parse_syntax(source, "kotlin"), self.repo / "Actions.kt", self.repo)
+                call = next(call for node in query(file.syntax.root, "call_expression")
+                            if (call := call_of(node)) is not None and call.method == "performClick")
+                self.assertFalse(accepts(*signature(file, call)))
+
+    def test_compose_noninteraction_factory_does_not_certify_assertions(self):
+        # why: only node-query factories create supported Compose assertion receivers.
+        # catches: treating every Compose helper result as a semantics interaction
+        self.write("Factory.kt", "import org.junit.Test\n"
+                   "import androidx.compose.ui.test.fetchSemanticsNode\n"
+                   "class Factory { @Test fun checks() { "
+                   "val node = fetchSemanticsNode(); node.assertIsDisplayed() } }\n")
+        result = json.loads(self.tq("lint", "Factory.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["no-assert"])
+
+    def test_named_compose_action_import_has_no_assertion_signature(self):
+        # why: importing a Compose action does not give it an assertion signature.
+        # catches: removing method acceptance from named Compose import resolution
+        from tq_rules.ast_grep_jvm import File, call_of, parse_syntax
+        from tq_rules.ast_grep_jvm_signatures import signature
+        from tq_rules.ast_grep import query
+        source = ("import androidx.compose.ui.test.performClick\n"
+                  "fun action() { compose.onNodeWithTag(\"x\").performClick() }\n")
+        file = File(parse_syntax(source, "kotlin"), self.repo / "Actions.kt", self.repo)
+        call = next(call for node in query(file.syntax.root, "call_expression")
+                    if (call := call_of(node)) is not None and call.method == "performClick")
+        self.assertNotEqual(signature(file, call)[0], "compose-test")
+
+    def test_same_dynamic_titles_have_distinct_ordinals(self):
+        # why: two registrations with the same title expression are still two tests.
+        # catches: leaving the dynamic-title ordinal fixed and overwriting one inventory entry
+        self.write("Dynamic.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   "class Dynamic : FunSpec({\n"
+                   'test("$value") { }\ntest("$value") { }\n})\n')
+        self.commit("Generated tests\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual(sum(row["rule"] == "missing-why" for row in result["findings"]), 2)
+        ledger = self.scratch / "ledger.jsonl"
+        self.tq("log", "record", "--since", self.base, "--ledger", ledger,
+                "--global-ledger", self.scratch / "shared.jsonl", code=(0,))
+        born = [json.loads(row) for row in ledger.read_text().splitlines()
+                if json.loads(row)["event"] == "born"]
+        self.assertEqual(len(born), 2)
+        self.assertIn("#1>", str(born))
+        self.assertIn("#2>", str(born))
+
+    def test_map_container_retains_both_nested_test_inventories(self):
+        # why: a supported test remains visible inside a collection callback.
+        # catches: limiting inventory container walking to forEach
+        self.write("Nested.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   "class Nested : FunSpec({ listOf(1).map { value ->\n"
+                   'test("first") { }\ntest("second") { }\n} })\n')
+        self.commit("Mapped tests\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual(sum(row["rule"] == "missing-why" for row in result["findings"]), 2)
+        self.assertFalse(any(row["rule"] == "parse-error" for row in result["findings"]))
+
+    def test_withdata_in_unknown_spec_is_inconclusive(self):
+        # why: unknown data registrations require a verdict even without a known import.
+        # catches: omitting withData from unresolved specification coverage
+        self.write("Unknown.kt", 'class Unknown : Base({ withData(1, 2) { value -> } })\n')
+        result = json.loads(self.tq("lint", "Unknown.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
     def test_jvm_launch_budget_and_legacy_edits(self):
         # why: a changed old JVM test is not a birth, while the thirteenth red birth needs a reason.
         # catches: charging legacy edits or skipping the JVM launch budget
