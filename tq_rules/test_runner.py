@@ -86,7 +86,7 @@ class Runner:
             return test.qualified.replace("::", " ")
         return test.identifier
 
-    def run(self, directory, path, selector, *, compiled=False, baseline=False):
+    def run(self, directory, path, selector, *, compiled=False, baseline=False, report=None):
         classifier = self.classifier(path)
         command = [part.replace("{test}", selector) for part in self.template]
         environment = repo.git_environment()
@@ -104,7 +104,7 @@ class Runner:
             from . import gradle_adapter
 
             outcome, detail = gradle_adapter.run(command, directory, path, selector, environment,
-                                                compiled=compiled, baseline=baseline)
+                                                compiled=compiled, baseline=baseline, report=report)
             return Run(classifier, outcome, detail)
         result, error = catches.invoke(command, directory, environment)
         if result is None:

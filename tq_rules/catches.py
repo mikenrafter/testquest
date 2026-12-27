@@ -241,10 +241,10 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             mutant["compiled"] = True
             evidence["compile"]["passed"] += 1
             stage = "test"
-            result = runner.run(base, path, selector, compiled=True)
-            mutant.update(outcome=result.outcome, detail=result.detail,
-                          report=dict(selector=selector, fresh_xml=True,
-                                      exactly_one=result.outcome in {"pass", "assertion"}))
+            report = dict(selector=selector, fresh_xml=False, exactly_one=False)
+            mutant["report"] = report
+            result = runner.run(base, path, selector, compiled=True, report=report)
+            mutant.update(outcome=result.outcome, detail=result.detail)
             if result.outcome in {"pass", "assertion"}:
                 evidence["executed"] += 1
                 evidence["assertion_kills" if result.outcome == "assertion" else "survivors"] += 1

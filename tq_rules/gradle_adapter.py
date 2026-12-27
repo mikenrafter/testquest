@@ -32,7 +32,7 @@ def source_frames(detail):
         owner, dot, method = function.rpartition(".")
         filename, colon, number = location.rpartition(":")
         if opening and dot and colon and number.isdecimal():
-            yield owner, method, filename, int(number)
+            yield owner.rpartition("/")[2], method, filename, int(number)
 
 
 def command(path, task=None):
@@ -93,6 +93,17 @@ def compilation_task(argv, path, selector, *, explicit=None):
     return ":" + ":".join((*parts[:-1], compile_name))
 
 
+def compiler_diagnostic(line):
+    kotlin = line.startswith("e: ")
+    diagnostic = line[3:].removeprefix("[ksp] ") if kotlin else line
+    source, colon, location = diagnostic.removeprefix("file://").partition(":")
+    number, separator, message = location.partition(":")
+    if not (colon and separator and number.isdecimal()) or source.endswith(".gradle.kts"):
+        return False
+    return ((kotlin and source.endswith((".kt", ".kts", ".java")))
+            or (source.endswith(".java") and message.lstrip().startswith("error:")))
+
+
 def compile_source_set(argv, directory, path, selector, environment, *, explicit=None):
     try:
         task = compilation_task(argv, path, selector, explicit=explicit)
@@ -117,12 +128,8 @@ def compile_source_set(argv, directory, path, selector, environment, *, explicit
             return "error", error
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip()
-            diagnostic = any(
-                line.startswith("e: file:")
-                or (line.startswith("e: ") and any(ext in line for ext in (".kt:", ".kts:")))
-                or line.startswith("error:")
-                or any(part.lstrip() == "error" for part in line.split(":")[1:-1])
-                for line in (result.stderr + "\n" + result.stdout).splitlines())
+            diagnostic = any(compiler_diagnostic(line)
+                             for line in (result.stderr + "\n" + result.stdout).splitlines())
             return ("rejected" if result.returncode == 1 and diagnostic else "error"), detail
         return "pass", ""
     except (OSError, ValueError) as error:
@@ -146,8 +153,10 @@ def assertion_sites(directory, path, selector):
     return {line(check.node) for check in flow.checks.values()}
 
 
-def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False):
+def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
+    if report is not None:
+        report.update(fresh_xml=False, exactly_one=False)
     directory = Path(directory).resolve()
     path = Path(path)
     try:
@@ -180,15 +189,19 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
             if result is None:
                 return "error", error
             cases = []
-            for report in sorted(reports.glob("TEST-*.xml")):
-                if report.is_symlink():
+            for report_path in sorted(reports.glob("TEST-*.xml")):
+                if report_path.is_symlink():
                     return "error", "Gradle report is a symlink."
-                root = ET.parse(report).getroot()
+                root = ET.parse(report_path).getroot()
+                if report is not None:
+                    report["fresh_xml"] = True
                 cases.extend(root.iter("testcase"))
             selected = [case for case in cases if case.get("classname") == class_name
                         and case.get("name") in {method, method + "()"}]
             if len(cases) != 1 or len(selected) != 1:
                 return "error", "Gradle did not report exactly the one named test (inconclusive)."
+            if report is not None:
+                report["exactly_one"] = True
             case = selected[0]
             failures = case.findall("failure")
             if case.find("skipped") is not None:
