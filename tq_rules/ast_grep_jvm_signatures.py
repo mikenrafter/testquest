@@ -24,7 +24,7 @@ OWNERS = {
     "com.google.common.truth.Expect": "truth", "com.google.common.truth.StandardSubjectBuilder": "truth",
     "org.skyscreamer.jsonassert.JSONAssert": "jsonassert",
     "org.mockito.Mockito": "mockito", "org.mockito.BDDMockito": "mockito",
-    "org.mockito.InOrder": "mockito",
+    "org.mockito.InOrder": "mockito", "org.mockito.MockedStatic": "mockito",
     "io.mockk": "mockk",
     "io.mockk.bdd": "mockk",
     "assertk": "assertk", "assertk.assertions": "assertk",

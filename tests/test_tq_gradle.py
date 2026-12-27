@@ -387,6 +387,83 @@ class JvmQualityTests(TqCase):
                 self.assertTrue(any(row["rule"] == "parse-error"
                                     and "inconclusive" in row["message"] for row in result["findings"]))
 
+    def test_framework_registration_coverage_is_file_wide(self):
+        # why: framework declarations outside supported class bodies must never disappear.
+        # catches: silently accepting shared specs, references, class tests, and meta annotations
+        prefix = ("import io.kotest.core.spec.style.FunSpec\n"
+                  "import io.kotest.matchers.shouldBe\n")
+        cases = {
+            "factory": ('import io.kotest.core.spec.style.funSpec\n'
+                        'val shared = funSpec { test("x") { } }\n', "funSpec"),
+            "extension": (prefix + 'fun FunSpec.common() { test("empty") { } }\n', "test"),
+            "stored": (prefix + 'val body: FunSpec.() -> Unit = { test("x") { } }\n'
+                       'class A : FunSpec(body)\n', "test"),
+            "object": (prefix + 'val s = object : FunSpec({ test("x") { } }) { }\n', "test"),
+            "custom": ('import io.kotest.core.spec.style.CustomSpec\n'
+                       'class A : CustomSpec() { init { customCase("x") { } } }\n', "customCase"),
+            "reference": (prefix + 'class A : FunSpec({ test("ok") { actual() shouldBe 37 }; '
+                          'test("x", ::body) })\n', "test"),
+            "named": (prefix + 'class A : FunSpec({ test("ok") { actual() shouldBe 37 }; '
+                      'test("x", body = b) })\n', "test"),
+            "include": (prefix + 'class A : FunSpec({ test("ok") { actual() shouldBe 37 }; '
+                        'include(common()) })\n', "include"),
+            "class": ('import org.testng.annotations.Test\n@Test class A { fun b() { } }\n', "A"),
+            "meta": ('import org.junit.Test\n@Test annotation class Slow\n'
+                     'class A { @Slow fun b() { } }\n', "Slow"),
+        }
+        for label, (source, declaration) in cases.items():
+            with self.subTest(case=label):
+                self.write("Unknown.kt", source)
+                result = json.loads(self.tq("lint", "Unknown.kt", "--json", code=(1,)))
+                rows = result["findings"]
+                self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+                self.assertIn("inconclusive", rows[0]["message"])
+                self.assertIn(declaration, rows[0]["message"])
+
+    def test_aliased_framework_factory_is_inconclusive(self):
+        # why: an imported alias keeps the registration semantics of its target.
+        # catches: matching a factory's local spelling instead of its resolved framework name
+        self.write("Factory.kt", "import io.kotest.core.spec.style.funSpec as cases\n"
+                   'val shared = cases(::sharedBody)\n')
+        result = json.loads(self.tq("lint", "Factory.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_imported_custom_base_specification_is_inconclusive(self):
+        # why: inherited specifications keep their registration contract across imports.
+        # catches: treating a custom base as production because its name lacks Spec
+        self.write("support/Base.kt", "package support\nimport io.kotest.core.spec.style.FunSpec\n"
+                   "open class Base : FunSpec()\n")
+        self.write("Derived.kt", "import support.Base\n"
+                   'class Derived : Base() { init { customCase("x") { } } }\n')
+        result = json.loads(self.tq("lint", "Derived.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_class_level_java_test_annotation_is_inconclusive(self):
+        # why: TestNG also registers tests through a Java class annotation.
+        # catches: treating a class-level annotation as an empty helper class
+        self.write("Unknown.java", "import org.testng.annotations.Test;\n"
+                   "@Test class A { public void b() { } }\n")
+        result = json.loads(self.tq("lint", "Unknown.java", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+        self.assertIn("A", result["findings"][0]["message"])
+
+    def test_production_registration_like_initializer_does_not_gate(self):
+        # why: a normal initializer has no framework registration context.
+        # catches: rejecting arbitrary production feature callbacks in inherited classes
+        self.write("Product.kt", 'class P : B() { val a = feature("x") { 1 } }\n')
+        result = json.loads(self.tq("lint", "Product.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_mockito_callback_in_java_helper_is_not_a_registration(self):
+        # why: Mockito's typed stubbing callback does not declare a framework test.
+        # catches: classifying an unrelated when method by its spelling alone
+        self.write("Helper.java", "import org.junit.Test;\n"
+                   "import org.mockito.MockedStatic;\n"
+                   "class Helper { void stub(MockedStatic<Helper> mock) { "
+                   "mock.when(() -> operation()); } }\n")
+        result = json.loads(self.tq("lint", "Helper.java", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
     def test_framework_helpers_without_test_declarations_do_not_gate(self):
         # why: framework imports and production methods do not declare tests.
         # catches: treating a helper import, abstract base, or ordinary expect call as a suite

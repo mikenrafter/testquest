@@ -642,6 +642,7 @@ class File:
             if self.module is not None and parent == self.module:
                 break
         if self.module is not None:
+            directories.add(self.module.joinpath(*package_path))
             src = self.module / "src"
             if src.is_dir():
                 for source_set in src.glob("*"):
@@ -1133,6 +1134,102 @@ class File:
             title = f"<dynamic:{expression}#{self.dynamic_titles[expression]}>"
         return Registration(title, callbacks[-1], method in tests, disabled)
 
+    def framework_specifier(self, specifier, seen=frozenset()):
+        key = self.path, node_key(specifier)
+        if key in seen:
+            return False
+        target = child(child(specifier, "constructor_invocation"), "user_type")
+        if target is None:
+            return False
+        identifier = target.text().split("<", 1)[0]
+        qualified = self.imports.get(identifier, identifier)
+        short = qualified.rsplit(".", 1)[-1]
+        if short in STYLES or short.endswith("Spec") or qualified.startswith("io.kotest.core.spec."):
+            return True
+        resolved = self.type_named(identifier)
+        if resolved is None:
+            return False
+        file, declaration = resolved
+        return any(file.framework_specifier(parent, seen | {key})
+                   for parent in children(declaration) if parent.kind() == "delegation_specifier")
+
+    def inventory_gaps(self, test_bodies):
+        """Account for test-shaped syntax that the supported inventory did not consume."""
+        from .ast_grep_jvm_signatures import signature
+
+        framework = any(
+            target.startswith(TEST_NAMESPACES + ("io.kotest.core.spec.", "org.testng."))
+            or target in {prefix.rstrip(".") for prefix in TEST_NAMESPACES}
+            for target in (*self.imports.values(), *self.wildcard_imports))
+        kotlin = self.syntax.language == "kotlin"
+        specifiers = query(self.syntax.root, "delegation_specifier") if kotlin else []
+        framework = framework or any(self.framework_specifier(specifier) for specifier in specifiers)
+        methods = set().union(*(suites | cases for suites, cases in STYLES.values()))
+        methods |= {f"x{method}" for method in tuple(methods)}
+        methods |= {"withdata", "include"}
+
+        annotations = []
+        annotation_kinds = ("annotation",) if kotlin else ("annotation", "marker_annotation")
+        for annotation in query(self.syntax.root, *annotation_kinds):
+            constructor = child(annotation, "constructor_invocation")
+            target = child(constructor or annotation, "user_type", "scoped_identifier", "identifier")
+            if target is None:
+                continue
+            qualified = self.imports.get(target.text(), target.text())
+            declaration = annotation.parent()
+            if declaration is not None and declaration.kind() == "modifiers":
+                declaration = declaration.parent()
+            if declaration is not None:
+                annotations.append((qualified, declaration))
+        test_annotations = set(TEST_ANNOTATIONS)
+        changed = True
+        while changed:
+            changed = False
+            for qualified, declaration in annotations:
+                if (qualified.rsplit(".", 1)[-1] in test_annotations
+                        and declaration.kind() in {"class_declaration", "annotation_type_declaration"}
+                        and ("annotation" in declaration.text().split("{", 1)[0]
+                             or declaration.kind() == "annotation_type_declaration")):
+                    title = declaration_name(declaration)
+                    if title and title not in test_annotations:
+                        test_annotations.add(title)
+                        changed = True
+        for qualified, declaration in annotations:
+            if (qualified.rsplit(".", 1)[-1] in test_annotations
+                    and node_key(declaration) not in self.test_declarations
+                    and ("." not in qualified or qualified.startswith(
+                        TEST_NAMESPACES + ("org.testng.",)) or qualified.rsplit(".", 1)[-1] not in TEST_ANNOTATIONS)):
+                yield declaration, declaration_name(declaration) or qualified
+
+        call_kinds = ("call_expression", "additive_expression") if kotlin else ("method_invocation",)
+        for node in query(self.syntax.root, *call_kinds):
+            if (node_key(node) in self.registrations
+                    or any(node_key(parent) in test_bodies for parent in node.ancestors())):
+                continue
+            # Unknown constructor specifications still require an explicit verdict,
+            # while an ordinary inherited production initializer is not a specification.
+            context = framework or any(parent.kind() == "delegation_specifier" for parent in node.ancestors())
+            if not context:
+                continue
+            call = call_of(node)
+            if call is None:
+                if node.kind() == "additive_expression" and any(
+                        entry.kind() in LAMBDAS for entry in children(node)):
+                    yield node, node.text().splitlines()[0]
+                continue
+            registration = call_of(call.receiver) if call.method == "config" else call
+            registration = registration or call
+            method = self.resolve_name(registration.method).lower()
+            callback = (bool(call.callbacks()) or bool(query(node, "callable_reference") if kotlin else query(node, "method_reference"))
+                        or bool(set(call.named) & {"body", "test", "testCase"})
+                        or any(arg.kind() in IDENTIFIERS for arg in call.args[1:]))
+            spec_name = (method in methods or method.endswith(("spec", "case"))
+                         or (registration.callee is not None and registration.callee.kind() == "string_literal")
+                         or (call.receiver is not None and call.receiver.kind() == "string_literal"))
+            if method == "include" or (spec_name and callback):
+                if signature(self, registration)[0] not in {"mockito", "mockk"}:
+                    yield node, call.method or call.callee.text()
+
     def inventory(self):
         kotlin = self.syntax.language == "kotlin"
         kinds = ("function_declaration", "call_expression", "additive_expression") if kotlin else ("method_declaration",)
@@ -1402,67 +1499,11 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
             for key, size in evidence.sizes:
                 fixed_sizes[key].add(size)
 
-    for owner in file.types.values():
-        style = file.style(owner)
-        if not style:
-            continue
-        methods = set.union(*STYLES[style]) | {"withdata"}
-        for node in query(owner, "call_expression"):
-            if any(node_key(parent) in test_bodies for parent in node.ancestors()):
-                continue
-            call = call_of(node)
-            if (call is not None and call.callbacks() and node_key(node) not in file.registrations
-                    and (call.method.lower() in methods or call.callee.kind() == "string_literal"
-                         or file.registration(node, style) is not None)):
-                raise SyntaxError("inconclusive: test registration could not be inventoried",
-                                  (str(path), line(node), 0, ""))
-
-    framework_import = any(
-        (target.rsplit(".", 1)[-1] in TEST_ANNOTATIONS and target.startswith(TEST_NAMESPACES))
-        or target in {prefix.rstrip(".") for prefix in TEST_NAMESPACES}
-        or target.startswith(("io.kotest.core.spec.", "org.testng."))
-        for target in (*file.imports.values(), *file.wildcard_imports))
-    registration_methods = set().union(*(suites | cases for suites, cases in STYLES.values())) | {"withdata"}
-    unresolved_spec = False
-    for owner in file.types.values():
-        if file.style(owner):
-            continue
-        if child(owner, "delegation_specifier") is not None:
-            unresolved_spec |= any(
-                (call := call_of(node)) is not None and call.callbacks()
-                and (call.method.lower() in registration_methods or call.callee.kind() == "string_literal")
-                for node in query(owner, "call_expression")
-                if not any(parent.kind() in FUNCTIONS for parent in node.ancestors()))
-        for node in query(owner, "function_declaration" if language == "kotlin" else "method_declaration"):
-            if node_key(node) in file.test_declarations:
-                continue
-            modifiers = child(node, "modifiers")
-            for annotation in (entry for entry in children(modifiers) if entry.kind() in {"annotation", "marker_annotation"}) if modifiers else ():
-                constructor = child(annotation, "constructor_invocation")
-                target = child(constructor or annotation, "user_type", "scoped_identifier", "identifier")
-                qualified = file.imports.get(target.text(), target.text()) if target is not None else ""
-                if qualified.rsplit(".", 1)[-1] in TEST_ANNOTATIONS:
-                    unresolved_spec = True
-    framework_declaration = False
-    if language == "kotlin":
-        for owner in file.types.values():
-            if file.style(owner):
-                continue
-            for specifier in children(owner):
-                if specifier.kind() != "delegation_specifier":
-                    continue
-                target = child(child(specifier, "constructor_invocation"), "user_type")
-                if target is None:
-                    continue
-                qualified = file.imports.get(target.text(), target.text())
-                imported_spec = (qualified.startswith("io.kotest.core.spec.")
-                                 or any(prefix.startswith("io.kotest.core.spec.")
-                                        for prefix in file.wildcard_imports))
-                if imported_spec and query(specifier, "lambda_literal", "anonymous_function"):
-                    framework_declaration = True
-    if unresolved_spec or (framework_import and framework_declaration):
-        raise SyntaxError("inconclusive: test framework declarations could not be inventoried",
-                          (str(path), 1, 0, ""))
+    gap = next(file.inventory_gaps(test_bodies), None)
+    if gap is not None:
+        node, declaration = gap
+        raise SyntaxError(f"inconclusive: test declaration {declaration!r} could not be inventoried",
+                          (str(path), line(node), 0, ""))
 
     sizes = {key: next(iter(counts)) for key, counts in fixed_sizes.items() if len(counts) == 1}
     controls_by_test = []
