@@ -477,3 +477,42 @@ class AstGrepJvm(TqCase):
                            f"class A : {style}({{ {registration} }})\n")
                 data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
                 self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
+
+    def test_unreadable_test_source_sets_never_become_production_advisories(self):
+        # why: checkout ancestors and outer source sets do not classify nested tests.
+        # catches: silently passing unreadable tests below src/domain or src/main
+        bad = "class A { @org.junit.Test fun b( { } }\n"
+        for source_set in ("main", "commonMain"):
+            self.write(f"src/{source_set}/nested/build.gradle.kts", "")
+            production = self.write(f"src/{source_set}/nested/Production.kt", "fun broken( { }\n")
+            data = json.loads(self.tq("lint", production, "--json", code=(0,)))
+            self.assertEqual(data["findings"][0]["level"], "advisory")
+        for relative in ("src/domain/kotlin/T.kt", "src/Main/kotlin/T.kt",
+                         "src/domain/src/test/kotlin/T.kt",
+                         "src/main/app/src/androidTest/T.kt",
+                         "src/domain/app/src/androidTest/T.kt",
+                         "app/src/testDomain/kotlin/T.kt"):
+            with self.subTest(path=relative):
+                path = self.write(relative, bad)
+                data = json.loads(self.tq("lint", path, "--json", code=(1,)))
+                self.assertEqual([(r["rule"], r.get("level", "error"))
+                                  for r in data["findings"]], [("parse-error", "error")])
+                path.unlink()
+        self.repo = self.scratch / "src/main/repo"
+        self.repo.mkdir(parents=True)
+        path = self.write("app/src/test/kotlin/T.kt", bad)
+        for target in (path, "."):
+            with self.subTest(target=target):
+                data = json.loads(self.tq("lint", target, "--json", code=(1,)))
+                self.assertEqual(data["findings"][0].get("level", "error"), "error")
+
+    def test_catches_keeps_noted_unreadable_production_source(self):
+        # why: an advisory file can still carry a replay dependency.
+        # catches: dropping catches notes from malformed production source
+        self.git("init", "-q")
+        self.write("src/main/kotlin/T.kt",
+                   "// catches: lost behavior\nfun broken( { }\n")
+        self.commit("broken source")
+        rows = json.loads(self.tq("catches", "--json", code=(3,)))
+        self.assertEqual([(r["status"], r["test"]) for r in rows],
+                         [("inconclusive", "<unknown>")])

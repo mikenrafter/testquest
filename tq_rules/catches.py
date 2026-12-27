@@ -194,8 +194,6 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             jvm = path.suffix in {".kt", ".kts", ".java"}
             message = error["message"].removeprefix("advisory: ")
             needed = may_hold_notes(path)
-            if jvm and error.get("level") == "advisory":
-                needed = b"tq-mutant" in path.read_bytes()
             if needed:
                 rows.append(dict(path=error["path"], line=error["line"], test="<unknown>",
                                  description="Unreadable replay dependency", status="inconclusive",

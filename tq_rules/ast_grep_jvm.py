@@ -12,6 +12,7 @@ from .ast_grep_languages import JVM_LANGUAGES
 from .source import Comment, Test, project_root, project_ancestors, has_project_marker
 
 
+from pathlib import Path
 FUNCTIONS = {"method_declaration", "function_declaration"}
 CLASSES = {"class_declaration", "object_declaration", "record_declaration", "enum_declaration"}
 LAMBDAS = {"lambda_literal", "lambda_expression", "anonymous_function"}
@@ -1531,14 +1532,19 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         test_imports = any(entry.lstrip().startswith(("import org.junit.", "import kotlin.test.",
                                                      "import io.kotest.", "import org.testng."))
                            for entry in source.splitlines())
-        source_set = any(parent.name == "src" and
-                         (part.name.lower().endswith("test") or part.name.lower().endswith("tests"))
-                         for part in path.parents for parent in (part.parent,))
+        boundary = (scan_root or Path.cwd()).resolve()
+        try:
+            parts = path.resolve().relative_to(boundary).parts
+        except ValueError:
+            parts = ()
+        source_name = next((parts[index + 1] for index in range(len(parts) - 2, -1, -1)
+                            if parts[index] == "src"), "")
+        source_set = source_name.lower().endswith(("test", "tests"))
         scope = "test code" if test_imports or source_set else "production code (no recognised test imports)"
         error = SyntaxError(f'inconclusive: unsupported JVM syntax in {scope}', (str(path), errors[0], 0, ''))
-        error.advisory = not test_imports and any(
-            parent.name == "src" and part.name.lower().endswith("main")
-            for part in path.parents for parent in (part.parent,))
+        error.advisory = (not test_imports and not source_set
+                          and (source_name == "main"
+                               or source_name != "Main" and source_name.endswith("Main")))
         raise error
     resolved = path.resolve()
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))

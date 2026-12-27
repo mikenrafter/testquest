@@ -934,7 +934,8 @@ class JvmQualityTests(TqCase):
         self.commit("Readable and unreadable notes")
         rows = json.loads(self.tq("catches", "--json", code=(3,)))
         self.assertEqual({(row["path"], row["status"]) for row in rows},
-                         {("Good.kt", "unreplayable"), ("Bad.kt", "inconclusive")})
+                         {("Good.kt", "unreplayable"), ("Bad.kt", "inconclusive"),
+                          ("app/src/main/kotlin/Unused.kt", "inconclusive")})
         self.assertTrue(all(row["line"] > 0 and row["detail"] for row in rows
                             if row["status"] == "inconclusive"))
 
