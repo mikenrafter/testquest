@@ -267,8 +267,7 @@ def signature(file, call, *, resolve_receiver=True):
         if _is_local_soft_assertions(origin, declared):
             return "soft-assertj", method
         if (family(origin.imports.get(declared, declared)) == "foreign"
-                and (origin.type_named(declared) is not None
-                     or created is not None and created.method[:1].isupper())):
+                and origin.type_named(declared) is not None):
             return "foreign", method
     static = receiver.text()
     root = static.split(".", 1)[0]

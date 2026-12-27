@@ -78,6 +78,7 @@ class JvmQualityTests(TqCase):
         # why: a UI framework import cannot certify arbitrary lookalike methods.
         # catches: counting every assert-prefixed call when Compose happens to be imported
         self.write("Foreign.kt", 'import org.junit.Test\nimport androidx.compose.ui.test.*\n'
+                   'class Product { fun assertInvented() { } }\n'
                    'class Foreign {\n@Test fun renders() { val product = Product(); product.assertInvented() }\n}\n')
         result = json.loads(self.tq("lint", "Foreign.kt", "--json", code=(1,)))
         self.assertTrue(any(row["rule"] == "no-assert" for row in result["findings"]))

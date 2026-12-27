@@ -645,6 +645,15 @@ class AstGrepJvm(TqCase):
         data = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(1,)))
         self.assertIn("missing-why", [row["rule"] for row in data["findings"]])
 
+    def test_unresolved_constructed_assertion_receiver_is_opaque(self):
+        # why: an unavailable external assertion type is unknown evidence, not a known no-op.
+        # catches: treating capitalization as proof that an assertion belongs to foreign code
+        self.write("Observer.kt", "import org.junit.Test\n"
+                   "import io.reactivex.observers.TestObserver\n"
+                   "class A { @Test fun value() { val o = TestObserver<Int>(); "
+                   "src.subscribe(o); o.assertValue(37) } }\n")
+        data = json.loads(self.tq("lint", ".", "--json"))
+        self.assertEqual(data["findings"], [])
 
     def test_string_spec_helpers_need_registration_receiver_provenance(self):
         # why: a string receiver alone does not make an ordinary helper a test declaration.
