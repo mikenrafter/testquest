@@ -432,8 +432,9 @@ class File:
         package = package or self.package
         title = title or qualified
         resolved = set()
+        packages = [package] if "." in qualified else [self.package, *sorted(self.wildcard_imports)]
         origins = ([self] if title in self.type_aliases and package == self.package
-                   else self.package_files(package))
+                   else [origin for candidate in packages for origin in self.package_files(candidate)])
         for origin in origins:
             target = origin.type_aliases.get(title)
             key = origin.path, "alias", title

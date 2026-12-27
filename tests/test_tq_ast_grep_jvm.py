@@ -630,6 +630,20 @@ class AstGrepJvm(TqCase):
         self.assertEqual([row["rule"] for row in rows], ["parse-error"])
         self.assertIn("Kotest specification styles are not supported yet: Spec.java", rows[0]["message"])
 
+    def test_typealiased_test_annotations_follow_wildcard_imports(self):
+        # why: wildcard imports expose annotation aliases from an unchanged support file.
+        # catches: silently omitting a newly added test annotated with a public alias
+        self.git("init", "-q")
+        self.write("src/test/kotlin/p/Aliases.kt",
+                   "package p\ntypealias Trial = org.junit.Test\ntypealias Again = Trial\n")
+        self.commit("Annotation aliases")
+        self.write("src/test/kotlin/q/Tests.kt",
+                   "package q\nimport p.*\nclass A { @Again fun empty() { } }\n")
+        data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
+        self.commit("Add a test\n\nTest-Phase: red")
+        data = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(1,)))
+        self.assertIn("missing-why", [row["rule"] for row in data["findings"]])
 
 
     def test_string_spec_helpers_need_registration_receiver_provenance(self):
