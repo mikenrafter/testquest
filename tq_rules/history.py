@@ -1,5 +1,6 @@
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import tempfile
 import tokenize
 
 from . import repo
-from .ast_grep_languages import EXTENDED_LANGUAGES
+from .ast_grep_languages import EXTENDED_LANGUAGES, JVM_LANGUAGES
 from .removed_absence import RemovedNames
 from .source import scan_paths
 
@@ -58,29 +59,69 @@ def read_blobs(repository, blobs):
     return result
 
 
-def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_errors=None):
-    """Read Git blobs into an isolated scan directory and return tests with their source."""
-    blobs = read_blobs(repository, list(files.values()))
+@lru_cache(maxsize=128)
+def jvm_annotation_files(repository, revision):
+    # Keywords only choose context to copy; parsed declarations determine annotation meaning.
+    try:
+        matches = repo.git(repository, "grep", "-l", "-z", "-e", "typealias", "-e", "annotation",
+                           "-e", "interface", revision, "--", "*.kt", "*.kts", "*.java")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        matches = b""
+    names = {Path(os.fsdecode(entry.split(b":", 1)[1]))
+             for entry in matches.split(b"\0") if entry}
+    markers = {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+    files = {}
+    for entry in repo.git(repository, "ls-tree", "-r", "-z", revision).split(b"\0"):
+        if not entry:
+            continue
+        header, name = entry.split(b"\t", 1)
+        mode, _, blob = header.decode().split()
+        path = Path(os.fsdecode(name))
+        if (path in names or path.name in markers) and (blob := repo.regular_blob(mode, blob)):
+            files[path] = blob
+    return files
+
+def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_errors=None, jvm_context=None):
+    """Read Git blobs into isolated language scopes and return tests with their source."""
+    selected_jvm = {path: blob for path, blob in files.items() if path.suffix in JVM_LANGUAGES}
+    context = (jvm_context or {}) if selected_jvm else {}
+    blobs = read_blobs(repository, [*files.values(), *context.values()])
     with tempfile.TemporaryDirectory(prefix="tq-history-") as directory:
         base = Path(directory)
-        for path, blob in files.items():
-            output = base / path
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(blobs[blob])
-        errors = []
-        for path, tests, comments in scan_paths([base / path for path in files], errors, inventory=True, parser=parser):
-            if tests:
-                yield path.relative_to(base), tests, comments, read_source(path).splitlines()
-        for row in errors:
-            row["path"] = str(Path(row["path"]).relative_to(base))
-        if parse_errors is not None:
-            parse_errors.extend(errors)
-        fatal = [row for row in errors if row.get("level", "error") == "error"
-                 and (parse_errors is None or Path(row["path"]).suffix not in {".kt", ".kts", ".java"})]
-        if fatal and require_parse:
-            row = fatal[0]
-            relative = Path(row["path"])
-            raise ValueError(f'Unable to inventory {relative}:{row["line"]}: {row["message"]}')
+        with tempfile.TemporaryDirectory(prefix="tq-jvm-history-") as jvm_directory:
+            jvm_base = Path(jvm_directory)
+            if selected_jvm:
+                # Bound JVM sibling lookup to this materialized revision.
+                repo.git(jvm_base, "init", "-q")
+            for path, blob in context.items():
+                output = jvm_base / path
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(blobs[blob])
+            roots = {}
+            for path, blob in files.items():
+                root = jvm_base if path.suffix in JVM_LANGUAGES else base
+                output = root / path
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(blobs[blob])
+                roots[output] = root
+            errors = []
+            for path, tests, comments in scan_paths(list(roots), errors, inventory=True, parser=parser,
+                                                    jvm_root=jvm_base):
+                if tests:
+                    yield path.relative_to(roots[path]), tests, comments, read_source(path).splitlines()
+            for row in errors:
+                path = Path(row["path"])
+                row["path"] = str(path.relative_to(roots[path]))
+            if parse_errors is not None:
+                parse_errors.extend(errors)
+            fatal = [row for row in errors if row.get("level", "error") == "error"
+                     and (parse_errors is None or Path(row["path"]).suffix not in JVM_LANGUAGES)]
+            if fatal and require_parse:
+                row = fatal[0]
+                relative = Path(row["path"])
+                raise ValueError(f'Unable to inventory {relative}:{row["line"]}: {row["message"]}')
 
 
 def destination(section):
@@ -170,9 +211,10 @@ class TestVersion:
         return {"test": self.test, "hash": self.hash}
 
 
-def inventory(repository, files, *, require_parse=True, parse_errors=None):
+def inventory(repository, files, *, require_parse=True, parse_errors=None, jvm_context=None):
     versions = {}
-    for path, tests, comments, lines in scan_blobs(repository, files, require_parse=require_parse, parse_errors=parse_errors):
+    for path, tests, comments, lines in scan_blobs(repository, files, require_parse=require_parse,
+                                                 parse_errors=parse_errors, jvm_context=jvm_context):
         for test in tests:
             name = f"{path}::{test.qualified}"
             from .quality_notes import annotations
@@ -264,7 +306,9 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
                 path = Path(os.fsdecode(name))
                 if included(path) and (blob := repo.regular_blob(mode, blob)):
                     files[path] = blob
-        return {}, inventory(repository, files, require_parse=require_parse, parse_errors=parse_errors), {}
+        context = jvm_annotation_files(repository, commit) if any(path.suffix in JVM_LANGUAGES for path in files) else None
+        return {}, inventory(repository, files, require_parse=require_parse, parse_errors=parse_errors,
+                             jvm_context=context), {}
     before, after, moves = {}, {}, {}
     for old, new, old_blob, new_blob in repo.differences(repository, parents[0], commit, renames=True):
         if old_blob and included(old):
@@ -273,8 +317,14 @@ def versions_in_commit(repository, commit, parents, *, suffixes=None, require_pa
             after[new] = new_blob
         if old != new:
             moves[old] = new
-    return (inventory(repository, before, require_parse=require_parse, parse_errors=parse_errors),
-            inventory(repository, after, require_parse=require_parse, parse_errors=parse_errors), moves)
+    before_context = (jvm_annotation_files(repository, parents[0])
+                      if any(path.suffix in JVM_LANGUAGES for path in before) else None)
+    after_context = (jvm_annotation_files(repository, commit)
+                     if any(path.suffix in JVM_LANGUAGES for path in after) else None)
+    return (inventory(repository, before, require_parse=require_parse, parse_errors=parse_errors,
+                      jvm_context=before_context),
+            inventory(repository, after, require_parse=require_parse, parse_errors=parse_errors,
+                      jvm_context=after_context), moves)
 
 
 def commit_generations(repository, base, head):

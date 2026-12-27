@@ -400,6 +400,8 @@ class File:
         self.dynamic_titles = defaultdict(int)
         self.packages = {}
         self.resolved_types = {}
+        self.resolved_annotations = {}
+        self.type_aliases = {}
         self.callback_origins = None
         self._active_helpers = set()
         kotlin = syntax.language == "kotlin"
@@ -417,6 +419,7 @@ class File:
         if kotlin:
             aliases = {declaration_name(entry): child(entry, "user_type")
                        for entry in query(syntax.root, "type_alias")}
+            self.type_aliases = {alias: target for alias, target in aliases.items() if target is not None}
             for _ in aliases:
                 for alias, target in aliases.items():
                     if target is not None:
@@ -435,6 +438,45 @@ class File:
     def resolve_name(self, identifier):
         return self.imports.get(identifier, identifier).rsplit(".", 1)[-1]
 
+    def annotation_targets(self, identifier, active=frozenset()):
+        if not active and identifier in self.resolved_annotations:
+            return self.resolved_annotations[identifier]
+        qualified = self.imports.get(identifier, identifier)
+        short = qualified.rsplit(".", 1)[-1]
+        if (qualified.startswith(TEST_NAMESPACES + ("org.testng.",))
+                or "." not in qualified and short in TEST_ANNOTATIONS | DISABLED_ANNOTATIONS):
+            return {qualified}
+        package, _, title = qualified.rpartition(".")
+        package = package or self.package
+        title = title or qualified
+        resolved = set()
+        origins = ([self] if title in self.type_aliases and package == self.package
+                   else self.package_files(package))
+        for origin in origins:
+            target = origin.type_aliases.get(title)
+            key = origin.path, "alias", title
+            if (target is not None and key not in active
+                    and (origin is self or not has_modifier(target.parent(), "private"))):
+                resolved.update(origin.annotation_targets(target.text(), active | {key}))
+        if not resolved and (target := self.type_named(identifier)) is not None:
+            origin, declaration = target
+            key = origin.path, "annotation", node_key(declaration)
+            annotated = (declaration.kind() == "annotation_type_declaration"
+                         or "annotation" in declaration.text().split("{", 1)[0].split())
+            if key not in active and annotated:
+                modifiers = child(declaration, "modifiers")
+                for entry in children(modifiers) if modifiers is not None else ():
+                    if entry.kind() not in {"annotation", "marker_annotation"}:
+                        continue
+                    constructor = child(entry, "constructor_invocation")
+                    name_node = child(constructor or entry, "user_type", "scoped_identifier", "identifier")
+                    if name_node is not None:
+                        resolved.update(origin.annotation_targets(name_node.text(), active | {key}))
+        result = resolved or {qualified}
+        if not active:
+            self.resolved_annotations[identifier] = result
+        return result
+
     def annotations(self, node):
         modifiers = child(node, "modifiers")
         for annotation in children(modifiers) if modifiers is not None else ():
@@ -444,9 +486,9 @@ class File:
             target = child(constructor or annotation, "user_type", "scoped_identifier", "identifier")
             if target is None:
                 continue
-            qualified = self.imports.get(target.text(), target.text())
-            if "." not in qualified or qualified.startswith(TEST_NAMESPACES):
-                yield qualified.rsplit(".", 1)[-1], annotation
+            for qualified in self.annotation_targets(target.text()):
+                if "." not in qualified or qualified.startswith(TEST_NAMESPACES):
+                    yield qualified.rsplit(".", 1)[-1], annotation
 
     def ignored(self, node):
         return any(annotation in DISABLED_ANNOTATIONS for annotation, _ in self.annotations(node))
@@ -460,6 +502,22 @@ class File:
             return self._lookup_helper(node, call)
         finally:
             self._active_helpers.discard(helper_key)
+
+    def implicit_receiver(self, node):
+        for parent in node.ancestors():
+            if parent.kind() in FUNCTIONS:
+                break
+            if parent.kind() not in LAMBDAS:
+                continue
+            outer = next((call_of(entry) for entry in parent.ancestors()
+                          if entry.kind() == "call_expression"), None)
+            if outer is None:
+                continue
+            if outer.method in {"run", "apply"} and outer.receiver is not None:
+                return outer.receiver
+            if outer.method == "with" and outer.receiver is None and outer.args:
+                return outer.args[0]
+        return None
 
     def _lookup_helper(self, node, call):
         if call.receiver is None or call.receiver.text() == "this":
@@ -475,6 +533,11 @@ class File:
                     ext_candidates = [(self, fn) for scope, fn in visible if offset(scope) == closest]
                     if (picked := _pick_helper(ext_candidates, call)) is not None:
                         return picked
+            if (call.receiver is None and self.syntax.language == "kotlin"
+                    and (receiver := self.implicit_receiver(node)) is not None):
+                forwarded = Call(call.method, call.args, receiver, call.named, call.callee)
+                if (resolved := self._lookup_helper(node, forwarded)) is not None:
+                    return resolved
             if self.syntax.language == "java" and (owner := owner_of(node)) is not None:
                 cur_file, cur_cls = self, owner
                 seen_cls = {(cur_file.path, node_key(cur_cls))}
@@ -577,7 +640,7 @@ class File:
                 if (picked := _pick_helper(candidates, call)) is not None:
                     return picked
             return None
-        elif call.receiver is not None and self.syntax.language == "kotlin":
+        elif call.receiver is not None:
             from .ast_grep_jvm_signatures import family, signature
 
             sig_owner, _ = signature(self, call, resolve_receiver=False)
@@ -659,6 +722,10 @@ class File:
                                 directories.add(base.joinpath(*package_path))
                 except OSError:
                     pass
+        repo_root = project_root(self.path, None, {".git"})
+        module_parent = self.module.parent if self.module is not None else None
+        for root in (self.module, repo_root):
+            directories.update(_repo_package_directories(root, module_parent, tuple(package_path)))
         return sorted(directories)
 
     def package_files(self, package):
@@ -887,13 +954,16 @@ class File:
             key = file.path, node_key(declaration)
             if key in active:
                 return None
-            declared_type = next((entry for entry in reversed(children(declaration))
+            declared_type = declaration.field("type") or next((entry for entry in reversed(children(declaration))
                                   if entry.kind() == "user_type"), None)
             if declared_type is not None:
                 return file, declared_type.text()
             expression = children(body_of(declaration))
             if len(expression) == 1:
-                return file.constructed_type(expression[0], active | {key})
+                result = expression[0]
+                if result.kind() in {"return_statement", "jump_expression"}:
+                    result = next(iter(children(result)), None)
+                return file.constructed_type(result, active | {key})
         return None
 
     def support_field(self, type_name, identifier):
@@ -1101,15 +1171,23 @@ class File:
                 return binding.field("value")
         return None
 
-    def style(self, owner):
-        key = node_key(owner)
+    def style(self, owner, *, inherited=True):
+        key = node_key(owner), inherited
         if key not in self.styles:
             self.styles[key] = ""
-            for specifier in children(owner):
-                if specifier.kind() != "delegation_specifier":
+            if owner.kind() in FUNCTIONS and _is_kotlin_extension(owner):
+                targets = [next((entry for entry in children(owner)
+                                 if entry.kind() in {"user_type", "receiver_type"}), None)]
+            else:
+                targets = [child(child(specifier, "constructor_invocation"), "user_type")
+                           for specifier in children(owner) if specifier.kind() == "delegation_specifier"]
+            for target in targets:
+                if target is None:
                     continue
-                target = child(child(specifier, "constructor_invocation"), "user_type")
-                if target is not None and (style := self.resolve_name(target.text().rsplit(".", 1)[-1])) in STYLES:
+                style = self.resolve_name(target.text().rsplit(".", 1)[-1])
+                if inherited and style not in STYLES and (base := self.type_named(target.text())) is not None:
+                    style = base[0].style(base[1])
+                if style in STYLES:
                     self.styles[key] = style
                     break
         return self.styles[key]
@@ -1245,12 +1323,12 @@ class File:
             target = child(constructor or annotation, "user_type", "scoped_identifier", "identifier")
             if target is None:
                 continue
-            qualified = self.imports.get(target.text(), target.text())
+            qualified_targets = self.annotation_targets(target.text())
             declaration = annotation.parent()
             if declaration is not None and declaration.kind() == "modifiers":
                 declaration = declaration.parent()
             if declaration is not None:
-                annotations.append((qualified, declaration))
+                annotations.extend((qualified, declaration) for qualified in qualified_targets)
         test_annotations = set(TEST_ANNOTATIONS)
         changed = True
         while changed:
@@ -1302,20 +1380,29 @@ class File:
                 or call.method == "config" and self.string_expression(call.receiver)
                 or spec_receiver and registration.args and self.string_expression(registration.args[0])))
             owner = owner_of(node)
-            string_spec = owner is not None and self.style(owner) in {"StringSpec", "FreeSpec", "WordSpec"}
+            style = self.style(owner) if owner is not None else ""
+            if not style:
+                style = next((style for parent in node.ancestors() if parent.kind() in FUNCTIONS
+                              and (style := self.style(parent))), "")
+            string_spec = style in {"StringSpec", "FreeSpec", "WordSpec"}
             title = call.receiver if call.method == "config" else call.callee
             title_root = title
             while title_root is not None and title_root.kind() in {"navigation_expression", "field_access"}:
                 title_root = member(title_root)[0]
             title_call = call_of(title_root)
-            bound_title = bool(name(title_root)
-                               and self.visible_binding(title_root, name(title_root))[1] is not None)
+            identifier = name(title_root)
+            bound_title = bool(identifier and (
+                self.visible_binding(title_root, identifier)[1] is not None
+                or identifier in self.types or identifier in self.imports
+                or identifier == "it" and any(parent.kind() in LAMBDAS for parent in node.ancestors())))
             dynamic_title = (string_spec and (method not in methods or not spec_receiver)
                              and registration.method not in SYNCHRONOUS | ITERATING
                              and (bound_title or title_call is not None
                                   or registration.receiver is None))
+            explicit_invoke = (string_spec and method == "invoke"
+                               and self.string_expression(registration.receiver))
             if (spec_context and method == "include" and spec_receiver
-                    or (spec_name or dynamic_title) and callback):
+                    or (spec_name or dynamic_title or explicit_invoke) and callback):
                 if signature(self, registration)[0] not in {"mockito", "mockk"}:
                     yield node, call.method or call.callee.text()
 
@@ -1346,7 +1433,8 @@ class File:
                 test.identifier = ".".join(part for part in (self.package, class_name, title) if part)
                 self.test_declarations.add(node_key(node))
                 yield test, body, ignored, expected_exception
-            elif owners and (style := self.style(owners[0])):
+            # Inherited style proves framework context, but not how a base executes its body.
+            elif owners and (style := self.style(owners[0], inherited=False)):
                 parents = []
                 for parent in node.ancestors():
                     if parent.kind() in FUNCTIONS:
@@ -1565,7 +1653,8 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         test_imports = any(entry.lstrip().startswith(("import org.junit.", "import kotlin.test.",
                                                      "import io.kotest.", "import org.testng."))
                            for entry in source.splitlines())
-        boundary = (scan_root or Path.cwd()).resolve()
+        boundary = next((parent for parent in project_ancestors(path.resolve().parent)
+                         if has_project_marker(parent, {".git"})), (scan_root or Path.cwd()).resolve())
         try:
             parts = path.resolve().relative_to(boundary).parts
         except ValueError:

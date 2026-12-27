@@ -481,12 +481,14 @@ class AstGrepJvm(TqCase):
     def test_unreadable_test_source_sets_never_become_production_advisories(self):
         # why: checkout ancestors and outer source sets do not classify nested tests.
         # catches: silently passing unreadable tests below src/domain or src/main
+        self.git("init", "-q")
         bad = "class A { @org.junit.Test fun b( { } }\n"
         for source_set in ("main", "commonMain"):
             self.write(f"src/{source_set}/nested/build.gradle.kts", "")
             production = self.write(f"src/{source_set}/nested/Production.kt", "fun broken( { }\n")
-            data = json.loads(self.tq("lint", production, "--json", code=(0,)))
-            self.assertEqual(data["findings"][0]["level"], "advisory")
+            for target in (production, production.parent):
+                data = json.loads(self.tq("lint", target, "--json", code=(0,)))
+                self.assertEqual(data["findings"][0]["level"], "advisory")
         for relative in ("src/domain/kotlin/T.kt", "src/Main/kotlin/T.kt",
                          "src/domain/src/test/kotlin/T.kt",
                          "src/main/app/src/androidTest/T.kt",

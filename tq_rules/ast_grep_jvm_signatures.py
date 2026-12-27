@@ -238,6 +238,8 @@ def signature(file, call, *, resolve_receiver=True):
     if receiver is None:
         return imported_method(file, call.method)
     method = file.resolve_name(call.method)
+    if name(receiver) in file.types and file.visible_binding(receiver, name(receiver))[1] is None:
+        return ("soft-assertj" if _is_local_soft_assertions(file, name(receiver)) else "foreign"), method
     if resolve_receiver and accepts("compose-test", method) and _compose_receiver(file, receiver):
         return "compose-test", method
     value = receiver

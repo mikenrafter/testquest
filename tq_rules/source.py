@@ -89,7 +89,7 @@ RUST_PARSER_UNAVAILABLE = "Rust analysis, including source-reading and removed-a
 
 
 def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None, inventory=False, parser=None,
-               include_dart=None):
+               include_dart=None, jvm_root=None):
     """Yield parsed files and append a diagnostic for each skipped file."""
     if parser is None:
         from . import python
@@ -166,7 +166,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                             ))
                             continue
                     source = path.read_text(encoding="utf-8")
-                parsed = parse(source, path, scan_root=paths[path],
+                root = jvm_root if jvm_root is not None and path.suffix in {".kt", ".kts", ".java"} else paths[path]
+                parsed = parse(source, path, scan_root=root,
                                collection_controls=controls, inventory=inventory)
             except (RecursionError, MemoryError):
                 errors.append(finding(path, 1, "too-deep",
