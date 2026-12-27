@@ -246,13 +246,13 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "Helpers.kt", "--json", code=(0,)))
         self.assertEqual(result["findings"], [])
 
-    def test_registration_helper_without_a_concrete_spec_stays_quiet(self):
-        # why: reusable registration helpers do not declare a runnable specification.
-        # catches: treating a typed receiver as a concrete test owner
+    def test_custom_registration_callback_on_a_typed_spec_is_inconclusive(self):
+        # why: callback registrations declare tests without a concrete caller or a known DSL name.
+        # catches: dropping custom registrations because the receiver style is unfamiliar
         self.write("Custom.kt", "import io.kotest.core.spec.style.ProbeSpec\n"
                    'fun install(spec: ProbeSpec) { spec.probe("value") { } }\n')
-        result = json.loads(self.tq("lint", "Custom.kt", "--json"))
-        self.assertEqual(result["findings"], [])
+        result = json.loads(self.tq("lint", "Custom.kt", "--json", code=(1,)))
+        self.assert_kotest_inconclusive(result, "Custom.kt")
 
     def test_compose_provider_member_query_is_a_node_interaction(self):
         # why: onNode is a provider member and does not need its own extension import.
@@ -701,6 +701,14 @@ class JvmQualityTests(TqCase):
         # catches: rejecting arbitrary production feature callbacks in inherited classes
         self.write("Product.kt", 'class P : B() { val a = feature("x") { 1 } }\n')
         result = json.loads(self.tq("lint", "Product.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_unresolved_production_base_with_async_initializer_does_not_gate(self):
+        # why: production callbacks in an init block do not establish a specification context.
+        # catches: treating every unresolved ViewModel base as an unknown spec
+        self.write("Screen.kt", "class Screen : ViewModel() { init { "
+                   "viewModelScope.launch { load() } } }\n")
+        result = json.loads(self.tq("lint", "Screen.kt", "--json"))
         self.assertEqual(result["findings"], [])
 
     def test_mockito_callback_in_java_helper_is_not_a_registration(self):

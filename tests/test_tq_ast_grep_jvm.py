@@ -746,11 +746,40 @@ class AstGrepJvm(TqCase):
         # catches: treating a Test suffix or a framework receiver as a registration by itself
         for hook in ("beforeTest", "afterTest", "beforeSpec", "afterSpec", "beforeEach", "afterEach",
                      "beforeContainer", "afterContainer", "beforeAny", "afterAny",
-                     "beforeInvocation", "afterInvocation"):
+                     "beforeInvocation", "afterInvocation", "prepareSpec", "finalizeSpec", "aroundTest",
+                     "extension", "extensions", "listener", "listeners", "register"):
             with self.subTest(hook=hook):
                 self.write("Hooks.kt", "import io.kotest.core.spec.style.*\n"
                            f"fun FunSpec.install() {{ {hook} {{ reset() }} }}\n")
                 self.assertEqual(json.loads(self.tq("lint", "Hooks.kt", "--json"))["findings"], [])
+
+    def test_custom_kotest_callbacks_recurse_through_wrappers_but_not_hooks(self):
+        # why: custom registration names need no catalogue, while hooks are opaque support code.
+        # catches: ignoring nested custom tests or inventing declarations inside lifecycle callbacks
+        cases = [
+            ('listOf(1).forEach { scenarioCase(it.toString()) { } }', True),
+            ('run { listOf(1).forEach { futureCustomName("x") { } } }', True),
+            ('val body = { }; futureCustomName("x", body)', True),
+            ('futureCustomName("x", ::someBody)', True),
+            ('futureCustomName("x", makeBody())', True),
+            ('listOf(1).forEach { }', False),
+            ('beforeTest { listOf(1).forEach { } }', False),
+            ('beforeTest { listOf(1).forEach { test("fixture") { } } }', False),
+            ('beforeTest { listOf(1).forEach { futureCustomName("fixture") { } } }', False),
+            ('beforeTest { fun ScenarioSpec.nested() { futureCustomName("fixture") { } } }', False),
+            ('beforeTest { class Local : ScenarioSpec({ futureCustomName("fixture") { } }) }', False),
+        ]
+        for body, gates in cases:
+            with self.subTest(body=body):
+                self.write("Callbacks.kt", "import io.kotest.core.spec.style.ScenarioSpec\n"
+                           "fun someBody() { }\n"
+                           "fun makeBody(): () -> Unit = { }\n"
+                           "fun ScenarioSpec.install() { " + body + " }\n")
+                result = json.loads(self.tq("lint", "Callbacks.kt", "--json", code=(1,) if gates else (0,)))
+                self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"] if gates else [])
+                if gates:
+                    self.assertIn("Kotest specification styles are not supported yet:",
+                                  result["findings"][0]["message"])
 
     def test_java_kotest_specification_is_named_inconclusive(self):
         # why: an unsupported specification remains unsupported when declared in Java.

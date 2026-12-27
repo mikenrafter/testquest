@@ -133,5 +133,49 @@
     ],
     "gating_file": "src/test/kotlin/com/acme/badge/PlanKu24Cases.kt",
     "noted": false
+  },
+  {
+    "name": "Kotest CustomSpec; body: extension function, no caller; title: literal; callback: inline; alone; app/src/androidTest/kotlin/com/acme/plan; history: add",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "app/src/main/kotlin/com/acme/plan/Subject.kt": "package com.acme.plan\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "app/src/main/kotlin/com/acme/plan/Subject.kt": "package com.acme.plan\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "app/src/androidTest/kotlin/com/acme/plan/TallyBk24Cases.kt": "package com.acme.plan\n\nimport io.kotest.core.spec.style.CaseSpec\nimport io.kotest.matchers.shouldBe\n\nfun CaseSpec.registerQuotaRa4Cases() {\n    customCase(\"keeps roster gn2\") {\n        Subject.value(98) shouldBe 197\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "app/src/androidTest/kotlin/com/acme/plan/TallyBk24Cases.kt",
+    "noted": false
+  },
+  {
+    "name": "Kotest CustomSpec; body: extension function, no caller; title: literal; callback: inline; beside a noted test (sibling); service/src/integrationTest/kotlin/com/acme/route; history: add",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "service/src/main/kotlin/com/acme/route/Subject.kt": "package com.acme.route\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "service/src/main/kotlin/com/acme/route/Subject.kt": "package com.acme.route\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "service/src/integrationTest/kotlin/com/acme/route/PlanNf24Cases.kt": "package com.acme.route\n\nimport io.kotest.core.spec.style.CaseSpec\nimport io.kotest.matchers.shouldBe\n\nfun CaseSpec.registerBatchDe4Cases() {\n    customCase(\"keeps route zv2\") {\n        Subject.value(100) shouldBe 201\n    }\n    customCase(\"keeps parcel cm20\") {\n        // why: the quota must stay consistent for callers\n        // catches: tally drift fu19\n        Subject.value(107) shouldBe 215\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "service/src/integrationTest/kotlin/com/acme/route/PlanNf24Cases.kt",
+    "noted": false
   }
 ]
