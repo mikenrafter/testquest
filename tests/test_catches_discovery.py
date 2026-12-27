@@ -91,8 +91,10 @@ class CatchesDiscovery(TqCase):
         # catches: filtering unreadable candidates or swallowing their parse diagnostics.
         self.write("broken_test.dart", "").write_bytes(b'// catches: hidden\n\xff')
         self.commit("Invalid UTF8 potential note")
-        with self.assertRaisesRegex(ValueError, 'broken_test.dart:1: Cannot parse'):
-            catches.run(self.repo, False, None, parser=parse)
+        rows = catches.run(self.repo, False, None, parser=parse)
+        self.assertEqual([(row["path"], row["status"]) for row in rows],
+                         [("broken_test.dart", "inconclusive")])
+        self.assertIn("Cannot parse", rows[0]["detail"])
         original = Path.read_bytes
         def denied(path):
             if path.name == 'broken_test.dart':
@@ -106,8 +108,10 @@ class CatchesDiscovery(TqCase):
                     raise PermissionError('denied candidate')
                 return original_text(path, *args, **kwargs)
             with patch.object(Path, 'read_text', denied_text):
-                with self.assertRaisesRegex(PermissionError, 'denied candidate'):
-                    catches.run(self.repo, False, None, parser=parse)
+                rows = catches.run(self.repo, False, None, parser=parse)
+                self.assertEqual([(row["path"], row["status"]) for row in rows],
+                                 [("broken_test.dart", "inconclusive")])
+                self.assertIn("denied candidate", rows[0]["detail"])
 
     def test_strings_and_malformed_notes_do_not_create_replays(self):
         # why: the byte filter only selects candidates; AST comments still determine the replay list.
