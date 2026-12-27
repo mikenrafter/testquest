@@ -39,6 +39,7 @@ class QualityHistory:
                         legacy.add(new.test)
                 elif new is not None and old.test in self.births:
                     self.births[new.test] = self.births.pop(old.test)
+        self.legacy = legacy
         self.pending = []
         self.skipped = []
         self.unsupported = set()
@@ -78,6 +79,8 @@ class QualityHistory:
             birth = self.births.get(identity)
             untracked = relative in self.selection.untracked
             if test not in selected or (birth is None and not untracked and not uncertain):
+                continue
+            if uncertain and identity in self.legacy:
                 continue
             if not any(why):
                 rows.append(finding(path, test.line, 'missing-why', RULES['missing-why'].message))

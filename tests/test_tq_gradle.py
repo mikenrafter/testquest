@@ -200,6 +200,23 @@ class JvmQualityTests(TqCase):
                          {"missing-why", "missing-catches", "launch-budget"})
         self.assertTrue(all("unreadable JVM history" in r["reason"] for r in skipped))
 
+    def test_legacy_notes_do_not_gate_after_unreadable_history(self):
+        # why: a helper parser gap cannot turn an untouched legacy test into a birth.
+        # catches: gating missing-why solely because an intermediate file was unreadable
+        source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass History {\n'
+                  '@Test fun old() { assertEquals(37, actual()) }\n')
+        self.write("History.kt", source + '}\n')
+        self.commit("Old test")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("History.kt", source + 'fun helper() { open() }\n}\n')
+        self.commit("Helper")
+        self.write("History.kt", source + 'fun helper() { openFile() }\n}\n')
+        self.commit("Repair helper")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(3,)))
+        self.assertEqual(result["findings"], [])
+        self.assertEqual({row["rule"] for row in result["skipped"]},
+                         {"missing-why", "missing-catches", "launch-budget"})
+
     def test_unreadable_previous_span_selects_test_after_assertion_removal(self):
         # why: an old parse error cannot hide the removal of the only assertion.
         # catches: filtering the surviving test out when only old lines changed
