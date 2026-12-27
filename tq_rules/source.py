@@ -106,9 +106,22 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
         if path.is_dir():
             directory_root = path.resolve() if refine_guards else None
             scripts = []
+            # Tracked JVM files are source evidence even with custom Gradle roots.
+            try:
+                tracked = subprocess.run(
+                    ["git", "-C", str(path), "ls-files", "-z", "--", "*.kt", "*.kts", "*.java"],
+                    capture_output=True)
+            except FileNotFoundError:
+                tracked = None
+            if tracked is not None and tracked.returncode == 0:
+                for entry in tracked.stdout.split(b"\0"):
+                    if entry:
+                        candidate = path / os.fsdecode(entry)
+                        if candidate.is_file() and not candidate.is_symlink():
+                            paths[candidate] = directory_root
             for directory, children, files in os.walk(path):
                 children[:] = [child for child in children if child not in IGNORED
-                               or (child == "target" and "src" in Path(directory).parts)]
+                               or (child == "target" and "src" in Path(directory).relative_to(path).parts)]
                 for name in files:
                     candidate = Path(directory, name)
                     if (candidate.suffix not in {".kt", ".kts", ".java"}
@@ -119,7 +132,7 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                     elif (candidate.suffix in suffixes and not candidate.is_symlink()
                           and (not ECMASCRIPT_OUTPUT.intersection(candidate.relative_to(path).parts[:-1])
                                or (candidate.suffix in {".kt", ".kts", ".java"}
-                                   and "src" in candidate.parts))):
+                                   and "src" in candidate.relative_to(path).parts[:-1]))):
                         scripts.append(candidate)
             paths.update(dict.fromkeys(unignored_scripts(path, scripts), directory_root))
         elif path.suffix in suffixes and not path.is_symlink():

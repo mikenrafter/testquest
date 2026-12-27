@@ -666,6 +666,41 @@ class JvmQualityTests(TqCase):
                     rows = json.loads(self.tq("catches", "--json"))
                     self.assertTrue(any(row["path"].endswith(path) for row in rows))
 
+    def test_tracked_jvm_tests_in_custom_source_directories_are_scanned(self):
+        # why: Gradle source sets may put tracked package names outside a src directory.
+        # catches: output-name pruning hiding real tracked Kotlin and Java tests
+        for directory in ("app/test/com/x/build", "test/com/x/target"):
+            for suffix in ("kt", "java"):
+                with self.subTest(directory=directory, suffix=suffix):
+                    path = f"{directory}/PlanTest.{suffix}"
+                    method = ("@Test fun value() { }" if suffix == "kt"
+                              else "@Test public void value() { }")
+                    self.write(path, "import org.junit.Test;\nclass PlanTest {\n"
+                               "// catches: wrong output\n" + method + "\n}\n")
+                    self.commit("Custom source directory")
+                    result = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                    self.assertTrue(any(row["path"].endswith(path) and row["rule"] == "no-assert"
+                                        for row in result["findings"]))
+                    catches = json.loads(self.tq("catches", "--json"))
+                    self.assertTrue(any(row["path"].endswith(path) for row in catches))
+
+    def test_output_filter_uses_src_relative_to_scan_root(self):
+        # why: a checkout's ancestor directory is not one of its source sets.
+        # catches: scanning untracked generated outputs when the checkout lives under src
+        for directory in ("build", "target"):
+            self.write(f"src/checkout/app/{directory}/generated/G.kt",
+                       "import org.junit.Test\nclass G { @Test fun value() { } }\n")
+        result = json.loads(self.tq("lint", "src/checkout", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_untracked_jvm_source_packages_keep_output_named_segments(self):
+        # why: source packages are valid before they are added to Git.
+        # catches: removing the src exception while tracked sources still work
+        self.write("app/src/test/kotlin/example/build/NewTest.kt",
+                   "import org.junit.Test\nclass NewTest { @Test fun value() { } }\n")
+        result = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["no-assert"])
+
     def test_output_directory_exception_is_jvm_only(self):
         # why: JVM package discovery must preserve the existing output exclusions for other languages.
         # catches: scanning Python or Rust tests while walking a JVM target package

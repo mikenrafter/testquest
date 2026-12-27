@@ -168,10 +168,13 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         base.mkdir()
         snapshot(repository, base, worktree, revision)
         errors = []
+        # The replay snapshot contains tracked sources but has no Git index.
+        jvm_sources = [path.relative_to(base) for path in base.rglob("*")
+                       if path.suffix in {".kt", ".kts", ".java"} and path.is_file()]
         with chdir(base):
             notes = []
             jvm_files, jvm_tests = [], []
-            for path, tests, comments in scan_paths([Path(".")], errors, inventory=inventory, parser=parser,
+            for path, tests, comments in scan_paths([Path("."), *jvm_sources], errors, inventory=inventory, parser=parser,
                                                     include_dart=may_hold_notes):
                 if path.suffix in {'.kt', '.kts', '.java'}:
                     jvm_files.append(path)
