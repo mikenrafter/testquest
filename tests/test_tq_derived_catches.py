@@ -21,6 +21,7 @@ class DerivedCatchesTests(TqCase):
         self.test_path = Path("app/src/test/kotlin/example/ValueTest.kt")
         self.original = b"package example\nfun product(): Int = 37\n"
         self.write(str(self.product), self.original.decode())
+        self.write("product-original.txt", self.original.decode())
         self.write(str(self.test_path), """package example
 import org.junit.Test
 import org.junit.Assert.assertEquals
@@ -42,10 +43,21 @@ class ValueTest {
             product = Path('app/src/main/kotlin/example/Product.kt').read_bytes()
             broken = product != ORIGINAL
             mode = Path('mode').read_text().strip() if Path('mode').exists() else 'assertion'
+            observations = [json.loads(line) for line in OBSERVATIONS.read_text().splitlines()] if OBSERVATIONS.exists() else []
+            compiled_changes = sum(row['broken'] and '--tests' not in row['args'] for row in observations)
             with OBSERVATIONS.open('a') as stream:
                 stream.write(json.dumps({'args': args, 'broken': broken}) + '\\n')
             if '--tests' not in args:
-                sys.exit(1 if broken and mode == 'reject' else 0)
+                if mode == 'missing-task':
+                    sys.exit("Task 'compileDebugUnitTestSources' not found in project ':app'.")
+                if mode == 'compile-flaky' and broken and compiled_changes:
+                    print('Gradle daemon disappeared', file=sys.stderr)
+                    sys.exit(137)
+                if mode == 'baseline-reject' or broken and mode == 'reject':
+                    sys.exit('e: file:///fixture/Product.kt:2:1 Type mismatch')
+                sys.exit(0)
+            if mode == 'old-gradle' and '--rerun' in args:
+                sys.exit("Unknown command-line option '--rerun'.")
             if mode == 'timeout' and broken:
                 time.sleep(3)
             if mode == 'missing' and broken:
@@ -55,11 +67,12 @@ class ValueTest {
             if mode == 'wrong-test' and broken:
                 method = 'other'
             failure = ''
-            failing = (broken and mode not in {'survive', 'skipped', 'wrong-test'}) or mode == 'baseline'
+            failing = (broken and mode not in {'survive', 'skipped', 'wrong-test', 'compile-flaky'}) or mode in {'baseline', 'baseline-runtime'}
             if failing:
-                kind = 'java.lang.IllegalStateException' if mode == 'runtime' else 'java.lang.AssertionError'
+                kind = 'java.lang.IllegalStateException' if mode in {'runtime', 'baseline-runtime'} else 'java.lang.AssertionError'
                 test_lines = Path('app/src/test/kotlin/example/ValueTest.kt').read_text().splitlines()
-                number = next(i for i, line in enumerate(test_lines, 1) if line.strip().startswith('assertEquals('))
+                start = next(i for i, line in enumerate(test_lines) if 'fun ' + method + '(' in line)
+                number = next(i for i, line in enumerate(test_lines, 1) if i > start and line.strip().startswith('assertEquals('))
                 site = 'Product.kt:2' if mode == 'away' else 'ValueTest.kt:' + str(number)
                 detail = 'expected 37\\n\\tat ' + owner + '.' + method + '(' + site + ')'
                 failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
@@ -69,11 +82,14 @@ class ValueTest {
             parts = task.strip(':').split(':')
             report = Path(*parts[:-1], 'build', 'test-results', parts[-1], 'TEST-value.xml')
             report.parent.mkdir(parents=True, exist_ok=True)
-            report.write_text('<testsuite><testcase classname="' + owner + '" name="' + method + '">' + failure + '</testcase></testsuite>')
+            case_name = 'display name' if mode == 'display-name' else method
+            case = '<testcase classname="' + owner + '" name="' + case_name + '">' + failure + '</testcase>'
+            report.write_text('<testsuite>' + case * (2 if mode in {'parameterized', 'repeated'} else 1) + '</testsuite>')
             sys.exit(1 if failing else 0)
         """)
-        script.write_text("#!" + sys.executable + "\nfrom pathlib import Path\nORIGINAL = "
-                          + repr(self.original) + "\nOBSERVATIONS = Path(" + repr(str(self.observations))
+        script.write_text("#!" + sys.executable + "\nfrom pathlib import Path\n"
+                          + "ORIGINAL = Path('product-original.txt').read_bytes()\n"
+                          + "OBSERVATIONS = Path(" + repr(str(self.observations))
                           + ")\n" + script.read_text())
         script.chmod(0o755)
         self.commit("Add Kotlin replay fixture")
@@ -253,7 +269,9 @@ class ValueTest {
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["status"], "red")
         self.assertEqual(rows[0]["derived"]["attempted"], 1)
-        self.assertEqual(json.loads(self.tq("catches", "--test", "example.ValueTest.absent", "--json")), [])
+        missing = json.loads(self.tq("catches", "--test", "example.ValueTest.absent", "--json", code=(3,)))
+        self.assertEqual([(row["test"], row["status"]) for row in missing],
+                         [("example.ValueTest.absent", "inconclusive")])
 
     def test_raised_compiler_error_keeps_compile_and_execution_counts_separate(self):
         # why: compilation and test-execution failures have different denominators.
@@ -275,15 +293,182 @@ class ValueTest {
         self.assertEqual(run_test.call_count, 1)
         self.assertEqual((self.repo / self.product).read_bytes(), self.original)
 
-    def test_ledger_default_and_other_languages_use_the_module_gradle_runner(self):
-        # why: the default ledger command is Python even when Kotlin notes need Gradle.
-        # catches: dropping derived ledger evidence when no explicit Gradle command was supplied.
-        # reaches: Python runner templates coexist with Kotlin source notes in one replay inventory.
+    def test_non_gradle_ledger_commands_remain_unresolved(self):
+        # why: explicit runner templates cannot silently select a different build system.
+        # catches: replacing a supplied Python command with the default Gradle runner.
+        # reaches: non-Gradle ledger commands leave Kotlin sensitivity unresolved without executing Gradle.
         from tq_rules import ledger
         for command in (ledger.DEFAULT_COMMAND, "python3 -m pytest {test}"):
             with self.subTest(command=command):
                 rows, events = ledger.kill(self.repo, "fixture", False, command)
-                self.assertEqual([row["status"] for row in rows], ["red"])
-                self.assertEqual(len(events), 1)
-                self.assertEqual(events[0]["strategy"], "derived-source-v1")
-                self.assertEqual(events[0]["red"], [str(self.test_path) + "::ValueTest::value"])
+                self.assertEqual([row["status"] for row in rows], ["inconclusive"])
+                self.assertEqual(events, [])
+        self.assertFalse(self.observations.exists())
+
+    def cli_replay(self, mode="assertion", *, command=None, code=(0,), worktree=False):
+        self.write("mode", mode)
+        if self.git("status", "--porcelain").strip():
+            self.commit("Select named replay evidence")
+        arguments = ["catches", "--json"]
+        if command is not None:
+            arguments.extend(("--cmd", command))
+        if worktree:
+            arguments.append("--worktree")
+        return json.loads(self.tq(*arguments, code=code))
+
+    def test_unattributable_healthy_baselines_do_not_gate_cli(self):
+        # why: unsupported JUnit names and task options are not failing clean tests.
+        # catches: making healthy parameterized, repeated, displayed or older Gradle tests exit two.
+        # reaches: each clean run lacks one attributable named result and remains informational.
+        original = (self.repo / self.test_path).read_text()
+        sources = {
+            "parameterized": original.replace("org.junit.Test", "org.junit.jupiter.params.ParameterizedTest")
+                                      .replace("@Test", "@ParameterizedTest"),
+            "repeated": original.replace("org.junit.Test", "org.junit.jupiter.api.RepeatedTest")
+                                 .replace("@Test", "@RepeatedTest(2)"),
+            "display-name": original.replace("@Test", '@org.junit.jupiter.api.DisplayName("display name") @Test'),
+            "old-gradle": original,
+        }
+        for mode, source in sources.items():
+            with self.subTest(mode=mode):
+                self.write(str(self.test_path), source)
+                rows = self.cli_replay(mode)
+                self.assertEqual([row["status"] for row in rows], ["inconclusive"])
+                self.assertEqual(rows[0]["derived"]["attempted"], 0)
+
+    def test_missing_gradle_wrapper_does_not_gate_cli(self):
+        # why: adding a note cannot require a previously absent build tool.
+        # catches: converting an unbuildable replay adapter into a failing test verdict.
+        # reaches: the repository has Kotlin notes but no Gradle wrapper or project.
+        (self.repo / "gradlew").unlink()
+        rows = self.cli_replay()
+        self.assertEqual([row["status"] for row in rows], ["inconclusive"])
+        self.assertEqual(rows[0]["derived"]["attempted"], 0)
+
+    def test_plain_jvm_missing_android_task_does_not_gate_cli(self):
+        # why: a plain Kotlin JVM project has no Android debug compilation task.
+        # catches: reporting a missing inferred task as rejected clean Kotlin source.
+        # reaches: Gradle reports that the default Android task is absent.
+        self.write("app/build.gradle.kts", 'plugins { kotlin("jvm") }')
+        rows = self.cli_replay("missing-task")
+        self.assertEqual([row["status"] for row in rows], ["inconclusive"])
+        self.assertEqual(rows[0]["derived"]["baseline"]["outcome"], "compile-error")
+
+    def test_explicit_non_gradle_commands_are_preserved_as_unresolved(self):
+        # why: an explicitly supplied build command must never be replaced.
+        # catches: invoking Gradle after the caller selected Maven or Python.
+        # reaches: exact Maven and Python templates leave derived Kotlin notes unresolved.
+        for command in ("mvn -q test -Dtest={test}", "python3 -m unittest {test}"):
+            with self.subTest(command=command):
+                rows = self.cli_replay(command=command)
+                self.assertEqual([row["status"] for row in rows], ["inconclusive"])
+        self.assertFalse(self.observations.exists())
+
+    def test_proven_clean_baseline_failures_remain_gating(self):
+        # why: a failing named clean test or compiler rejection is a real baseline failure.
+        # catches: making all baseline problems informational or losing the evidence distinction.
+        # reaches: exact named failures and actual compiler diagnostics still exit two.
+        for mode, outcome in (("baseline", "failure"), ("baseline-runtime", "failure"),
+                              ("baseline-reject", "compile-rejected")):
+            with self.subTest(mode=mode):
+                rows = self.cli_replay(mode, code=(2,))
+                self.assertEqual([row["status"] for row in rows], ["error"])
+                self.assertEqual(rows[0]["derived"]["baseline"]["outcome"], outcome)
+                self.assertEqual(rows[0]["derived"]["attempted"], 0)
+
+    def test_infrastructure_compile_failure_prevents_a_survivor_verdict(self):
+        # why: an uncompleted compile cannot establish that all selected faults survive.
+        # catches: counting daemon death as compiler rejection and calling the row green.
+        # reaches: one candidate survives before later compile processes exit 137.
+        self.original = b"package example\nfun product(): Int = if (true) 37 else 9\n"
+        self.write(str(self.product), self.original.decode())
+        self.write("product-original.txt", self.original.decode())
+        row = self.cli_replay("compile-flaky")[0]
+        self.assertEqual(row["status"], "inconclusive")
+        self.assertGreater(row["derived"]["survivors"], 0)
+        self.assertGreater(row["derived"]["compile"]["errors"], 0)
+        self.assertEqual(row["derived"]["compile"]["rejected"], 0)
+
+    def test_explicit_patch_copies_never_inherit_derived_build_outputs(self):
+        # why: explicit replay must start from the same clean snapshot as before derived notes existed.
+        # catches: copying earlier derived JUnit reports and locks into later patch replays.
+        # reaches: a derived note sorts before an explicit patch note in the same test source.
+        from unittest.mock import patch
+        source = (self.repo / self.test_path).read_text().replace("\n}\n", """
+    @Test fun zed() {
+        // catches: explicit fault [patch: fault.patch]
+        assertEquals(37, product())
+    }
+}
+""")
+        self.write(str(self.test_path), source)
+        self.write("fault.patch", "explicit fault fixture")
+        self.commit("Add explicit replay after a derived note")
+        def replay(base, *args, **kwargs):
+            self.assertFalse((base / ".tq-gradle.lock").exists())
+            self.assertFalse((base / "app/build").exists())
+            return "red", ""
+        with patch.object(catches, "replay", replay):
+            rows = catches.run(self.repo, False, None, parser=parse)
+        self.assertEqual([row["status"] for row in rows], ["red", "red"])
+
+    def test_read_only_source_does_not_drop_other_note_rows(self):
+        # why: snapshot file permissions are not evidence against a test.
+        # catches: restoring an unwritten read-only file and aborting every replay row.
+        # reaches: one read-only Kotlin target coexists with a readable Python note.
+        import stat
+        source = self.repo / self.product
+        self.write("other_test.py", "def test_other():\n    # catches: another fault\n    assert True\n")
+        self.commit("Add an independent readable note")
+        source.chmod(0o444)
+        self.addCleanup(source.chmod, 0o644)
+        rows = json.loads(self.tq("catches", "--worktree", "--json"))
+        self.assertEqual({(row["path"], row["status"]) for row in rows},
+                         {(str(self.test_path), "inconclusive"), ("other_test.py", "unreplayable")})
+        self.assertEqual(source.read_bytes(), self.original)
+        self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o444)
+
+    def test_missing_named_placeholder_is_an_inconclusive_row(self):
+        # why: a malformed derived runner must not abort unrelated replay inventory.
+        # catches: constructing the runner outside the per-row error boundary.
+        # reaches: a direct Gradle command lacks the named-test placeholder.
+        rows = self.cli_replay(command="./gradlew :app:testDebugUnitTest")
+        self.assertEqual([row["status"] for row in rows], ["inconclusive"])
+
+    def test_derived_events_never_recommend_deletion_or_credit_unique_kills(self):
+        # why: a bounded generated fault sample does not justify deleting a test.
+        # catches: treating derived survivors or shared kills as validated unique-kill evidence.
+        # reaches: derived survivors, unique kills and shared kills stay outside deletion recommendations.
+        from tq_rules import ledger, ledger_report
+        command = "./gradlew :app:testDebugUnitTest --tests {test}"
+        for mode in ("survive", "assertion"):
+            with self.subTest(mode=mode):
+                self.write("mode", mode)
+                self.commit("Select derived ledger evidence")
+                _, events = ledger.kill(self.repo, "fixture", False, command)
+                result = ledger_report.summarize(events)
+                self.assertEqual(result["deletion_candidates"], [])
+                self.assertTrue(all(test["unique_kills"] == 0 for test in result["tests"].values()))
+        shared = dict(events[0], red=[*events[0]["red"], "second_test::value"])
+        result = ledger_report.summarize([shared])
+        self.assertEqual(result["deletion_candidates"], [])
+        self.assertTrue(all(test["unique_kills"] == 0 for test in result["tests"].values()))
+
+    def test_interrupt_kills_the_gradle_process_group_before_unwinding(self):
+        # why: interrupted builds must not outlive the disposable replay directory.
+        # catches: handling only timeouts while SIGINT leaves the build process group running.
+        # reaches: KeyboardInterrupt during communication kills and drains the Gradle process group.
+        import signal
+        from unittest.mock import MagicMock, patch
+        process = MagicMock()
+        process.pid = 12345
+        process.communicate.side_effect = [KeyboardInterrupt(), ("", "")]
+        context = MagicMock()
+        context.__enter__.return_value = process
+        context.__exit__.return_value = False
+        with patch.object(catches.subprocess, "Popen", return_value=context), \
+                patch.object(catches.os, "killpg") as kill:
+            with self.assertRaises(KeyboardInterrupt):
+                catches.invoke(["./gradlew", ":app:test"], self.repo, {})
+        kill.assert_called_once_with(12345, signal.SIGKILL)
+        self.assertEqual(process.communicate.call_count, 2)

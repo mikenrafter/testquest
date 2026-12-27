@@ -113,3 +113,12 @@ fun record(): Unit { println("37") }''')
         self.assertGreater(result["candidate_count"], 2)
         with self.assertRaises(ValueError):
             self.plan("fun product(): Int = 37", budget=0)
+
+    def test_generic_type_brackets_are_not_comparison_candidates(self):
+        # why: type argument brackets cannot form meaningful comparison faults.
+        # catches: spending the candidate budget on listOf<Int> syntax errors.
+        # reaches: generic call syntax is ignored while actual comparison expressions still mutate.
+        generic = self.plan("fun product(): List<Int> = listOf<Int>(37)")
+        self.assertFalse(any(row["operator"] == "comparison-boundary" for row in generic["mutants"]))
+        comparison = self.plan("fun product(): Boolean = 37 < 41")
+        self.assertTrue(any(row["operator"] == "comparison-boundary" for row in comparison["mutants"]))

@@ -73,7 +73,7 @@ class GradleCompilationTests(TqCase):
         # why: an invalid source fault and a missing compiler verdict have different evidence.
         # catches: merging compilation timeout into rejection or treating either as an assertion kill.
         # reaches: a compile process fails or returns no completed process.
-        for result, error, expected in ((subprocess.CompletedProcess([], 1, "", "type mismatch"), "", "rejected"),
+        for result, error, expected in ((subprocess.CompletedProcess([], 1, "", "e: file:///source/Product.kt:2:1 Type mismatch"), "", "rejected"),
                                          (None, "timed out", "error")):
             with self.subTest(expected=expected):
                 with patch.object(gradle_adapter.catches, "invoke", return_value=(result, error)):
@@ -117,3 +117,25 @@ class GradleCompilationTests(TqCase):
             second = gradle_adapter.run(self.argv, self.repo, self.path, self.selector, {}, compiled=True)
         self.assertEqual((first[0], second[0]), ("pass", "error"))
         self.assertTrue(all("--rerun-tasks" not in argv and "--rerun" in argv for argv in calls))
+
+    def test_build_infrastructure_failures_are_not_compiler_rejections(self):
+        # why: compile-rate denominators must distinguish invalid source from unavailable builds.
+        # catches: counting daemon death, signals, cache locks or dependency failures as compiler rejects.
+        # reaches: unsuccessful Gradle processes without compiler diagnostics remain errors.
+        failures = ((137, "Gradle daemon disappeared"), (-9, "killed"),
+                    (1, "Timeout waiting to lock file hash cache"),
+                    (1, "Could not resolve com.example:lib"),
+                    (1, "Task compileDebugUnitTestSources not found"))
+        for code, detail in failures:
+            with self.subTest(code=code, detail=detail):
+                result = subprocess.CompletedProcess([], code, "", detail)
+                with patch.object(gradle_adapter.catches, "invoke", return_value=(result, "")):
+                    self.assertEqual(gradle_adapter.compile_source_set(
+                        self.argv, self.repo, self.path, self.selector, {})[0], "error")
+        for detail in ("e: file:///source/Product.kt:2:1 Type mismatch",
+                       "Product.java:2: error: incompatible types"):
+            with self.subTest(diagnostic=detail):
+                result = subprocess.CompletedProcess([], 1, "", detail)
+                with patch.object(gradle_adapter.catches, "invoke", return_value=(result, "")):
+                    self.assertEqual(gradle_adapter.compile_source_set(
+                        self.argv, self.repo, self.path, self.selector, {})[0], "rejected")
