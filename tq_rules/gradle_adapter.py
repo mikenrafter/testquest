@@ -43,11 +43,69 @@ def command(path, task=None):
 
 
 def compilation_task(argv, path, selector, *, explicit=None):
-    return None
+    path = Path(path)
+    if (not argv or Path(argv[0]).name not in {"gradle", "gradlew", "gradlew.bat"}
+            or argv.count("--tests") != 1 or argv.index("--tests") + 1 >= len(argv)
+            or argv[argv.index("--tests") + 1] != selector):
+        raise ValueError("Compilation requires a direct Gradle command with one exact --tests selector")
+    if any(char in selector for char in "*?[]") or "." not in selector:
+        raise ValueError("Compilation requires an exact fully qualified test selector")
+    tasks = [part for part in argv[1:] if task_name(part) and part != selector]
+    if len(tasks) != 1:
+        raise ValueError("Compilation requires exactly one selected Gradle test task")
+    parts = tasks[0].strip(":").split(":")
+    if ("src" not in path.parts or path.is_absolute() or ".." in path.parts
+            or tuple(parts[:-1]) != path.parts[:path.parts.index("src")]):
+        raise ValueError("Compilation task cannot be bound to the selected test source module")
+    source_set = path.parts[path.parts.index("src") + 1]
+    task = parts[-1]
+    if source_set.startswith("test") and source_set != "test":
+        variant = task.removeprefix("test").removesuffix("UnitTest")
+        if task != "test" + variant + "UnitTest" or source_set[4:] != variant:
+            raise ValueError("Compilation task variant disagrees with the test source set")
+    elif source_set != "test":
+        raise ValueError("Only JVM unit-test source sets are supported")
+    if explicit is not None:
+        target = explicit.strip(":").split(":")
+        if not task_name(explicit) or tuple(target[:-1]) != tuple(parts[:-1]):
+            raise ValueError("Explicit compile task must name one task in the selected module")
+        return ":" + ":".join(target)
+    if task == "test":
+        compile_name = "testClasses"
+    elif task.startswith("test") and task.endswith("UnitTest") and task[4:-8]:
+        compile_name = "compile" + task[4:-8] + "UnitTestSources"
+    else:
+        raise ValueError("Custom Gradle test tasks require an explicit --compile-task mapping")
+    return ":" + ":".join((*parts[:-1], compile_name))
 
 
 def compile_source_set(argv, directory, path, selector, environment, *, explicit=None):
-    return "error", "Compilation gate is not available"
+    try:
+        task = compilation_task(argv, path, selector, explicit=explicit)
+        timeout = int(environment.get("TQ_GRADLE_TIMEOUT", "600"))
+        if timeout <= 0:
+            raise ValueError("TQ_GRADLE_TIMEOUT must be positive")
+        arguments = []
+        skip = False
+        for part in argv[1:]:
+            if skip:
+                skip = False
+                continue
+            if part == "--tests":
+                skip = True
+            elif task_name(part) and part != selector:
+                arguments.append(task)
+            elif part not in {"--rerun-tasks", "--rerun", "--no-build-cache"}:
+                arguments.append(part)
+        result, error = catches.invoke([argv[0], *arguments, "--no-build-cache"],
+                                       Path(directory), environment, timeout=timeout)
+        if result is None:
+            return "error", error
+        if result.returncode != 0:
+            return "rejected", (result.stderr or result.stdout).strip()
+        return "pass", ""
+    except (OSError, ValueError) as error:
+        return "error", str(error)
 
 def assertion_sites(directory, path, selector):
     from .ast_grep import line
@@ -67,7 +125,7 @@ def assertion_sites(directory, path, selector):
     return {line(check.node) for check in flow.checks.values()}
 
 
-def run(argv, directory, path, selector, environment):
+def run(argv, directory, path, selector, environment, *, compiled=False):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     directory = Path(directory).resolve()
     path = Path(path)
@@ -95,7 +153,8 @@ def run(argv, directory, path, selector, environment):
             timeout = int(environment.get("TQ_GRADLE_TIMEOUT", "600"))
             if timeout <= 0:
                 return "error", "TQ_GRADLE_TIMEOUT must be positive."
-            result, error = catches.invoke([*argv, "--rerun-tasks", "--no-build-cache"],
+            rerun = "--rerun" if compiled else "--rerun-tasks"
+            result, error = catches.invoke([*argv, rerun, "--no-build-cache"],
                                            directory, environment, timeout=timeout)
             if result is None:
                 return "error", error

@@ -152,6 +152,93 @@ def may_hold_notes(path):
         return True
 
 
+def tree_hash(directory):
+    digest = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if not (path.is_file() or path.is_symlink()):
+            continue
+        relative = str(path.relative_to(directory))
+        content = str(path.readlink()).encode() if path.is_symlink() else path.read_bytes()
+        digest.update(relative.encode() + b"\0" + hashlib.sha256(content).digest())
+    return digest.hexdigest()
+
+
+def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
+                   source_commit=None, source_tree=None):
+    from . import gradle_adapter
+    from .test_runner import Runner
+
+    evidence = dict(manifest, seed=manifest["operator_set"], source_commit=source_commit,
+                    source_tree=source_tree, selector=selector,
+                    baseline=dict(outcome="not-run", detail=""), attempted=0,
+                    compile=dict(passed=0, rejected=0, errors=0), executed=0,
+                    assertion_kills=0, survivors=0, execution_errors=0, mutants=[])
+    if not manifest["mutants"]:
+        return "inconclusive", "No supported source candidates; sensitivity is unresolved.", evidence
+    template = command or gradle_adapter.command(path)
+    runner = Runner(template)
+    argv = [part.replace("{test}", selector) for part in runner.template]
+    try:
+        task = gradle_adapter.compilation_task(argv, path, selector, explicit=compile_task)
+    except ValueError as error:
+        return "inconclusive", str(error), evidence
+    evidence["compile_task"] = task
+    evidence["test_command"] = argv
+    evidence["build_inputs"] = dict(source_tree=source_tree, compile_task=task,
+                                     environment={key: environment[key] for key in
+                                                  ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT",
+                                                   "TQ_GRADLE_TIMEOUT") if key in environment},
+                                     cache="same-test-notes-only")
+    outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
+                                                       explicit=compile_task)
+    if outcome != "pass":
+        evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
+        return "error", "Baseline compilation did not pass. " + detail, evidence
+    clean = runner.run(base, path, selector, compiled=True)
+    evidence["baseline"] = clean.row(selector)
+    if clean.outcome != "pass":
+        return "error", "Baseline did not pass. " + clean.detail, evidence
+    for candidate in manifest["mutants"]:
+        mutant = dict(candidate, selector=selector, compiled=False, outcome="not-run", detail="")
+        evidence["mutants"].append(mutant)
+        evidence["attempted"] += 1
+        source = base / candidate["path"]
+        original = source.read_bytes()
+        try:
+            # Verify the full source blob and exact span before writing any candidate.
+            if (hashlib.sha256(original).hexdigest() != candidate["source_hash"]
+                    or original[candidate["start"]:candidate["end"]].decode("utf-8") != candidate["before"]):
+                raise ValueError("Source candidate does not match the replay snapshot")
+            source.write_bytes(original[:candidate["start"]] + candidate["after"].encode("utf-8")
+                               + original[candidate["end"]:])
+            outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
+                                                               explicit=compile_task)
+            mutant["detail"] = detail
+            if outcome != "pass":
+                evidence["compile"]["rejected" if outcome == "rejected" else "errors"] += 1
+                mutant["outcome"] = "compile-" + outcome
+                continue
+            mutant["compiled"] = True
+            evidence["compile"]["passed"] += 1
+            result = runner.run(base, path, selector, compiled=True)
+            mutant.update(outcome=result.outcome, detail=result.detail,
+                          report=dict(selector=selector, fresh_xml=True, exactly_one=True))
+            if result.outcome in {"pass", "assertion"}:
+                evidence["executed"] += 1
+                evidence["assertion_kills" if result.outcome == "assertion" else "survivors"] += 1
+            else:
+                evidence["execution_errors"] += 1
+        except Exception as error:
+            mutant.update(outcome="error", detail=str(error))
+            evidence["execution_errors"] += 1
+        finally:
+            source.write_bytes(original)
+    if evidence["assertion_kills"]:
+        return "red", "", evidence
+    if (evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]):
+        return "inconclusive", "No assertion kill with complete execution evidence; sensitivity is unresolved.", evidence
+    return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
+
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None):
     repository = repo.root(repository)
     template = shlex.split("python3 -m unittest {test}" if command is None else command)
@@ -200,7 +287,11 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             else:
                 print(f'advisory: {error["path"]}:{error["line"]}: {message}. '
                       "It has no `catches:` note, so no replay depends on it.", file=sys.stderr)
+        derived_results = {}
+        source_tree = tree_hash(base) if any(path.suffix == ".kt" and not patch
+                                             for path, _, _, _, patch, _, _ in notes) else None
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
+            derived = None
             if patch:
                 is_c = path.suffix in C_LANGUAGES
                 if is_c and (build_template is None or command is None):
@@ -221,11 +312,22 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     argv = [part.replace("{test}", test) for part in template]
                     build = [part.replace("{test}", test) for part in build_template] if is_c else None
                     status, detail = replay(base, patch.strip(), argv, temp, environment, build=build)
+            elif path.suffix == ".kt":
+                from .kotlin_mutants import plan
+                key = (path, test, body_hash)
+                if key not in derived_results:
+                    manifest = plan(base, path, test)
+                    derived_results[key] = derived_replay(base, path, test, manifest, environment, command,
+                                                          source_commit=repo.resolve(repository, revision),
+                                                          source_tree=source_tree)
+                status, detail, derived = derived_results[key]
             else:
                 status, detail = "unreplayable", ""
             row = dict(path=str(path), line=line, test=test, description=description,
                        status=status, detail=detail)
-            if inventory and status in {"red", "green"}:
+            if derived is not None:
+                row.update(strategy="derived-source-v1", note_relation="unverified", derived=derived)
+            if inventory and derived is None and status in {"red", "green"}:
                 content = relative_patch(base, patch.strip()).read_bytes()
                 row["mutant"] = hashlib.sha256(content).hexdigest()
                 row["test"] = f"{path}::{qualified}"

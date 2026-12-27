@@ -144,9 +144,15 @@ command is:
 
 Use `TQ_GRADLE_TASK=:app:test` for a different task, or pass a direct Gradle
 command with `--cmd './gradlew :app:test --tests {test}'`. The default timeout
-is 600 seconds per invocation; `TQ_GRADLE_TIMEOUT` changes it. Every invocation
-forces tasks to rerun with the build cache disabled and clears that task's old
-JUnit XML reports.
+is 600 seconds per invocation; `TQ_GRADLE_TIMEOUT` changes it. Explicit patches
+and pins force tasks to rerun with the build cache disabled. Derived source
+replays first compile the whole selected unit-test source set:
+`:app:compileDebugUnitTestSources` for Android debug, or `:app:testClasses`
+for a JVM `:app:test` task. Other Android variants keep their module and variant.
+After this gate, only the named test task reruns. Each test invocation clears
+that task's old JUnit XML reports. Compiler rejection never invokes the mutant
+test and never counts as caught. Changed source is compiled again; unlocked
+build inputs do not share compiler verdicts across tests.
 
 Replay requires a passing baseline, exactly one matching test result, and an
 assertion failure at a written assertion in that test's source. Kotlin `runTest`

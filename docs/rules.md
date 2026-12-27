@@ -257,6 +257,11 @@ boundaries, condition negation and dropped statement calls. Direct asserted call
 come first, then other direct calls and one-hop helpers. Ambiguous overloads and
 unsupported source targets remain visible as gaps. Source faults measure the
 named test's sensitivity; they do not verify the fault described in prose.
+Each source fault must pass the selected module and variant's complete unit-test
+source compilation before the named test runs. A rejected compilation stays in
+the evidence and cannot be an assertion kill. Named replay retains fresh XML,
+exactly-one-test attribution and written assertion-site checks. Source bytes
+are restored after every candidate, including timeout and execution errors.
 
 **Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
 
