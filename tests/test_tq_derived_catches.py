@@ -58,7 +58,9 @@ class ValueTest {
             failing = (broken and mode not in {'survive', 'skipped', 'wrong-test'}) or mode == 'baseline'
             if failing:
                 kind = 'java.lang.IllegalStateException' if mode == 'runtime' else 'java.lang.AssertionError'
-                site = 'Product.kt:2' if mode == 'away' else 'ValueTest.kt:7'
+                test_lines = Path('app/src/test/kotlin/example/ValueTest.kt').read_text().splitlines()
+                number = next(i for i, line in enumerate(test_lines, 1) if line.strip().startswith('assertEquals('))
+                site = 'Product.kt:2' if mode == 'away' else 'ValueTest.kt:' + str(number)
                 detail = 'expected 37\\n\\tat ' + owner + '.' + method + '(' + site + ')'
                 failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
             if mode == 'skipped' and broken:
@@ -173,3 +175,80 @@ class ValueTest {
         for mode in ("away", "runtime"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.replay(mode)["status"], "inconclusive")
+
+    def test_multiple_notes_share_one_replay_and_one_ledger_kill(self):
+        # why: separate prose notes on one test describe one sensitivity measurement.
+        # catches: compiling and counting the same generated mutant once per note.
+        # reaches: two notes on one test share a single baseline and mutant result.
+        from tq_rules import ledger
+        source = (self.repo / self.test_path).read_text().replace(
+            "// catches: incorrect product value",
+            "// catches: incorrect product value\n        // catches: changed return")
+        self.write(str(self.test_path), source)
+        self.commit("Add another fault note")
+        rows, events = ledger.kill(self.repo, "fixture", False,
+                                   "./gradlew :app:testDebugUnitTest --tests {test}")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["status"], "red")
+        self.assertEqual(rows[0]["derived"], rows[1]["derived"])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["strategy"], "derived-source-v1")
+        self.assertEqual(events[0]["red"], [str(self.test_path) + "::ValueTest::value"])
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        self.assertEqual(sum(not call["broken"] and "--tests" in call["args"] for call in calls), 1)
+
+    def test_replay_errors_take_precedence_over_surviving_patch(self):
+        # why: a broken baseline needs attention even when another explicit fault survives.
+        # catches: exit status one hiding errors or informational derived rows changing the gate.
+        # reaches: mixed replay rows select error, explicit survival and unsupported evidence in order.
+        from tq_rules.cli import print_replays
+        from contextlib import redirect_stdout
+        import io
+        base = dict(path="test.kt", line=1, test="Test.value", description="fault", detail="")
+        for rows, expected in (([dict(base, status="green"), dict(base, status="error")], 2),
+                               ([dict(base, status="green")], 1),
+                               ([dict(base, status="inconclusive")], 3),
+                               ([dict(base, status="green", strategy="derived-source-v1")], 0),
+                               ([dict(base, status="inconclusive", strategy="derived-source-v1")], 0)):
+            with self.subTest(expected=expected):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(print_replays(rows, True), expected)
+
+    def test_restore_source_after_raised_compile_or_test_runner(self):
+        # why: replay copies are reused and a raised error must not contaminate the next baseline.
+        # catches: restoring only successful candidates or only process timeouts.
+        # reaches: a changed source is restored after a compiler or runner raises an exception.
+        from unittest.mock import patch
+        from tq_rules import gradle_adapter, kotlin_mutants
+        from tq_rules.test_runner import Run, Runner
+        manifest = kotlin_mutants.plan(self.repo, self.test_path, "example.ValueTest.value")
+        self.assertTrue(manifest["mutants"])
+        for at_compile in (True, False):
+            calls = []
+            def compile_source_set(*args, **kwargs):
+                calls.append("compile")
+                if at_compile and len(calls) > 1:
+                    self.assertNotEqual((self.repo / self.product).read_bytes(), self.original)
+                    raise RuntimeError("compiler failed")
+                return "pass", ""
+            results = [Run("junit", "pass", ""), RuntimeError("runner failed")]
+            with self.subTest(at_compile=at_compile):
+                with patch.object(gradle_adapter, "compile_source_set", side_effect=compile_source_set), \
+                        patch.object(Runner, "run", side_effect=results):
+                    status, _, evidence = catches.derived_replay(
+                        self.repo, self.test_path, "example.ValueTest.value", manifest, {})
+                self.assertEqual(status, "inconclusive")
+                self.assertEqual(evidence["assertion_kills"], 0)
+                self.assertEqual((self.repo / self.product).read_bytes(), self.original)
+
+    def test_cli_budget_and_exact_test_selection(self):
+        # why: users need a bounded experiment on selected methods without replaying the repository.
+        # catches: accepting budget flags but applying them after unselected tests run.
+        # reaches: an exact selector emits only its note and applies at most one candidate.
+        self.tq("catches", "--candidate-budget", "0", code=(2,))
+        rows = json.loads(self.tq("catches", "--candidate-budget", "1", "--test",
+                                 "example.ValueTest.value", "--json"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "red")
+        self.assertEqual(rows[0]["derived"]["attempted"], 1)
+        self.assertEqual(json.loads(self.tq("catches", "--test", "example.ValueTest.absent", "--json")), [])
