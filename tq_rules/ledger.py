@@ -241,7 +241,8 @@ def record_commit(repository, name, commit, parents, generation, metadata, other
     if diagnostics is not None:
         diagnostics.extend(row | dict(commit=commit) for row in errors)
     unreadable = {row["path"] for row in errors}
-    affected = {str(path) for path in moves if str(moves[path]) in unreadable}
+    affected = {str(path) for old, new in moves.items()
+                if str(old) in unreadable or str(new) in unreadable for path in (old, new)}
     unreadable.update(affected)
     before = {name: test for name, test in before.items() if str(test.path) not in unreadable}
     after = {name: test for name, test in after.items() if str(test.path) not in unreadable}

@@ -76,6 +76,25 @@ class JvmQualityTests(TqCase):
         events = [json.loads(line) for line in local.read_text().splitlines()]
         self.assertTrue(any(e["event"] == "lint" and e["test"] == "test_a.py::test_a" for e in events))
 
+    def test_ledger_rename_from_unreadable_has_no_false_births(self):
+        # why: repair and rename do not prove when a JVM test was born.
+        # catches: recording births when only the old rename path was unreadable
+        source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass History {\n'
+                  + "".join(f'@Test fun old{index}() {{ assertEquals(37, actual()) }}\n'
+                            for index in range(12))
+                  + 'fun helper() { open() }\n}\n')
+        self.write("Old.kt", source)
+        self.commit("Old tests")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.git("mv", "Old.kt", "New.kt")
+        self.write("New.kt", source.replace("open()", "openFile()"))
+        self.commit("Repair and rename")
+        local = self.scratch / "ledger.jsonl"
+        self.tq("log", "record", "--since", self.base, "--ledger", local,
+                "--global-ledger", self.scratch / "shared.jsonl", code=(3,))
+        events = [json.loads(line) for line in local.read_text().splitlines()]
+        self.assertEqual([row for row in events if row["event"] in {"born", "died"}], [])
+
     def test_dynamic_kotest_titles_remain_in_inventory(self):
         # why: generated names still declare tests whose empty bodies must be judged.
         # catches: silently dropping interpolated or constant Kotest titles
@@ -231,17 +250,6 @@ class JvmQualityTests(TqCase):
                          [("JUnit4.kt", "wrong constant", "unreplayable"),
                           ("JavaTest.java", "wrong constant", "unreplayable")])
 
-    def test_unreadable_pin_candidates_only_block_jvm_replay(self):
-        # why: adding JVM pins must preserve advisory handling of unreadable Python files without catches notes.
-        # catches: extending the new JVM pin-blocking policy to existing Python scans
-        self.write("broken.py", "# tq-mutant placeholder\nbroken(\n")
-        self.commit("Unreadable Python without replay notes")
-        self.assertEqual(json.loads(self.tq("catches", "--json")), [])
-        self.write("Broken.kt", "// tq-mutant placeholder\nclass Broken { @Test fun (\n")
-        self.commit("Unreadable JVM pin candidate")
-        self.tq("catches", code=(2,))
-
-
     def test_jvm_package_names_do_not_hide_lint_or_catches(self):
         # why: generated-output directory names are legal JVM package segments.
         # catches: silently pruning source packages from lint and pin discovery
@@ -260,6 +268,17 @@ class JvmQualityTests(TqCase):
                                         for row in result["findings"]))
                     rows = json.loads(self.tq("catches", "--json"))
                     self.assertTrue(any(row["path"].endswith(path) for row in rows))
+
+    def test_unreadable_pin_candidates_only_block_jvm_replay(self):
+        # why: adding JVM pins must preserve advisory handling of unreadable Python files without catches notes.
+        # catches: extending the new JVM pin-blocking policy to existing Python scans
+        self.write("broken.py", "# tq-mutant placeholder\nbroken(\n")
+        self.commit("Unreadable Python without replay notes")
+        self.assertEqual(json.loads(self.tq("catches", "--json")), [])
+        self.write("Broken.kt", "// tq-mutant placeholder\nclass Broken { @Test fun (\n")
+        self.commit("Unreadable JVM pin candidate")
+        self.tq("catches", code=(2,))
+
 
 class GradleReplayTests(TqCase):
     def setUp(self):
