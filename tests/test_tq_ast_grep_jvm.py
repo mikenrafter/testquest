@@ -516,3 +516,80 @@ class AstGrepJvm(TqCase):
         rows = json.loads(self.tq("catches", "--json", code=(3,)))
         self.assertEqual([(r["status"], r["test"]) for r in rows],
                          [("inconclusive", "<unknown>")])
+
+    def test_computed_kotest_registrations_are_inconclusive(self):
+        # why: a supported sibling cannot account for dynamically named test bodies.
+        # catches: silently accepting calls through values, properties and call results
+        sibling = '// why: z\n// catches: y\n"noted" { f() shouldBe 37 }\n'
+        cases = [
+            ("StringSpec", 'listOf("a","b").forEach { n -> n { } }'),
+            ("StringSpec", 'for (c in cases) { c.name { } }'),
+            ("StringSpec", 'for (c in cases) { c.name.config(invocations = 2) { } }'),
+            ("StringSpec", 'for (c in cases) { c.test { } }'),
+            ("StringSpec", 'factory().name.config(invocations = 2) { }'),
+            ("StringSpec", 'mapOf("a" to 1).forEach { (k, v) -> k { } }'),
+            ("FreeSpec", 'cases.forEach { c -> c.name - { "x" { } } }'),
+            ("FreeSpec", 'cases.forEach { c -> c.name { } }'),
+            ("FreeSpec", 'listOf("a").forEach { n -> n - { "x" { } } }'),
+            ("WordSpec", '"s" should { listOf("a").forEach { n -> n { } } }'),
+            ("StringSpec", 'val t = make(); t { }'),
+            ("StringSpec", 'title().config(invocations = 2) { }'),
+            ("StringSpec", 'listOf("a").forEach { n -> n.config(invocations = 2) { } }'),
+            ("StringSpec", 'title() { }'),
+            ("StringSpec", '("x %d".format(3)) { }'),
+        ]
+        for style, expression in cases:
+            with self.subTest(style=style, expression=expression):
+                self.write("Computed.kt", f"import io.kotest.core.spec.style.{style}\n"
+                           "import io.kotest.matchers.shouldBe\n"
+                           f"class A : {style}({{\n{sibling}{expression}\n}})\n")
+                data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                self.assertEqual([r["rule"] for r in data["findings"]], ["parse-error"])
+
+    def test_typealiased_test_annotations_keep_test_verdicts(self):
+        # why: typealiases name the same annotation as an imported test annotation.
+        # catches: silently omitting tests annotated with chained aliases
+        for target in ("org.junit.Test", "Test"):
+            with self.subTest(target=target):
+                self.write("Alias.kt", "import org.junit.Test\n"
+                           f"typealias T = {target}\ntypealias U = T\n"
+                           "class B { @U fun b() { } }\n")
+                data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
+
+    def test_string_spec_helpers_need_registration_receiver_provenance(self):
+        # why: a string receiver alone does not make an ordinary helper a test declaration.
+        # catches: gating a non-config helper while hiding a real finding in a specification
+        self.write("Helpers.kt", "import io.kotest.core.spec.style.StringSpec\n"
+                   "fun String.transform(body: () -> Unit) { body() }\n"
+                   "class A : StringSpec({ \"x\".transform { }; \"empty\" { } })\n")
+        data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
+
+    def test_ordinary_helpers_do_not_hide_junit_findings(self):
+        # why: receiver methods outside test bodies are not specification registrations.
+        # catches: replacing a real no-assert verdict with an inventory gap
+        helpers = [
+            'val n = "a".let { it }',
+            'fun h() { "ab".forEach { println(it) } }',
+            'suspend fun h() { vm.state.test { awaitItem() } }',
+            'fun h() { whenever(repo.x()).then { 3 } }',
+            'fun h() { given { repo.x() }.willReturn(3) }',
+            'val p = q.and { true }',
+            'fun h() { dir.include("*.kt") }',
+        ]
+        for helper in helpers:
+            with self.subTest(helper=helper):
+                self.write("Helper.kt", "import org.junit.Test\n"
+                           "import org.junit.Assert.assertEquals\n"
+                           "class A { @Test fun good() { assertEquals(37, f()) }\n"
+                           "@Test fun empty() { }\n" + helper + "\n}\n")
+                data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
+        self.write("Helper.kt", "")
+        self.write("Helper.java", "import org.junit.Test;\n"
+                   "class A { @Test public void empty() { }\n"
+                   "void helper() { fut.then(() -> x()); } }\n")
+        data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+        self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
+

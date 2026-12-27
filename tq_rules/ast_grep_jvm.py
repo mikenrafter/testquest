@@ -414,6 +414,13 @@ class File:
                     continue
                 alias = child(child(entry, "import_alias"), *IDENTIFIERS)
                 self.imports[name(alias) or qualified.text().rsplit(".", 1)[-1]] = qualified.text()
+        if kotlin:
+            aliases = {declaration_name(entry): child(entry, "user_type")
+                       for entry in query(syntax.root, "type_alias")}
+            for _ in aliases:
+                for alias, target in aliases.items():
+                    if target is not None:
+                        self.imports[alias] = self.imports.get(target.text(), target.text())
         for entry in query(syntax.root, "function_declaration" if kotlin else "method_declaration"):
             if body_of(entry) is not None:
                 scope = next((parent for parent in entry.ancestors() if parent.kind() in
@@ -1207,6 +1214,7 @@ class File:
     def inventory_gaps(self, test_bodies):
         """Account for test-shaped syntax that the supported inventory did not consume."""
         from .ast_grep_jvm_signatures import signature
+        from .ast_grep_jvm_checks import SYNCHRONOUS, ITERATING
 
         framework = any(
             target.startswith(TEST_NAMESPACES + ("io.kotest.core.spec.", "org.testng."))
@@ -1278,11 +1286,29 @@ class File:
             callback = (bool(call.callbacks()) or bool(query(node, "callable_reference") if kotlin else query(node, "method_reference"))
                         or bool(set(call.named) & {"body", "test", "testCase"})
                         or method in methods and any(arg.kind() in IDENTIFIERS for arg in call.args[1:]))
-            spec_name = (method in methods or self.string_expression(registration.callee)
-                         or self.string_expression(call.receiver)
-                         or bool(specification and self.specification_receiver(registration.receiver)
-                                 and registration.args and self.string_expression(registration.args[0])))
-            if method == "include" or (spec_name and callback):
+            spec_context = specification or any(parent.kind() == "delegation_specifier"
+                                                for parent in node.ancestors())
+            spec_receiver = self.specification_receiver(registration.receiver)
+            spec_name = bool(spec_context and (
+                method in methods and spec_receiver
+                or self.string_expression(registration.callee)
+                or call.method == "config" and self.string_expression(call.receiver)
+                or spec_receiver and registration.args and self.string_expression(registration.args[0])))
+            owner = owner_of(node)
+            string_spec = owner is not None and self.style(owner) in {"StringSpec", "FreeSpec", "WordSpec"}
+            title = call.receiver if call.method == "config" else call.callee
+            title_root = title
+            while title_root is not None and title_root.kind() in {"navigation_expression", "field_access"}:
+                title_root = member(title_root)[0]
+            title_call = call_of(title_root)
+            bound_title = bool(name(title_root)
+                               and self.visible_binding(title_root, name(title_root))[1] is not None)
+            dynamic_title = (string_spec and (method not in methods or not spec_receiver)
+                             and registration.method not in SYNCHRONOUS | ITERATING
+                             and (bound_title or title_call is not None
+                                  or registration.receiver is None))
+            if (spec_context and method == "include" and spec_receiver
+                    or (spec_name or dynamic_title) and callback):
                 if signature(self, registration)[0] not in {"mockito", "mockk"}:
                     yield node, call.method or call.callee.text()
 
