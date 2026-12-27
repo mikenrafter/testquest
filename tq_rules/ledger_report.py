@@ -65,18 +65,21 @@ def kills(events, aliases, versions, current, dead):
     def identity(repository, test, body=None):
         return versions.get((repository, test, body), aliases.get((repository, test), (repository, test)))
 
-    touched, failed = set(), set()
+    touched, failed, explicit = set(), set(), set()
     killed, unique = defaultdict(set), defaultdict(set)
     for entry in events:
         repository = entry["repo"]
         if entry["event"] == "kill":
             bodies = entry.get("bodies", {})
             red = {identity(repository, test, bodies.get(test)) for test in entry["red"]}
-            touched.update(red)
-            touched.update(identity(repository, test, bodies.get(test)) for test in entry["green"])
+            green = {identity(repository, test, bodies.get(test)) for test in entry["green"]}
+            touched.update(red | green)
+            derived = entry.get("strategy") == "derived-source-v1"
+            if not derived:
+                explicit.update(red | green)
             for test in red:
                 killed[test].add(entry["mutant"])
-            if len(red) == 1:
+            if not derived and len(red) == 1:
                 unique[next(iter(red))].add(entry["mutant"])
         elif entry["event"] == "run" and entry.get("status") in {"failed", "flaky"}:
             failed.add(identity(repository, entry["test"]))
@@ -93,7 +96,7 @@ def kills(events, aliases, versions, current, dead):
             name = f"{test[0]}::{name}"
         tests[name] = dict(kills=len(killed[test]), unique_kills=len(unique[test]),
                            observed=test in touched, failed=test in failed)
-        if test in touched and test not in failed and test not in dead and not unique[test]:
+        if test in explicit and test not in failed and test not in dead and not unique[test]:
             candidates.append(name)
     return tests, sorted(candidates)
 

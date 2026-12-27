@@ -272,9 +272,15 @@ No-kill derived results remain informational until the candidate budget has
 been validated. Failed clean baselines remain errors; derived baseline errors
 precede explicit patch-survival exit status. Existing patches and inline pins
 keep their replay, attribution and exit precedence rules.
-Derived notes use the module's Gradle default when the supplied command names
-another language, including the ledger's default Python command. Direct Gradle
-commands override that default, using the same selection rule as JVM inline pins.
+Derived notes apply only to Gradle projects. With no command, they use the
+module's Gradle default. An explicit command is never replaced; non-Gradle
+commands remain inconclusive. A clean baseline gates only when one exact named
+test failed or compiler diagnostics reject clean source. Missing tools or
+tasks, unsupported options, ambiguous reports, skips and timeouts do not gate.
+Compiler rejection counts require compiler diagnostics. Infrastructure failures
+remain errors, and prevent a no-kill row from being green. Derived build outputs
+stay in their own copy so later explicit replay starts clean. Unmatched `--test`
+selectors produce a diagnostic row and exit status 3.
 
 **Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
 

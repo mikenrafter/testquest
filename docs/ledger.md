@@ -133,7 +133,28 @@ Imports judgments from a JSONL file into `verdict` events. Each line must includ
 tq log kill [--repo PATH] [--worktree] [--cmd CMD] [--ledger PATH]
 ```
 
-Replays every `# catches: ... [patch: PATH]` fault patch in the repository and appends one `kill` event per fault patch. Kotlin and Java use `// catches:` comments and can also replay inline `// tq-mutant` pins. JVM kills record the canonical source test identity and its body hash. `--cmd` defaults to `python3 -m unittest {test}` and must include `{test}` so each replay result can be attributed to its test. For JVM tests, pass a direct Gradle command such as `--cmd './gradlew :app:testDebugUnitTest --tests {test}'`. Exits with status 1 if any replay stays green, or 2 if a patch fails or the baseline errors.
+Replays fault patches, JVM inline `// tq-mutant` pins and Kotlin `.kt` notes
+without patches. It appends one `kill` event per distinct fault, combining the
+named tests that caught or survived it. JVM evidence records canonical source
+test identities and body hashes. Derived events additionally carry
+`strategy: derived-source-v1`, their versioned operator and
+`note_relation: unverified`. Compiler rejects and unattributable executions
+produce no kill event. Multiple notes on one test do not multiply mutant counts.
+
+`--cmd` defaults to `python3 -m unittest {test}` and must include `{test}`.
+For derived Kotlin evidence, pass a direct Gradle command such as
+`--cmd './gradlew :app:testDebugUnitTest --tests {test}'`. Explicit commands
+are never replaced for derived notes; a non-Gradle command leaves them
+inconclusive. JVM inline pins keep their existing Gradle default selection.
+
+Existing explicit replay exit rules remain: a surviving fault exits 1;
+patch or baseline errors exit 2 when no surviving explicit fault takes
+precedence. Derived survivors and inconclusive results add no failing status.
+A derived clean baseline exits 2 only for an exact named test failure or a
+compiler rejection with diagnostics, and takes precedence over explicit
+survival. Missing tools or tasks, unsupported options, timeouts and ambiguous
+or skipped JUnit reports remain informational. `tq catches --json` retains
+the full derived manifest, compiler rejects and execution outcomes.
 
 ### `tq log report`
 
@@ -146,7 +167,11 @@ The report covers five kinds of evidence.
 1. Phase survival (`Born`, `Died`, `Survived` by `Test-Phase`).
 2. Rule precision (`Real`, `Intended`, `False`, `Unjudged`, `Strict`, `Loose` by rule and rule version).
 3. Allows per rule. The count covers distinct suppressed findings recorded in the ledger. Rerunning lint on the same test body and finding location leaves the count unchanged.
-4. Test kills (`Kills` and `Unique` kills per test).
-5. Deletion candidates (living tests observed in `kill` events with zero unique kills and no recorded failure).
+4. Test kills (`Kills` and `Unique` kills per test). `Kills` includes observed
+   derived assertion kills as informational evidence. `Unique` excludes derived
+   events in this build, pending validation of their use for test recommendations.
+5. Deletion candidates (living tests observed in explicit patch or pin replays
+   with zero unique kills and no recorded failure). Derived observations alone
+   never make a test a deletion candidate, including survivors and shared kills.
 
 With `--global`, the report includes the combined summary and a breakdown for each repository. In JSON, the breakdown is under `repositories`, keyed by the global `repo` identifier. Use `--repo` with `--global` to select by identifier, checkout directory name, or remote repository name. A name shared by several repositories includes all matches. A global report works outside a Git worktree when the global path is available there.

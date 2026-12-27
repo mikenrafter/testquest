@@ -86,7 +86,7 @@ class Runner:
             return test.qualified.replace("::", " ")
         return test.identifier
 
-    def run(self, directory, path, selector, *, compiled=False):
+    def run(self, directory, path, selector, *, compiled=False, baseline=False):
         classifier = self.classifier(path)
         command = [part.replace("{test}", selector) for part in self.template]
         environment = repo.git_environment()
@@ -103,7 +103,8 @@ class Runner:
         if classifier == "junit" and any(Path(part).name in {"gradle", "gradlew", "gradlew.bat"} for part in command):
             from . import gradle_adapter
 
-            outcome, detail = gradle_adapter.run(command, directory, path, selector, environment, compiled=compiled)
+            outcome, detail = gradle_adapter.run(command, directory, path, selector, environment,
+                                                compiled=compiled, baseline=baseline)
             return Run(classifier, outcome, detail)
         result, error = catches.invoke(command, directory, environment)
         if result is None:

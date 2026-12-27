@@ -109,7 +109,8 @@ def function_candidates(directory, file, function, depth):
         elif node.kind() == "call_expression" and node.parent().kind() in {"statements", "control_structure_body"}:
             add(node, "Unit", "drop-call")
         for token in node.children():
-            if not token.is_named() and token.kind() in swaps:
+            if (node.kind() in {"comparison_expression", "equality_expression", "binary_expression"}
+                    and not token.is_named() and token.kind() in swaps):
                 add(token, swaps[token.kind()], "comparison-boundary")
     return list(result.values())
 

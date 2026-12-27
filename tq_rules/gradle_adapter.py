@@ -2,6 +2,7 @@
 import fcntl
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -48,6 +49,13 @@ def replay_command(path, template=None):
            for part in shlex.split(template or "")):
         return template
     return command(path)
+
+def project_exists(directory, path):
+    directory, path = Path(directory), Path(path)
+    module = directory.joinpath(*path.parts[:path.parts.index("src")])
+    markers = ("gradlew", "gradlew.bat", "settings.gradle", "settings.gradle.kts",
+               "build.gradle", "build.gradle.kts")
+    return any((root / marker).is_file() for root in (directory, module) for marker in markers)
 
 def compilation_task(argv, path, selector, *, explicit=None):
     path = Path(path)
@@ -109,7 +117,10 @@ def compile_source_set(argv, directory, path, selector, environment, *, explicit
         if result is None:
             return "error", error
         if result.returncode != 0:
-            return "rejected", (result.stderr or result.stdout).strip()
+            detail = (result.stderr or result.stdout).strip()
+            diagnostic = re.search(r"(?m)^(?:e: (?:file:|.+\.(?:kt|kts):)|(?:[^\n]*:\s*)?error:)",
+                                   result.stderr + "\n" + result.stdout)
+            return ("rejected" if result.returncode == 1 and diagnostic else "error"), detail
         return "pass", ""
     except (OSError, ValueError) as error:
         return "error", str(error)
@@ -132,7 +143,7 @@ def assertion_sites(directory, path, selector):
     return {line(check.node) for check in flow.checks.values()}
 
 
-def run(argv, directory, path, selector, environment, *, compiled=False):
+def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     directory = Path(directory).resolve()
     path = Path(path)
@@ -177,7 +188,12 @@ def run(argv, directory, path, selector, environment, *, compiled=False):
                 return "error", "Gradle did not report exactly the one named test (inconclusive)."
             case = selected[0]
             failures = case.findall("failure")
-            if case.find("skipped") is not None or case.find("error") is not None:
+            if case.find("skipped") is not None:
+                return "error", "Gradle named test was skipped or errored."
+            errors = case.findall("error")
+            if baseline and result.returncode == 1 and (failures or errors):
+                return "failure", "\n".join("".join(entry.itertext()).strip() for entry in [*failures, *errors])
+            if errors:
                 return "error", "Gradle named test was skipped or errored."
             if result.returncode == 0 and not failures:
                 return "pass", ""

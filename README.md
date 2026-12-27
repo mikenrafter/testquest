@@ -155,7 +155,8 @@ test and never counts as caught. Changed source is compiled again; unlocked
 build inputs do not share compiler verdicts across tests.
 `--candidate-budget N` bounds derived candidates per test (initial default: 4).
 Use repeatable `--test example.ValueTest.value` selectors to replay only those
-tests' notes. A custom unit-test task requires `--compile-task :app:compileContractSources`;
+tests' notes. An unmatched selector produces a named inconclusive row and exit
+status 3. A custom unit-test task requires `--compile-task :app:compileContractSources`;
 the compile task must belong to the selected module. Compiler verdicts are
 reused only by notes sharing the same test and replay result. Dependency and
 toolchain changes require a new run.
@@ -167,7 +168,10 @@ fault failed at the named test's written assertion; `green` means valid replays
 all survived. A result without valid execution, or with unresolved execution
 errors and no kill, is `inconclusive`. Derived no-kill results are informational
 and add no failing exit status while the candidate budget is being validated.
-A failed clean baseline remains an error. Derived baseline errors take
+A clean baseline is an error only when exactly the named test failed, or
+compilation failed with compiler diagnostics. Missing wrappers or tasks,
+unsupported Gradle options, ambiguous or skipped JUnit results and timeouts
+remain informational inconclusive results. Derived baseline errors take
 precedence over surviving explicit patches; existing explicit replay exit
 precedence stays unchanged. `tq log kill` records each derived mutant once per
 run, with separate derived-source provenance and an unverified prose relationship.
@@ -179,17 +183,23 @@ file and line identify its written assertion. For explicit patches and pins,
 compilation failures, skipped tests, missing reports, product crashes and
 assertions in product code produce errors. Derived replay retains compiler
 rejects separately and reports uncertain no-kill results as inconclusive.
+Daemon failures, signals, lock timeouts and dependency failures are build errors,
+not compiler rejects; a no-kill row with any such error stays inconclusive.
 Standard `module/src/...` layouts and
 `module/build/test-results/TASK/TEST-*.xml` reports are supported. Custom build
 directories, parameterized or dynamic display names, indirect assertion sites
 and arbitrary wrappers can remain inconclusive. The replay copies restore
 mutated source even when verification fails; the original checkout is never
-mutated.
+mutated. Derived build outputs use a separate copy, so explicit patches keep
+their clean input tree. A read-only target remains inconclusive without losing
+other note rows; a failed restoration after writing still aborts the command.
 
-`tq log kill` records JVM kills too. JVM inline pins and derived Kotlin notes use the Gradle default when
+`tq log kill` records JVM kills too. JVM inline pins use the Gradle default when
 `--cmd` names another language's runner, including the default Python command.
 A direct Gradle `--cmd` overrides it. Patch-based replay still uses the supplied
-command.
+command. Derived notes require a Gradle project. They use the module default
+only when no command was supplied; an explicit `--cmd` is preserved, and a
+non-Gradle command produces an informational inconclusive row.
 
 ### Walk-through
 

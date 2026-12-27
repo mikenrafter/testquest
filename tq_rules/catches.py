@@ -67,7 +67,7 @@ def invoke(command, directory, environment, *, timeout=TIMEOUT, cancelled=None, 
                               start_new_session=True) as process:
             try:
                 out, err = communicate(process, timeout, cancelled)
-            except (InterruptedError, subprocess.TimeoutExpired) as error:
+            except BaseException as error:
                 try:
                     if on_timeout is not None and isinstance(error, subprocess.TimeoutExpired):
                         on_timeout()
@@ -193,10 +193,12 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                     assertion_kills=0, survivors=0, execution_errors=0, mutants=[])
     if not manifest["mutants"]:
         return "inconclusive", "No supported source candidates; sensitivity is unresolved.", evidence
-    runner = Runner(gradle_adapter.replay_command(path, command))
-    argv = [part.replace("{test}", selector) for part in runner.template]
     try:
+        runner = Runner(command if command is not None else gradle_adapter.command(path))
+        argv = [part.replace("{test}", selector) for part in runner.template]
         task = gradle_adapter.compilation_task(argv, path, selector, explicit=compile_task)
+        if not gradle_adapter.project_exists(base, path):
+            return "inconclusive", "Derived source replay requires a Gradle project.", evidence
     except ValueError as error:
         return "inconclusive", str(error), evidence
     evidence["compile_task"] = task
@@ -206,19 +208,22 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                                                        explicit=compile_task)
     if outcome != "pass":
         evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
-        return "error", "Baseline compilation did not pass. " + detail, evidence
-    clean = runner.run(base, path, selector, compiled=True)
+        status = "error" if outcome == "rejected" else "inconclusive"
+        return status, "Baseline compilation did not pass. " + detail, evidence
+    clean = runner.run(base, path, selector, compiled=True, baseline=True)
     evidence["baseline"] = clean.row(selector)
     if clean.outcome != "pass":
-        return "error", "Baseline did not pass. " + clean.detail, evidence
+        status = "error" if clean.outcome in {"failure", "assertion"} else "inconclusive"
+        return status, "Baseline did not pass or could not be attributed. " + clean.detail, evidence
     for candidate in manifest["mutants"]:
         mutant = dict(candidate, selector=selector, compiled=False, outcome="not-run", detail="")
         evidence["mutants"].append(mutant)
         evidence["attempted"] += 1
         source = base / candidate["path"]
-        original = source.read_bytes()
+        original = None
         stage = "source"
         try:
+            original = source.read_bytes()
             # Verify the full source blob and exact span before writing any candidate.
             if (hashlib.sha256(original).hexdigest() != candidate["source_hash"]
                     or original[candidate["start"]:candidate["end"]].decode("utf-8") != candidate["before"]):
@@ -252,7 +257,15 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             else:
                 evidence["execution_errors"] += 1
         finally:
-            source.write_bytes(original)
+            if original is not None:
+                try:
+                    current = source.read_bytes()
+                except OSError:
+                    current = None
+                if current != original:
+                    source.write_bytes(original)
+                    if source.read_bytes() != original:
+                        raise OSError("Source restoration did not restore the original bytes")
     if evidence["assertion_kills"]:
         return "red", "", evidence
     if (evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]):
@@ -312,8 +325,14 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 print(f'advisory: {error["path"]}:{error["line"]}: {message}. '
                       "It has no `catches:` note, so no replay depends on it.", file=sys.stderr)
         if selectors:
+            matched = {note[2] for note in notes}
+            for selector in sorted(selectors - matched):
+                rows.append(dict(path="<selection>", line=1, test=selector,
+                                 description="No matching catches note", status="inconclusive",
+                                 detail=f"No catches note matches --test {selector}."))
             notes = [note for note in notes if note[2] in selectors]
         derived_results = {}
+        derived_base = None
         source_tree = tree_hash(base) if any(path.suffix == ".kt" and not patch
                                              for path, _, _, _, patch, _, _ in notes) else None
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
@@ -343,7 +362,10 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 key = (path, test, body_hash)
                 if key not in derived_results:
                     manifest = plan(base, path, test, budget=candidate_budget)
-                    derived_results[key] = derived_replay(base, path, test, manifest, environment, command,
+                    if manifest["mutants"] and derived_base is None:
+                        derived_base = Path(temp) / "derived"
+                        shutil.copytree(base, derived_base, symlinks=True)
+                    derived_results[key] = derived_replay(derived_base or base, path, test, manifest, environment, command,
                                                           compile_task=compile_task,
                                                           source_commit=repo.resolve(repository, revision),
                                                           source_tree=source_tree)
