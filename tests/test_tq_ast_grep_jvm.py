@@ -660,3 +660,33 @@ class AstGrepJvm(TqCase):
         self.assertEqual(json.loads(result.stdout), [])
         self.assertIn("advisory:", result.stderr)
         self.assertIn("It has no \u0060catches:\u0060 note", result.stderr)
+
+    def test_annotated_compose_function_types_keep_test_verdicts(self):
+        # why: a Compose callback type cannot make every test in its class unreadable.
+        # catches: treating the arrow of an annotated function type as invalid Kotlin
+        callbacks = [
+            "private fun show(tag: String, content: @Composable () -> Unit) { rule.setContent(content) }",
+            "private fun show(content: @Composable () -> Unit) { rule.setContent(content) }",
+            "private fun show(content: @Composable () -> Unit,) { rule.setContent(content) }",
+            "private fun show(content: @Composable () -> Unit = { }) { rule.setContent(content) }",
+            "private fun show(content: @Composable RowScope.() -> Unit) { rule.setContent(content) }",
+            "private val content: @Composable () -> Unit = { }",
+        ]
+        for callback in callbacks:
+            with self.subTest(callback=callback):
+                self.write("src/androidTest/kotlin/N.kt",
+                           "import org.junit.Test\nimport org.junit.Assert.assertEquals\n"
+                           "class N { @Test fun good() { assertEquals(37, f()) }\n"
+                           "@Test fun empty() { }\n" + callback + "\n}\n")
+                data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
+
+    def test_missing_configured_kotlin_grammar_reports_parse_error(self):
+        # why: an invalid optional grammar path must produce a recoverable diagnostic.
+        # catches: invoking an unregistered language and crashing inside ast-grep
+        import os
+        self.write("N.kt", "class N { @org.junit.Test fun empty() { } }\n")
+        env = dict(os.environ, TQ_KOTLIN_GRAMMAR=str(self.repo / "missing-parser"))
+        data = json.loads(self.tq("lint", ".", "--json", env=env, code=(1,)))
+        self.assertEqual([row["rule"] for row in data["findings"]], ["parse-error"])
+        self.assertIn("TQ_KOTLIN_GRAMMAR", data["findings"][0]["message"])

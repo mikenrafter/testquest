@@ -27,6 +27,7 @@ LITERALS = {"integer_literal", "float_literal", "string_literal", "raw_string_li
             "boolean_literal", "char_literal"}
 RUST_GRAMMAR = "rust_tq"
 DART_GRAMMAR = "dart_tq"
+KOTLIN_GRAMMAR = "kotlin_tq"
 
 
 @cache
@@ -41,6 +42,9 @@ def supported_kind(kind):
         languages.add(DART_GRAMMAR)
     if os.environ.get("TQ_RUST_GRAMMAR"):
         languages.add(RUST_GRAMMAR)
+    if (kotlin_library := os.environ.get("TQ_KOTLIN_GRAMMAR")) and Path(kotlin_library).is_file():
+        languages.discard("kotlin")
+        languages.add(KOTLIN_GRAMMAR)
     for language in sorted(languages):
         try:
             SgRoot("", language).root().matches(kind=kind)
@@ -227,6 +231,7 @@ def register_grammars():
     for name, variable, symbol, extensions in (
         (RUST_GRAMMAR, "TQ_RUST_GRAMMAR", "tree_sitter_rust", []),
         (DART_GRAMMAR, "TQ_DART_GRAMMAR", "tree_sitter_dart", ["dart"]),
+        (KOTLIN_GRAMMAR, "TQ_KOTLIN_GRAMMAR", "tree_sitter_kotlin", ["kt", "kts"]),
     ):
         library = os.environ.get(variable)
         if library and Path(library).is_file():
@@ -307,6 +312,11 @@ class Syntax:
     @classmethod
     def parse(cls, source, language, *, origin=0, prefix=0):
         grammar = rust_grammar() if language == "rust" else DART_GRAMMAR if language == "dart" else language
+        if language == "kotlin" and (library := os.environ.get("TQ_KOTLIN_GRAMMAR")):
+            if not Path(library).is_file():
+                raise ValueError("TQ_KOTLIN_GRAMMAR must name an existing parser library")
+            register_grammars()
+            grammar = KOTLIN_GRAMMAR
         root = SgRoot(source, grammar).root()
         return cls(root, source, language, origin, prefix)
 
