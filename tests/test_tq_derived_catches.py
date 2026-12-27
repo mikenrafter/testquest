@@ -274,3 +274,16 @@ class ValueTest {
         self.assertEqual(evidence["execution_errors"], 0)
         self.assertEqual(run_test.call_count, 1)
         self.assertEqual((self.repo / self.product).read_bytes(), self.original)
+
+    def test_ledger_default_and_other_languages_use_the_module_gradle_runner(self):
+        # why: the default ledger command is Python even when Kotlin notes need Gradle.
+        # catches: dropping derived ledger evidence when no explicit Gradle command was supplied.
+        # reaches: Python runner templates coexist with Kotlin source notes in one replay inventory.
+        from tq_rules import ledger
+        for command in (ledger.DEFAULT_COMMAND, "python3 -m pytest {test}"):
+            with self.subTest(command=command):
+                rows, events = ledger.kill(self.repo, "fixture", False, command)
+                self.assertEqual([row["status"] for row in rows], ["red"])
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["strategy"], "derived-source-v1")
+                self.assertEqual(events[0]["red"], [str(self.test_path) + "::ValueTest::value"])
