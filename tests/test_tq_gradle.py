@@ -19,6 +19,12 @@ class JvmQualityTests(TqCase):
     def fixture(self, name):
         return self.copy(FIXTURES / "jvm_quality" / name)
 
+    def assert_kotest_inconclusive(self, result, filename):
+        self.assertEqual(len(result["findings"]), 1)
+        row = result["findings"][0]
+        self.assertEqual(row["rule"], "parse-error")
+        self.assertIn(f"Kotest specification styles are not supported yet: {filename}", row["message"])
+
     def test_framework_history_rules_and_comment_ownership(self):
         # why: each JVM framework must get birth rules and own notes above its registration.
         # catches: silently skipping Kotlin or assigning the preceding test's notes
@@ -28,7 +34,7 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
         quality = [r for r in result["findings"] if r["rule"] in {"missing-why", "missing-catches"}]
         self.assertEqual(sorted((Path(r["path"]).name, r["rule"]) for r in quality),
-                         sorted((name, rule) for name in ("JUnit4.kt", "JUnit5.kt", "KotlinTest.kts", "Kotest.kt", "JavaTest.java")
+                         sorted((name, rule) for name in ("JUnit4.kt", "JUnit5.kt", "KotlinTest.kts", "JavaTest.java")
                                 for rule in ("missing-why", "missing-catches")))
         self.assertEqual(result.get("skipped", []), [])
 
@@ -137,7 +143,7 @@ class JvmQualityTests(TqCase):
                     if (call := call_of(node)) is not None and call.method == "performClick")
         self.assertNotEqual(signature(file, call)[0], "compose-test")
 
-    def test_same_dynamic_titles_have_distinct_ordinals(self):
+    def test_repeated_dynamic_titles_gate_as_one_unsupported_file(self):
         # why: two registrations with the same title expression are still two tests.
         # catches: leaving the dynamic-title ordinal fixed and overwriting one inventory entry
         self.write("Dynamic.kt", "import io.kotest.core.spec.style.FunSpec\n"
@@ -145,17 +151,9 @@ class JvmQualityTests(TqCase):
                    'test("$value") { }\ntest("$value") { }\n})\n')
         self.commit("Generated tests\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-        self.assertEqual(sum(row["rule"] == "missing-why" for row in result["findings"]), 2)
-        ledger = self.scratch / "ledger.jsonl"
-        self.tq("log", "record", "--since", self.base, "--ledger", ledger,
-                "--global-ledger", self.scratch / "shared.jsonl", code=(0,))
-        born = [json.loads(row) for row in ledger.read_text().splitlines()
-                if json.loads(row)["event"] == "born"]
-        self.assertEqual(len(born), 2)
-        self.assertIn("#1>", str(born))
-        self.assertIn("#2>", str(born))
+        self.assert_kotest_inconclusive(result, "Dynamic.kt")
 
-    def test_map_container_retains_both_nested_test_inventories(self):
+    def test_mapped_specification_tests_gate_as_one_unsupported_file(self):
         # why: a supported test remains visible inside a collection callback.
         # catches: limiting inventory container walking to forEach
         self.write("Nested.kt", "import io.kotest.core.spec.style.FunSpec\n"
@@ -163,8 +161,7 @@ class JvmQualityTests(TqCase):
                    'test("first") { }\ntest("second") { }\n} })\n')
         self.commit("Mapped tests\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-        self.assertEqual(sum(row["rule"] == "missing-why" for row in result["findings"]), 2)
-        self.assertFalse(any(row["rule"] == "parse-error" for row in result["findings"]))
+        self.assert_kotest_inconclusive(result, "Nested.kt")
 
     def test_withdata_in_unknown_spec_is_inconclusive(self):
         # why: unknown data registrations require a verdict even without a known import.
@@ -202,8 +199,8 @@ class JvmQualityTests(TqCase):
         self.write("Base.kt", "import io.kotest.core.spec.style.FunSpec\n"
                    "abstract class Base : FunSpec() { init { "
                    "beforeTest { reset() }; afterSpec { close() } } }\n")
-        result = json.loads(self.tq("lint", "Base.kt", "--json", code=(0,)))
-        self.assertEqual(result["findings"], [])
+        result = json.loads(self.tq("lint", "Base.kt", "--json", code=(1,)))
+        self.assert_kotest_inconclusive(result, "Base.kt")
 
     def test_compose_constructor_receiver_is_not_a_node_interaction(self):
         # why: constructing a product object cannot give it Compose assertion semantics.
@@ -487,7 +484,7 @@ class JvmQualityTests(TqCase):
         self.assertEqual({row["rule"] for row in result["skipped"]},
                          {"missing-why", "missing-catches", "launch-budget"})
 
-    def test_dynamic_kotest_titles_remain_in_inventory(self):
+    def test_dynamic_kotest_titles_are_explicitly_unsupported(self):
         # why: generated names still declare tests whose empty bodies must be judged.
         # catches: silently dropping interpolated or constant Kotest titles
         for title in ('"x $v"', "TITLE"):
@@ -496,10 +493,9 @@ class JvmQualityTests(TqCase):
                            'class Dynamic : FunSpec({\nlistOf(1, 2).forEach { v -> test(' + title + ') { } }\n})\n')
                 self.commit("Dynamic tests\n\nTest-Phase: red")
                 result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-                self.assertTrue(any(r["rule"] == "no-assert" for r in result["findings"]))
-                self.assertTrue(any(r["rule"] == "missing-catches" for r in result["findings"]))
+                self.assert_kotest_inconclusive(result, "Dynamic.kt")
 
-    def test_dynamic_body_edit_keeps_its_history_identity(self):
+    def test_dynamic_body_edits_remain_inconclusive(self):
         # why: editing a generated test body changes a test instead of creating one.
         # catches: trailing callbacks leaking into dynamic titles and causing false births
         prefix = ("import io.kotest.core.spec.style.FunSpec\n"
@@ -510,16 +506,10 @@ class JvmQualityTests(TqCase):
         self.base = self.git("rev-parse", "HEAD").strip()
         self.write("Dynamic.kt", prefix + body.replace("37", "41") + "})\n")
         self.commit("Edit generated check\n\nTest-Phase: red")
-        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(0,)))
-        self.assertEqual(result["findings"], [])
-        ledger = self.scratch / "ledger.jsonl"
-        self.tq("log", "record", "--since", self.base, "--ledger", ledger,
-                "--global-ledger", self.scratch / "shared.jsonl", code=(0,))
-        events = [json.loads(row) for row in ledger.read_text().splitlines()]
-        self.assertEqual([row["event"] for row in events
-                          if row["event"] in {"born", "died", "changed"}], ["changed"])
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assert_kotest_inconclusive(result, "Dynamic.kt")
 
-    def test_same_dynamic_title_matches_existing_body_before_ordinal(self):
+    def test_inserting_a_repeated_dynamic_title_remains_inconclusive(self):
         # why: inserting an identical title above an old body must keep the new test new.
         # catches: ordinal matching transferring a legacy exemption to the inserted test
         prefix = ("import io.kotest.core.spec.style.FunSpec\n"
@@ -532,18 +522,9 @@ class JvmQualityTests(TqCase):
         self.write("Dynamic.kt", prefix + added + old + "})\n")
         self.commit("Insert generated test\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-        self.assertEqual(sorted(row["rule"] for row in result["findings"]),
-                         ["missing-catches", "missing-why"])
-        self.assertTrue(all(row["line"] == 4 for row in result["findings"]))
-        ledger = self.scratch / "ledger.jsonl"
-        self.tq("log", "record", "--since", self.base, "--ledger", ledger,
-                "--global-ledger", self.scratch / "shared.jsonl", code=(0,))
-        events = [json.loads(row) for row in ledger.read_text().splitlines()]
-        born = [row for row in events if row["event"] == "born"]
-        self.assertEqual(len(born), 1)
-        self.assertIn("#1>", str(born[0]))
+        self.assert_kotest_inconclusive(result, "Dynamic.kt")
 
-    def test_dynamic_test_inserted_above_keeps_its_own_birth(self):
+    def test_inserting_a_generated_test_remains_inconclusive(self):
         # why: source line movement must not transfer an old test's identity.
         # catches: a new generated title inheriting its predecessor's notes exemption
         prefix = ('import io.kotest.core.spec.style.FunSpec\n'
@@ -555,8 +536,7 @@ class JvmQualityTests(TqCase):
         self.write("Dynamic.kt", prefix + old.replace("old $v", "new $v") + old + '})\n')
         self.commit("New test\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
-        self.assertEqual(sorted(row["rule"] for row in result["findings"]),
-                         ["missing-catches", "missing-why"])
+        self.assert_kotest_inconclusive(result, "Dynamic.kt")
 
     def test_kotest_nested_registrations_cannot_silently_pass(self):
         # why: every registration must be inventoried or explicitly inconclusive.
@@ -685,7 +665,8 @@ class JvmQualityTests(TqCase):
                 rows = result["findings"]
                 self.assertEqual([row["rule"] for row in rows], ["parse-error"])
                 self.assertIn("inconclusive", rows[0]["message"])
-                self.assertIn(declaration, rows[0]["message"])
+                self.assertIn("Kotest specification styles are not supported yet: Unknown.kt"
+                              if label not in {"class", "meta"} else declaration, rows[0]["message"])
 
     def test_aliased_framework_factory_is_inconclusive(self):
         # why: an imported alias keeps the registration semantics of its target.
@@ -737,8 +718,6 @@ class JvmQualityTests(TqCase):
         sources = {
             "imports": "import kotlin.test.*\nfun helper() = 37\n",
             "assertions": 'import kotlin.test.*\nfun helper(actual: String) { assertEquals("north", actual) }\n',
-            "abstract": "import io.kotest.core.spec.style.FunSpec\n"
-                        "abstract class Base(body: Base.() -> Unit) : FunSpec(body)\n",
             "method": 'class Product : Base() { fun work() { expect("a") { } } }\n',
         }
         for label, source in sources.items():

@@ -492,6 +492,8 @@ Flags a `# tq: allow` (or `// tq: allow`) comment that names an unknown rule or 
 
 Flags a source file that `tq` could not parse or decode as UTF-8. JVM grammar errors remain gating diagnostics with an inconclusive message, even if the parser recovered some tests.
 
+Kotest specification styles are not supported yet and produce one named inconclusive result per file; Kotest matchers remain supported in annotated tests.
+
 **Fix.** Repair the syntax or file encoding before scanning. This diagnostic cannot be suppressed.
 
 ## Rust assertion failures in slice replay

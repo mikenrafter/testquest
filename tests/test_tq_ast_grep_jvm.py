@@ -19,12 +19,16 @@ class AstGrepJvm(TqCase):
         return [(row["line"], row["rule"]) for row in self.findings(*paths)]
 
     def test_kotlin_discovery_and_evidence(self):
-        # WHY: registrations, annotated functions and inner assertions have distinct owners.
+        # why: mixed specification files are unsupported, while annotated functions retain their checks.
         # catches: counting a deferred lambda or an uncalled assertion helper as evidence
         path = self.fixture("kotlin", "Spec.kt")
+        self.assertEqual(self.locations(path.name), [(6, "parse-error")])
+        source = path.read_text()
+        before, specification = source.split("class Spec", 1)
+        removed, annotated = specification.split("class Annotated", 1)
+        path.write_text(before + "\n" * removed.count("\n") + "class Annotated" + annotated)
         self.assertEqual(self.locations(path.name), [
-            (8, "no-assert"), (11, "guarded-assert"), (21, "no-assert"),
-            (24, "self-compare"), (25, "const-truth"), (26, "self-compare"),
+            (21, "no-assert"), (24, "self-compare"), (25, "const-truth"), (26, "self-compare"),
             (32, "guarded-assert"), (33, "no-assert"), (36, "no-assert"),
         ])
 
@@ -44,14 +48,13 @@ class AstGrepJvm(TqCase):
         path = self.fixture("java", "ControlFlow.java")
         self.assertEqual(self.locations(path.name), [(8, "no-assert"), (17, "guarded-assert"), (35, "const-truth")])
 
-    def test_kotest_styles_and_immutable_fixture_sizes(self):
-        # WHY: disabled DSL registrations and mutable fixture lengths require distinct handling.
-        # catches: applying a mutable list initializer's size after the list has been cleared
+    def test_kotest_styles_are_explicitly_unsupported(self):
+        # why: the file mixes several unsupported specification styles.
+        # catches: partial inventory silently certifying a specification file
         path = self.fixture("kotlin", "Styles.kt")
-        self.assertEqual(self.locations(path.name), [
-            (9, "no-assert"), (15, "no-assert"), (20, "no-assert"), (26, "no-assert"),
-            (35, "guarded-assert"),
-        ])
+        rows = self.findings(path.name)
+        self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+        self.assertIn("Kotest specification styles are not supported yet: Styles.kt", rows[0]["message"])
 
     def test_mockk_requires_an_unconditional_control_on_the_same_recorder(self):
         # WHY: neither a different recorder nor a bypassable check witnesses a negative observation.
@@ -476,7 +479,7 @@ class AstGrepJvm(TqCase):
                 self.write("Empty.kt", f"import io.kotest.core.spec.style.{style}\n"
                            f"class A : {style}({{ {registration} }})\n")
                 data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
-                self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
+                self.assertEqual([row["rule"] for row in data["findings"]], ["parse-error"])
 
     def test_unreadable_test_source_sets_never_become_production_advisories(self):
         # why: checkout ancestors and outer source sets do not classify nested tests.
@@ -559,6 +562,76 @@ class AstGrepJvm(TqCase):
                 data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
                 self.assertEqual([r["rule"] for r in data["findings"]], ["no-assert"])
 
+    def test_kotest_specifications_are_named_inconclusive(self):
+        # why: every unsupported spec must remain visible to lint, history gates and catches.
+        # catches: quietly accepting indirect registrations or inventing verdicts for hook bodies
+        cases = json.loads((FIXTURES / "kotlin" / "specification_cases.json").read_text())
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                for path in self.repo.rglob("*.kt"):
+                    path.unlink()
+                for files in case["commits"]:
+                    for path, source in files.items():
+                        if source is not None:
+                            self.write(path, source)
+                        elif (self.repo / path).exists():
+                            (self.repo / path).unlink()
+                    if not any(self.repo.rglob("*.kt")):
+                        continue
+                    data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                    rows = data["findings"]
+                    self.assertTrue(rows)
+                    for row in rows:
+                        self.assertEqual(row["rule"], "parse-error")
+                        self.assertIn("Kotest specification styles are not supported yet:", row["message"])
+                    self.assertEqual(len(rows), len({row["path"] for row in rows}))
+
+    def test_kotest_file_gates_history_and_catches(self):
+        # why: a noted unsupported file still needs a named replay row and a closed history gate.
+        # catches: losing inconclusive files when no tests were inventoried
+        self.git("init", "-q")
+        self.write("README", "Test project\n")
+        self.commit("Before adding a specification")
+        self.write("Spec.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   "class A : FunSpec({\n// why: completion\n// catches: dropped output\n"
+                   "test(\"works\") { }\n})\n")
+        self.commit("Add a specification\n\nTest-Phase: red")
+        data = json.loads(self.tq("lint", "--since", "HEAD^", "--json", code=(1,)))
+        self.assertEqual(len(data["findings"]), 1)
+        self.assertIn("Kotest specification styles are not supported yet: Spec.kt",
+                      data["findings"][0]["message"])
+        rows = json.loads(self.tq("catches", "--json", code=(3,)))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "inconclusive")
+        self.assertIn("Kotest specification styles are not supported yet: Spec.kt", rows[0]["detail"])
+
+    def test_kotest_matchers_keep_annotated_tests_supported(self):
+        # why: matcher assertions work independently of specification registration.
+        # catches: rejecting JUnit and kotlin.test files just because they use Kotest assertions
+        cases = [("org.junit.Test", "", ""), ("kotlin.test.Test", "", ""),
+                 ("org.junit.Test", " : Runnable", ""),
+                 ("org.junit.Test", "", "val r = object : ExternalBase() {}; ")]
+        for annotation, inheritance, setup in cases:
+            with self.subTest(annotation=annotation, inheritance=inheritance, setup=setup):
+                self.write("Matchers.kt", f"import {annotation}\n"
+                           "import io.kotest.core.spec.style.FunSpec\n"
+                           "import io.kotest.matchers.shouldBe\n"
+                           f"class A{inheritance} {{ @Test fun value() {{ {setup}f() shouldBe 37 }}\n"
+                           "@Test fun empty() { } }\n")
+                data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
+                self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
+
+    def test_java_kotest_specification_is_named_inconclusive(self):
+        # why: an unsupported specification remains unsupported when declared in Java.
+        # catches: narrowing only Kotlin syntax while silently accepting a Java subclass
+        self.write("Spec.java", "import io.kotest.core.spec.style.FunSpec;\n"
+                   "class Spec extends FunSpec { }\n")
+        rows = self.findings("Spec.java")
+        self.assertEqual([row["rule"] for row in rows], ["parse-error"])
+        self.assertIn("Kotest specification styles are not supported yet: Spec.java", rows[0]["message"])
+
+
+
     def test_string_spec_helpers_need_registration_receiver_provenance(self):
         # why: a string receiver alone does not make an ordinary helper a test declaration.
         # catches: gating a non-config helper while hiding a real finding in a specification
@@ -566,7 +639,7 @@ class AstGrepJvm(TqCase):
                    "fun String.transform(body: () -> Unit) { body() }\n"
                    "class A : StringSpec({ \"x\".transform { }; \"empty\" { } })\n")
         data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
-        self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
+        self.assertEqual([row["rule"] for row in data["findings"]], ["parse-error"])
 
     def test_ordinary_helpers_do_not_hide_junit_findings(self):
         # why: receiver methods outside test bodies are not specification registrations.

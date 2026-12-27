@@ -1,0 +1,997 @@
+[
+  {
+    "name": "string loop n{}",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ listOf(\"a\",\"b\").forEach { n -> n { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string loop n{} + sibling",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\nlistOf(\"a\",\"b\").forEach { n -> n { } }\n})\n"
+      }
+    ]
+  },
+  {
+    "name": "string for case.name{}",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\nfor (c in cases) { c.name { } }\n})\n"
+      }
+    ]
+  },
+  {
+    "name": "string data map k{}",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\nmapOf(\"a\" to 1).forEach { (k, v) -> k { } }\n})\n"
+      }
+    ]
+  },
+  {
+    "name": "free loop",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\ncases.forEach { c -> c.name - { \"x\" { } } }\n})\n"
+      }
+    ]
+  },
+  {
+    "name": "free loop leaf",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({\n// why: z\n// catches: y\n\"noted\" { f() shouldBe 37 }\ncases.forEach { c -> c.name { } }\n})\n"
+      }
+    ]
+  },
+  {
+    "name": "free param group",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ listOf(\"a\").forEach { n -> n - { \"x\" { } } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "word loop",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ \"s\" should { listOf(\"a\").forEach { n -> n { } } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "local val title",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val t = make(); t { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string config computed",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ title().config(invocations = 2) { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string config param",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ listOf(\"a\").forEach { n -> n.config(invocations = 2) { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "crash funspec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ test(\"does not throw\") { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "crash stringspec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"should not throw\" { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "inventory gap noted",
+    "commits": [
+      {
+        "src/test/kotlin/Gap.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({\n// catches: lost\n test(\"x\", ::body) })\n",
+        "src/test/kotlin/G.kt": "import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass G {\n// why: a\n// catches: b\n@Test fun g() { assertEquals(37, f()) } }\n"
+      }
+    ]
+  },
+  {
+    "name": "withClue wrap",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ withClue(\"c\") { test(\"x\") { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "config",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ test(\"x\").config(invocations = 3) { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string invoke",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x\" { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string config",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x\".config(enabled = true) { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "free minus",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nclass A : FreeSpec({ \"x\" - { \"y\" { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "free minus interp",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nclass A : FreeSpec({ \"x$v\" - { \"y$v\" { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string interp",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x$v\" { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string fn title",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ title() { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string format title",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ \"x %d\".format(3) { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string trimIndent",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec({ listOf(\"a\",\"b\").forEach { n -> n { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "word infix should",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nclass A : WordSpec({ \"x\" should { \"y\" { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "word when infix",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nclass A : WordSpec({ \"x\" `when` { \"z\" should { \"y\" { } } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "behav",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.BehaviorSpec\nclass A : BehaviorSpec({ Given(\"a\") { When(\"b\") { Then(\"c\") { } } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "annotation spec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.AnnotationSpec\nclass A : AnnotationSpec() { @Test fun x() { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "funspec wildcard",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.*\nclass A : FunSpec({ test(\"x\") { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "local fn registers",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ fun reg(n:String, b: suspend () -> Unit) = test(n) { b() }\n reg(\"a\") { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "funSpec factory",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.funSpec\nval shared = funSpec { test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "ext",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun FunSpec.common() { test(\"empty\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "body val",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nval body: FunSpec.() -> Unit = { test(\"x\") { } }\nclass A : FunSpec(body)\n"
+      }
+    ]
+  },
+  {
+    "name": "object",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nval s = object : FunSpec({ test(\"x\") { } }) { }\n"
+      }
+    ]
+  },
+  {
+    "name": "custom",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.CustomSpec\nclass A : CustomSpec() { init { customCase(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "callable reference registration",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun body() {}\nval b = { }\nclass A : FunSpec({\n // why: z\n // catches: y\n test(\"noted\") { check(f()==37) }\n test(\"x\", ::body) })\n"
+      }
+    ]
+  },
+  {
+    "name": "named callback registration",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nval b: suspend () -> Unit = { }\nclass A : FunSpec({ test(\"x\", body = b) })\n"
+      }
+    ]
+  },
+  {
+    "name": "included registrations",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ include(common()) })\n"
+      }
+    ]
+  },
+  {
+    "name": "quiet abstract",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nabstract class Base(body: FunSpec.() -> Unit) : FunSpec(body)\n"
+      }
+    ]
+  },
+  {
+    "name": "dynamic body edit",
+    "commits": [
+      {
+        "D.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass D : FunSpec({\nlistOf(1).forEach { v -> test(\"$v\") { f(v) shouldBe 37 } }\n})\n"
+      },
+      {
+        "D.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass D : FunSpec({\nlistOf(1).forEach { v -> test(\"$v\") { f(v) shouldBe 41 } }\n})\n"
+      }
+    ]
+  },
+  {
+    "name": "unresolved base init test",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "unresolved base ctor lambda",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import kotlin.test.assertEquals\nclass A : BaseTest({ test(\"x\") { } })\n"
+      }
+    ]
+  },
+  {
+    "name": "unresolved base init, matcher import",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import io.kotest.matchers.shouldBe\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "unresolved base init junit import",
+    "commits": [
+      {
+        "src/test/kotlin/T.kt": "import org.junit.jupiter.api.Tag\n@Tag(\"a\") class A : IntegrationBase() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "testFixtures base init",
+    "commits": [
+      {
+        "build.gradle.kts": "",
+        "src/testFixtures/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n",
+        "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "same module base init",
+    "commits": [
+      {
+        "build.gradle.kts": "",
+        "src/test/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n",
+        "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "other module base init",
+    "commits": [
+      {
+        "build.gradle.kts": "",
+        "common/build.gradle.kts": "",
+        "app/build.gradle.kts": "",
+        "common/src/main/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n",
+        "app/src/test/kotlin/q/T.kt": "package q\nimport p.BaseTest\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "same module string base",
+    "commits": [
+      {
+        "build.gradle.kts": "",
+        "src/test/kotlin/p/BaseTest.kt": "package p\nimport io.kotest.core.spec.style.StringSpec\nabstract class BaseTest : StringSpec()\n",
+        "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { \"x\" { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "unresolved string base",
+    "commits": [
+      {
+        "src/test/kotlin/p/T.kt": "package p\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { \"x\" { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "this@A",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { listOf(1).forEach { this@A.test(\"x\") { } } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "this@A string invoke",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { listOf(1).forEach { this@A.test(\"x$it\") { } } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "val self=this",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { val s = this; s.test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "with(spec)",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec) { with(s) { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "spec param",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec) { s.test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "spec param nullable",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec?) { s?.test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "scope param wildcard",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.scopes.*\nsuspend fun reg(s: FunSpecContainerScope) { s.test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "scope param import",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.scopes.FunSpecContainerScope\nsuspend fun reg(s: FunSpecContainerScope) { s.test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "scope ext wildcard",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.scopes.*\nsuspend fun FunSpecContainerScope.reg() { test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "root scope param",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.scopes.FunSpecRootScope\nfun reg(s: FunSpecRootScope) { s.test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "lambda param scope",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec({ context(\"a\") { val c = this; c.test(\"x\") { } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "it receiver",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(s: FunSpec) { s.also { it.test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "list of specs",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(l: List<FunSpec>) { l.forEach { it.test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "named lambda param",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(l: List<FunSpec>) { l.forEach { s -> s.test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "spec factory call",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg() { current().test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "property spec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass H(val s: FunSpec) { fun reg() { s.test(\"x\") { } ; this.s.test(\"y\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "dotted property spec only",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass H(val s: FunSpec) { fun reg() { this.s.test(\"y\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "include on this@",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nclass A : FunSpec() { init { this@A.include(common()) } }\n"
+      }
+    ]
+  },
+  {
+    "name": "include on it",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun reg(l: List<FunSpec>) { l.forEach { it.include(common()) } }\n"
+      }
+    ]
+  },
+  {
+    "name": "string on receiver string",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nclass A : StringSpec() { init { with(this) { \"x\" { } } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "free beforeTest",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ beforeTest { reset() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string afterSpec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ afterSpec { close() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "word beforeEach",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ beforeEach { reset() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "fun beforeTest",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ beforeTest { reset() }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string lazy val",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val d by lazy { make() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string buildList val",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val d = buildList { add(1) }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "string member helper",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec() { private fun h() = transaction { 3 }\n init { \"x\" { f() shouldBe 37 } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "string obj.call",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val db = Db(); db.update { 3 }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "base spec unchanged, edit",
+    "commits": [
+      {
+        "src/test/kotlin/Base.kt": "import io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n",
+        "src/test/kotlin/A.kt": "import kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { assertEquals(37, f()) } } }\n"
+      },
+      {
+        "src/test/kotlin/A.kt": "import kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { assertEquals(41, f()) } ; test(\"y\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "hist base spec",
+    "commits": [
+      {
+        "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n"
+      },
+      {
+        "src/test/kotlin/q/B.kt": "package q\nimport p.BaseTest\nimport kotlin.test.assertEquals\nclass A : BaseTest() { init { test(\"x\") { assertEquals(41, f()) } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "hist base spec matcher import",
+    "commits": [
+      {
+        "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class BaseTest : FunSpec()\n"
+      },
+      {
+        "src/test/kotlin/q/B.kt": "package q\nimport p.BaseTest\nimport io.kotest.matchers.shouldBe\nclass A : BaseTest() { init { test(\"x\") { f() shouldBe 41 } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "external base, matcher import, since",
+    "commits": [
+      {
+        "a": "b"
+      },
+      {
+        "src/test/kotlin/q/B.kt": "package q\nimport com.acme.testing.BaseTest\nimport io.kotest.matchers.shouldBe\nclass A : BaseTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec beforeTest",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ beforeTest { reset() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec afterEach",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ afterEach { reset() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec beforeSpec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ beforeSpec { up() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec listOf.sortedBy",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val d = listOf(3,1).sortedBy { it }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec member",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val m = Mock(); m.register { 3 }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec associate",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val m = names.associateWith { 1 }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec mockk every",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "StringSpec install ext",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\nclass A : StringSpec({ val ext = install(Db()) { port = 1 }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec afterEach",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ afterEach { reset() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec beforeSpec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ beforeSpec { up() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec lazy",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val d by lazy { make() }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec listOf.sortedBy",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val d = listOf(3,1).sortedBy { it }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec member",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val m = Mock(); m.register { 3 }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec associate",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val m = names.associateWith { 1 }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec mockk every",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FreeSpec install ext",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\nclass A : FreeSpec({ val ext = install(Db()) { port = 1 }\n \"x\" { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec beforeTest",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ beforeTest { reset() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec afterEach",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ afterEach { reset() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec beforeSpec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ beforeSpec { up() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec lazy",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val d by lazy { make() }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec listOf.sortedBy",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val d = listOf(3,1).sortedBy { it }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec member",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val m = Mock(); m.register { 3 }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec associate",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val m = names.associateWith { 1 }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec mockk every",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "WordSpec install ext",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\nclass A : WordSpec({ val ext = install(Db()) { port = 1 }\n \"s\" should { \"x\" { f() shouldBe 37 } } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec afterEach",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ afterEach { reset() }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec beforeSpec",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ beforeSpec { up() }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec lazy",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val d by lazy { make() }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec listOf.sortedBy",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val d = listOf(3,1).sortedBy { it }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec member",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val m = Mock(); m.register { 3 }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec associate",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val m = names.associateWith { 1 }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec mockk every",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val m = mockk<R>(); io.mockk.every { m.x() } returns 3\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "FunSpec install ext",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec({ val ext = install(Db()) { port = 1 }\n test(\"x\") { f() shouldBe 37 } })\n"
+      }
+    ]
+  },
+  {
+    "name": "ext base, only matcher import, init",
+    "commits": [
+      {
+        "T.kt": "import com.acme.testing.IntegrationTest\nimport io.kotest.matchers.shouldBe\nclass A : IntegrationTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "ext base, kotlin.test import, init",
+    "commits": [
+      {
+        "T.kt": "import com.acme.testing.IntegrationTest\nimport kotlin.test.assertEquals\nclass A : IntegrationTest() { init { test(\"x\") { } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "ext base, FunSpec import too",
+    "commits": [
+      {
+        "T.kt": "import com.acme.testing.IntegrationTest\nimport io.kotest.core.spec.style.FunSpec\nclass A : IntegrationTest() { init { test(\"x\") { } } }\nclass B : FunSpec({ })\n"
+      }
+    ]
+  },
+  {
+    "name": "this@A in context",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nimport io.kotest.matchers.shouldBe\nclass A : FunSpec() { init {\n// why: z\n// catches: y\ntest(\"ok\") { f() shouldBe 37 }\nlistOf(1, 2).forEach { n -> this@A.test(\"case $n\") { } }\n} }\n"
+      }
+    ]
+  },
+  {
+    "name": "apply this@",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.DescribeSpec\nclass A : DescribeSpec() { init { cases.forEach { with(it) { this@A.describe(name) { } } } } }\n"
+      }
+    ]
+  },
+  {
+    "name": "safe call",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun register(spec: FunSpec?) { spec?.test(\"x\") { } }\n"
+      }
+    ]
+  },
+  {
+    "name": "forEach specs",
+    "commits": [
+      {
+        "T.kt": "import io.kotest.core.spec.style.FunSpec\nfun register(specs: List<FunSpec>) { specs.forEach { spec -> spec.test(\"x\") { } } }\n"
+      }
+    ]
+  }
+]
