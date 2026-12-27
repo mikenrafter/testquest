@@ -364,6 +364,22 @@ class JvmQualityTests(TqCase):
         self.assertEqual({row["rule"] for row in result["skipped"]},
                          {"missing-why", "missing-catches", "launch-budget"})
 
+    def test_legacy_notes_do_not_gate_after_unreadable_rename(self):
+        # why: renaming a repaired file cannot revoke an old test's note exemption.
+        # catches: losing legacy identities while propagating uncertain paths across renames
+        source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass History {\n'
+                  + "".join(f'@Test fun old{index}() {{ assertEquals(37, actual()) }}\n'
+                            for index in range(12)))
+        self.write("Old.kt", source + '}\n')
+        self.commit("Old tests")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("Old.kt", source + 'fun helper() { open() }\n}\n')
+        self.commit("Helper")
+        self.git("mv", "Old.kt", "New.kt")
+        self.write("New.kt", source + 'fun helper() { openFile() }\n}\n')
+        self.commit("Repair and rename")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(3,)))
+        self.assertEqual(result["findings"], [])
 
     def test_unreadable_previous_span_selects_test_after_assertion_removal(self):
         # why: an old parse error cannot hide the removal of the only assertion.
