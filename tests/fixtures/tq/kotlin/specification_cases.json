@@ -502,7 +502,9 @@
       }
     ],
     "gating_files": [
-      []
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -532,9 +534,7 @@
       }
     ],
     "gating_files": [
-      [
-        "src/test/kotlin/T.kt"
-      ]
+      []
     ]
   },
   {
@@ -545,9 +545,7 @@
       }
     ],
     "gating_files": [
-      [
-        "src/test/kotlin/T.kt"
-      ]
+      []
     ]
   },
   {
@@ -558,9 +556,7 @@
       }
     ],
     "gating_files": [
-      [
-        "src/test/kotlin/T.kt"
-      ]
+      []
     ]
   },
   {
@@ -571,9 +567,7 @@
       }
     ],
     "gating_files": [
-      [
-        "src/test/kotlin/T.kt"
-      ]
+      []
     ]
   },
   {
@@ -587,7 +581,8 @@
     ],
     "gating_files": [
       [
-        "src/test/kotlin/p/T.kt"
+        "src/test/kotlin/p/T.kt",
+        "src/testFixtures/kotlin/p/BaseTest.kt"
       ]
     ]
   },
@@ -602,6 +597,7 @@
     ],
     "gating_files": [
       [
+        "src/test/kotlin/p/BaseTest.kt",
         "src/test/kotlin/p/T.kt"
       ]
     ]
@@ -634,6 +630,7 @@
     ],
     "gating_files": [
       [
+        "src/test/kotlin/p/BaseTest.kt",
         "src/test/kotlin/p/T.kt"
       ]
     ]
@@ -646,9 +643,7 @@
       }
     ],
     "gating_files": [
-      [
-        "src/test/kotlin/p/T.kt"
-      ]
+      []
     ]
   },
   {
@@ -815,7 +810,9 @@
       }
     ],
     "gating_files": [
-      []
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -826,7 +823,9 @@
       }
     ],
     "gating_files": [
-      []
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -837,7 +836,9 @@
       }
     ],
     "gating_files": [
-      []
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -887,7 +888,9 @@
       }
     ],
     "gating_files": [
-      []
+      [
+        "T.kt"
+      ]
     ]
   },
   {
@@ -1020,10 +1023,12 @@
     ],
     "gating_files": [
       [
-        "src/test/kotlin/A.kt"
+        "src/test/kotlin/A.kt",
+        "src/test/kotlin/Base.kt"
       ],
       [
-        "src/test/kotlin/A.kt"
+        "src/test/kotlin/A.kt",
+        "src/test/kotlin/Base.kt"
       ]
     ]
   },
@@ -1038,8 +1043,11 @@
       }
     ],
     "gating_files": [
-      [],
       [
+        "src/test/kotlin/p/Base.kt"
+      ],
+      [
+        "src/test/kotlin/p/Base.kt",
         "src/test/kotlin/q/B.kt"
       ]
     ]
@@ -1055,8 +1063,11 @@
       }
     ],
     "gating_files": [
-      [],
       [
+        "src/test/kotlin/p/Base.kt"
+      ],
+      [
+        "src/test/kotlin/p/Base.kt",
         "src/test/kotlin/q/B.kt"
       ]
     ]
@@ -1073,9 +1084,7 @@
     ],
     "gating_files": [
       [],
-      [
-        "src/test/kotlin/q/B.kt"
-      ]
+      []
     ]
   },
   {
@@ -1515,9 +1524,7 @@
       }
     ],
     "gating_files": [
-      [
-        "T.kt"
-      ]
+      []
     ]
   },
   {
@@ -1528,9 +1535,7 @@
       }
     ],
     "gating_files": [
-      [
-        "T.kt"
-      ]
+      []
     ]
   },
   {
@@ -1593,7 +1598,9 @@
       }
     ],
     "gating_files": [
-      []
+      [
+        "T.kt"
+      ]
     ]
   }
 ]

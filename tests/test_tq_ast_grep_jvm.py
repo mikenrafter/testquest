@@ -612,14 +612,13 @@ class AstGrepJvm(TqCase):
         for annotation, inheritance, setup in cases:
             with self.subTest(annotation=annotation, inheritance=inheritance, setup=setup):
                 self.write("Matchers.kt", f"import {annotation}\n"
-                           "import io.kotest.core.spec.style.FunSpec\n"
                            "import io.kotest.matchers.shouldBe\n"
                            f"class A{inheritance} {{ @Test fun value() {{ {setup}f() shouldBe 37 }}\n"
                            "@Test fun empty() { } }\n")
                 data = json.loads(self.tq("lint", ".", "--json", code=(1,)))
                 self.assertEqual([row["rule"] for row in data["findings"]], ["no-assert"])
 
-    def test_kotest_support_files_without_concrete_specs_stay_quiet(self):
+    def test_kotest_support_files_follow_the_file_boundary(self):
         # why: bases, lifecycle helpers and configuration do not declare runnable tests.
         # catches: rejecting files just because they mention a Kotest type
         self.git("init", "-q")
@@ -633,12 +632,13 @@ class AstGrepJvm(TqCase):
                 self.write(case["path"], case["source"])
                 base = self.git("rev-parse", "HEAD").strip()
                 self.commit("Add support without test declarations\n\nTest-Phase: red")
-                direct = json.loads(self.tq("lint", case["path"], "--json"))
-                self.assertEqual(direct["findings"], [])
-                changed = json.loads(self.tq("lint", "--since", base, "--json"))
-                self.assertEqual(changed["findings"], [])
+                expected = ["parse-error"] if "io.kotest.core.spec." in case["source"] else []
+                direct = json.loads(self.tq("lint", case["path"], "--json", code=(0, 1)))
+                self.assertEqual([r["rule"] for r in direct["findings"]], expected)
+                changed = json.loads(self.tq("lint", "--since", base, "--json", code=(0, 1)))
+                self.assertEqual([r["rule"] for r in changed["findings"]], expected)
 
-    def test_concrete_kotest_subclass_gates_while_its_base_stays_quiet(self):
+    def test_kotest_base_and_subclass_files_are_inconclusive(self):
         # why: excluding a reusable base must not hide a concrete subclass in another package.
         # catches: assuming an inherited registration has no runnable owner
         self.git("init", "-q")
@@ -651,7 +651,7 @@ class AstGrepJvm(TqCase):
                            f"{modifier} class Base : FunSpec()\n")
                 self.commit("Reusable specification base")
                 self.assertEqual(json.loads(self.tq(
-                    "lint", "src/test/kotlin/p/Base.kt", "--json"))["findings"], [])
+                    "lint", "src/test/kotlin/p/Base.kt", "--json", code=(1,)))["findings"][0]["rule"], "parse-error")
                 self.write("src/test/kotlin/q/Concrete.kt",
                            "package q\nimport p.Base\nclass Concrete : Base()\n")
                 rows = self.findings("src/test/kotlin/q/Concrete.kt")
@@ -664,7 +664,7 @@ class AstGrepJvm(TqCase):
                 self.assertIn("Kotest specification styles are not supported yet:", rows[0]["message"])
                 (self.repo / "src/test/kotlin/q/Concrete.kt").unlink()
 
-    def test_concrete_objects_with_unresolved_spec_bases_are_inconclusive(self):
+    def test_matcher_imports_do_not_classify_unresolved_bases_as_specs(self):
         # why: named and anonymous objects can be concrete specification owners.
         # catches: excluding an anonymous object while rejecting an equivalent named object
         for declaration in ("object Concrete : IntegrationBase()",
@@ -672,8 +672,7 @@ class AstGrepJvm(TqCase):
             with self.subTest(declaration=declaration):
                 self.write("Object.kt", "import io.kotest.matchers.shouldBe\n" + declaration + "\n")
                 rows = self.findings("Object.kt")
-                self.assertEqual([row["rule"] for row in rows], ["parse-error"])
-                self.assertIn("Kotest specification styles are not supported yet:", rows[0]["message"])
+                self.assertEqual(rows, [])
 
     def test_kotest_configuration_import_forms_stay_quiet(self):
         # why: configuration types are not specifications, including renamed and wildcard imports.
@@ -741,7 +740,7 @@ class AstGrepJvm(TqCase):
                 self.assertEqual([row["rule"] for row in rows], ["parse-error"])
                 self.assertIn("Kotest specification styles are not supported yet:", rows[0]["message"])
 
-    def test_kotest_lifecycle_only_helpers_stay_quiet(self):
+    def test_kotest_lifecycle_helpers_are_unsupported_files(self):
         # why: hooks prepare tests without registering new test declarations.
         # catches: treating a Test suffix or a framework receiver as a registration by itself
         for hook in ("beforeTest", "afterTest", "beforeSpec", "afterSpec", "beforeEach", "afterEach",
@@ -751,9 +750,9 @@ class AstGrepJvm(TqCase):
             with self.subTest(hook=hook):
                 self.write("Hooks.kt", "import io.kotest.core.spec.style.*\n"
                            f"fun FunSpec.install() {{ {hook} {{ reset() }} }}\n")
-                self.assertEqual(json.loads(self.tq("lint", "Hooks.kt", "--json"))["findings"], [])
+                self.assertEqual([r["rule"] for r in json.loads(self.tq("lint", "Hooks.kt", "--json", code=(1,)))["findings"]], ["parse-error"])
 
-    def test_custom_kotest_callbacks_recurse_through_wrappers_but_not_hooks(self):
+    def test_kotest_files_are_unsupported_regardless_of_callback_shape(self):
         # why: custom registration names need no catalogue, while hooks are opaque support code.
         # catches: ignoring nested custom tests or inventing declarations inside lifecycle callbacks
         cases = [
@@ -762,12 +761,12 @@ class AstGrepJvm(TqCase):
             ('val body = { }; futureCustomName("x", body)', True),
             ('futureCustomName("x", ::someBody)', True),
             ('futureCustomName("x", makeBody())', True),
-            ('listOf(1).forEach { }', False),
-            ('beforeTest { listOf(1).forEach { } }', False),
-            ('beforeTest { listOf(1).forEach { test("fixture") { } } }', False),
-            ('beforeTest { listOf(1).forEach { futureCustomName("fixture") { } } }', False),
-            ('beforeTest { fun ScenarioSpec.nested() { futureCustomName("fixture") { } } }', False),
-            ('beforeTest { class Local : ScenarioSpec({ futureCustomName("fixture") { } }) }', False),
+            ('listOf(1).forEach { }', True),
+            ('beforeTest { listOf(1).forEach { } }', True),
+            ('beforeTest { listOf(1).forEach { test("fixture") { } } }', True),
+            ('beforeTest { listOf(1).forEach { futureCustomName("fixture") { } } }', True),
+            ('beforeTest { fun ScenarioSpec.nested() { futureCustomName("fixture") { } } }', True),
+            ('beforeTest { class Local : ScenarioSpec({ futureCustomName("fixture") { } }) }', True),
         ]
         for body, gates in cases:
             with self.subTest(body=body):
@@ -948,3 +947,38 @@ class AstGrepJvm(TqCase):
         data = json.loads(self.tq("lint", ".", "--json", env=env, code=(1,)))
         self.assertEqual([row["rule"] for row in data["findings"]], ["parse-error"])
         self.assertIn("TQ_KOTLIN_GRAMMAR", data["findings"][0]["message"])
+
+    def test_kotest_files_follow_imports_and_repo_ancestry(self):
+        # why: unsupported specification files are classified without interpreting calls.
+        # catches: silent helpers and gates on unrelated production or assertion files
+        spec = "import io.kotest.core.spec.style.FunSpec\n"
+        cases = [
+            ("open spec", {"src/test/kotlin/T.kt": spec + 'open class T : FunSpec({ test("x") { } })'}, ["src/test/kotlin/T.kt"]),
+            ("repo ancestry", {"src/test/kotlin/p/B.kt": "package p\n" + spec + "abstract class B : AcmeSpec()", "src/test/kotlin/p/M.kt": "package p\nopen class M : B()", "src/test/kotlin/p/T.kt": "package p\nclass T : M()"}, ["src/test/kotlin/p/B.kt", "src/test/kotlin/p/M.kt", "src/test/kotlin/p/T.kt"]),
+            ("function type", {"src/test/kotlin/T.kt": spec + 'fun contract(): FunSpec.() -> Unit = { test("x") { } }'}, ["src/test/kotlin/T.kt"]),
+            ("assertion exception", {"src/test/kotlin/T.kt": 'import org.junit.Test\nimport io.kotest.assertions.throwables.shouldThrow\nclass ParseError : RuntimeException("x")\nclass T { @Test fun empty() { } }'}, []),
+            ("view model", {"src/test/kotlin/T.kt": 'import org.junit.Test\nclass FakeVm : ViewModel() { init { viewModelScope.launch { load() } } }\nclass T { @Test fun empty() { } }'}, []),
+            ("dialog", {"src/main/kotlin/T.kt": 'class D(c: Context) : BaseDialog(c, { view -> view.setOnClickListener { close() } })'}, []),
+            ("config", {"src/test/kotlin/T.kt": 'import io.kotest.core.config.AbstractProjectConfig\nobject ProjectConfig : AbstractProjectConfig() { init { configureLogging { level = 3 } } }'}, []),
+            ("unknown receiver", {"src/test/kotlin/T.kt": spec + 'fun reg() { current().test("x") { } }'}, ["src/test/kotlin/T.kt"]),
+            ("hook title", {"src/test/kotlin/T.kt": spec + 'fun FunSpec.reg() { register("x") { check(1) } }'}, ["src/test/kotlin/T.kt"]),
+            ("hook only", {"src/test/kotlin/T.kt": spec + 'fun FunSpec.reg() { beforeTest { } }'}, ["src/test/kotlin/T.kt"]),
+            ("wildcard", {"src/test/kotlin/T.kt": 'import io.kotest.core.spec.style.*\nval shared = 1'}, ["src/test/kotlin/T.kt"]),
+            ("alias", {"src/test/kotlin/T.kt": 'import io.kotest.core.spec.style.FunSpec as F\nval shared = 1'}, ["src/test/kotlin/T.kt"]),
+            ("main spec", {"src/main/kotlin/T.kt": spec + 'class T : FunSpec({ test("x") { } })'}, []),
+            ("clean assertion", {"src/test/kotlin/T.kt": 'import org.junit.Test\nimport io.kotest.assertions.throwables.shouldThrow\nclass ParseError : RuntimeException("x")\nclass T { @Test fun clean() { shouldThrow<ParseError> { fail() } } }'}, []),
+        ]
+        for label, files, expected in cases:
+            with self.subTest(label=label):
+                for path in self.repo.rglob("*.kt"):
+                    path.unlink()
+                for path, source in files.items():
+                    self.write(path, source + "\n")
+                rows = self.findings(".")
+                named = [row for row in rows if "Kotest specification styles are not supported yet" in row["message"]]
+                self.assertEqual(sorted(row["path"] for row in named), expected)
+                self.assertEqual(len(named), len(rows) if expected else 0)
+                if label in {"assertion exception", "view model"}:
+                    self.assertEqual([row["rule"] for row in rows], ["no-assert"])
+                elif not expected:
+                    self.assertEqual(rows, [])

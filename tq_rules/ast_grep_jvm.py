@@ -22,18 +22,6 @@ TEST_ANNOTATIONS = {"Test", "ParameterizedTest", "RepeatedTest", "TestTemplate",
 DISABLED_ANNOTATIONS = {"Ignore", "Disabled"}
 TEST_NAMESPACES = ("org.junit.", "kotlin.test.", "androidx.test.", "android.test.")
 MODULE_MARKERS = {"build.gradle", "build.gradle.kts", "pom.xml", ".git"}
-STYLES = {"AnnotationSpec", "BehaviorSpec", "DescribeSpec", "ExpectSpec", "FeatureSpec",
-          "FreeSpec", "FunSpec", "ShouldSpec", "StringSpec", "WordSpec"}
-KOTEST_HOOKS = {"beforeTest", "afterTest", "beforeEach", "afterEach", "beforeSpec", "afterSpec",
-                "beforeContainer", "afterContainer", "beforeAny", "afterAny", "beforeInvocation",
-                "afterInvocation", "prepareSpec", "finalizeSpec", "aroundTest", "extension",
-                "extensions", "listener", "listeners", "register"}
-KOTLIN_CALLBACK_WRAPPERS = {"let", "also", "apply", "run", "with", "takeIf", "takeUnless", "use",
-                            "lazy", "synchronized", "sortedBy", "sortedByDescending", "associate",
-                            "associateBy", "associateWith", "groupBy", "groupingBy", "flatMap",
-                            "mapNotNull", "mapIndexedNotNull", "filterIndexed", "onEachIndexed",
-                            "fold", "foldIndexed", "foldRight", "foldRightIndexed", "reduce",
-                            "reduceIndexed", "reduceOrNull", "getOrPut", "buildList", "buildSet", "buildMap"}
 
 
 def child(node, *kinds):
@@ -1170,194 +1158,26 @@ class File:
             declared = child(binding, "user_type") or child(binding.parent(), "user_type")
         return declared.text().split("<", 1)[0] if declared is not None else ""
 
-    def framework_specifier(self, specifier, seen=frozenset()):
-        key = self.path, node_key(specifier)
-        if key in seen:
-            return False
-        target = (child(child(specifier, "constructor_invocation"), "user_type")
-                  or child(specifier, "user_type", "type_identifier", "scoped_type_identifier", "generic_type"))
-        if target is None:
-            return False
-        identifier = target.text().split("<", 1)[0]
-        qualified = self.imports.get(identifier, identifier)
-        if (qualified.startswith(("io.kotest.core.config.", "io.kotest.engine.config."))
-                or identifier.endswith("Config") and any(
-                    package.startswith(("io.kotest.core.config", "io.kotest.engine.config"))
-                    for package in self.wildcard_imports)):
-            return False
-        if qualified.startswith("io.kotest.core.spec.") or qualified.rsplit(".", 1)[-1] in STYLES:
-            return True
-        resolved = self.type_named(identifier)
-        if resolved is None:
-            inherited_class = (specifier.kind() == "superclass"
-                               or child(specifier, "constructor_invocation") is not None
-                               and specifier.parent() is not None
-                               and specifier.parent().kind() in CLASSES | {"object_literal"})
-            return inherited_class and not any(parent.kind() in FUNCTIONS for parent in specifier.ancestors()) and any(
-                target.startswith("io.kotest.")
-                for target in (*self.imports.values(), *self.wildcard_imports))
-        file, declaration = resolved
-        return any(file.framework_specifier(parent, seen | {key})
-                   for parent in children(declaration) if parent.kind() in {"delegation_specifier", "superclass"})
-
-    def kotest_receiver_type(self, identifier, seen=frozenset()):
-        identifier = identifier.split("<", 1)[0].strip("()? ")
-        qualified = self.imports.get(identifier, identifier)
-        if qualified.startswith("io.kotest.core.spec."):
-            return True
-        key = self.path, qualified
-        if key in seen:
-            return False
-        if (resolved := self.type_named(identifier)) is not None:
-            file, declaration = resolved
-            for specifier in children(declaration):
-                if specifier.kind() not in {"delegation_specifier", "superclass"}:
-                    continue
+    def kotest_specification(self):
+        """Classify files by imports and repo superclass reachability, without reading calls."""
+        pending = [self]
+        visited = set()
+        while pending:
+            file = pending.pop()
+            if file.path in visited:
+                continue
+            visited.add(file.path)
+            if any(target == "io.kotest.core.spec" or target.startswith("io.kotest.core.spec.")
+                   for target in (*file.imports.values(), *file.wildcard_imports)):
+                return self.syntax.root
+            for specifier in query(file.syntax.root, "delegation_specifier", "superclass"):
                 target = (child(child(specifier, "constructor_invocation"), "user_type")
                           or child(specifier, "user_type", "type_identifier",
                                    "scoped_type_identifier", "generic_type"))
-                if target is not None and file.kotest_receiver_type(target.text(), seen | {key}):
-                    return True
-            return False
-        return ("." not in qualified
-                and (qualified in STYLES or qualified.endswith("Scope"))
-                and any(package.startswith("io.kotest.core.spec") for package in self.wildcard_imports))
-
-    def kotest_function_argument(self, node, active=frozenset()):
-        node = unwrap(node)
-        if node is None:
-            return False
-        key = self.path, node_key(node)
-        if key in active:
-            return False
-        if node.kind() in LAMBDAS or (
-                node.kind() in {"callable_reference", "method_reference"}
-                and not node.text().endswith("::class")):
-            return True
-        if (identifier := name(node)):
-            _, binding = self.visible_binding(node, identifier)
-            if binding is not None:
-                for owner in (binding, binding.parent()):
-                    if owner is None:
-                        continue
-                    declared = owner.field("type") or child(owner, "function_type", "nullable_type")
-                    if declared is not None and (declared.kind() == "function_type"
-                                                 or child(declared, "function_type") is not None):
-                        return True
-                return self.kotest_function_argument(self.initializer(binding), active | {key})
-        call = call_of(node)
-        resolved = self.helper(node, call) if call is not None else None
-        if resolved is not None:
-            origin, declaration = resolved
-            declared = declaration.field("type") or child(declaration, "function_type", "nullable_type")
-            if declared is not None and (declared.kind() == "function_type"
-                                         or child(declared, "function_type") is not None):
-                return True
-        return False
-
-    def kotest_registration_call(self, node):
-        call = call_of(node)
-        if call is not None:
-            return bool(call.callbacks()) or any(self.kotest_function_argument(arg) for arg in call.args)
-        return (node.kind() in {"infix_expression", "additive_expression"}
-                and any(part.kind() in LAMBDAS for part in children(node)))
-
-    def kotest_hook_body(self, node):
-        return any((call := call_of(parent)) is not None
-                   and self.resolve_name(call.method) in KOTEST_HOOKS for parent in node.ancestors())
-
-    def kotest_registration_nodes(self, root):
-        from .ast_grep_jvm_checks import ITERATING
-
-        wrappers = KOTLIN_CALLBACK_WRAPPERS | ITERATING
-        pending = [root]
-        while pending:
-            node = pending.pop()
-            call = call_of(node)
-            method = self.resolve_name(call.method) if call is not None else ""
-            if node.kind() == "infix_expression":
-                parts = children(node)
-                method = self.resolve_name(name(parts[1])) if len(parts) == 3 else ""
-            if method in KOTEST_HOOKS:
-                continue
-            if method not in wrappers and self.kotest_registration_call(node):
-                yield node
-            pending.extend(reversed(children(node)))
-
-    def kotest_registration_helper(self):
-        for function in query(self.syntax.root, "function_declaration"):
-            body = body_of(function)
-            if body is None or self.kotest_hook_body(function):
-                continue
-            receiver_type = next((entry for entry in children(function) if entry.kind() in {
-                "user_type", "receiver_type", "nullable_type", "parenthesized_type"}), None)
-            extension = (_is_kotlin_extension(function) and receiver_type is not None
-                         and self.kotest_receiver_type(receiver_type.text()))
-            for node in self.kotest_registration_nodes(body):
-                if extension:
-                    return node
-                call = call_of(node)
-                receiver = call.receiver if call is not None else None
-                receiver = receiver or self.implicit_receiver(node)
-                if (constructed := self.constructed_type(receiver)) is not None:
-                    origin, identifier = constructed
-                    if origin.kotest_receiver_type(identifier):
-                        return node
-                if (identifier := name(receiver)):
-                    _, binding = self.visible_binding(receiver, identifier)
-                    nullable = child(binding, "nullable_type", "parenthesized_type") if binding is not None else None
-                    if nullable is not None and self.kotest_receiver_type(nullable.text()):
-                        return node
-                if receiver is not None and receiver.kind() == "navigation_expression":
-                    owner, field_name = member(receiver)
-                    if owner is not None and owner.text() == "this":
-                        _, binding = self.visible_binding(node, field_name)
-                        if binding is not None and self.kotest_receiver_type(self.declared_type(binding)):
-                            return node
-        return None
-
-    def kotest_specification(self):
-        """Identify concrete specifications and builders before inventorying tests."""
-        kotlin = self.syntax.language == "kotlin"
-        specifiers = [specifier for specifier in query(
-            self.syntax.root, "delegation_specifier" if kotlin else "superclass")
-            if specifier.parent() is not None and not self.kotest_hook_body(specifier)
-            and not any(has_modifier(specifier.parent(), modifier) for modifier in ("abstract", "open"))]
-        for specifier in specifiers:
-            if self.framework_specifier(specifier):
-                return specifier
-        factories = {style[0].lower() + style[1:] for style in STYLES}
-        for node in query(self.syntax.root, "call_expression"):
-            call = call_of(node)
-            if call is None:
-                continue
-            qualified = self.imports.get(call.method, call.method)
-            if qualified.rsplit(".", 1)[-1] in factories and not self.kotest_hook_body(node):
-                return node
-        if not kotlin:
-            return None
-        if (helper := self.kotest_registration_helper()) is not None:
-            return helper
-        # An unresolved base with registration syntax in its initializer cannot be
-        # proved to be an ordinary class, even when its dependency is unavailable.
-        framework = any(target.startswith(TEST_NAMESPACES + ("io.kotest.", "org.testng."))
-                        for target in (*self.imports.values(), *self.wildcard_imports))
-        for specifier in specifiers:
-            target = (child(child(specifier, "constructor_invocation"), "user_type")
-                      or child(specifier, "user_type"))
-            if target is None or self.type_named(target.text().split("<", 1)[0]) is not None:
-                continue
-            owner = next((parent for parent in specifier.ancestors() if parent.kind() in CLASSES), None)
-            if owner is None:
-                continue
-            context = owner if framework else specifier
-            for node in self.kotest_registration_nodes(context):
-                ancestors = list(node.ancestors())
-                if (any(parent.kind() in FUNCTIONS for parent in ancestors)
-                        or not any(parent.kind() in {"delegation_specifier", "anonymous_initializer"}
-                                   for parent in ancestors)):
-                    continue
-                return specifier
+                if target is not None:
+                    resolved = file.type_named(target.text().split("<", 1)[0])
+                    if resolved is not None:
+                        pending.append(resolved[0])
         return None
 
     def inventory_gaps(self):
@@ -1634,7 +1454,11 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
         raise error
     resolved = path.resolve()
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))
-    specification = file.kotest_specification()
+    parts = resolved.parts
+    source_name = next((parts[index + 1] for index in range(len(parts) - 2, -1, -1)
+                        if parts[index] == "src"), "")
+    production = source_name == "main" or source_name != "Main" and source_name.endswith("Main")
+    specification = None if production else file.kotest_specification()
     if specification is not None:
         raise SyntaxError(f"inconclusive: Kotest specification styles are not supported yet: {path}",
                           (str(path), line(specification), 0, ""))
