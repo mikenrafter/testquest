@@ -2,11 +2,31 @@
   description = "testquest: tq finds tests that cannot fail, replays the faults they name, and keeps a ledger of what the suite catches";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.ast-grep = {
+    url = "github:ast-grep/ast-grep/0.51.4";
+    flake = false;
+  };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, ast-grep }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      astGrep = pkgs: pkgs.ast-grep.overrideAttrs (old: rec {
+        version = "0.51.4";
+        src = ast-grep;
+        cargoHash = "sha256-O97jE3GbRtG6tLRp1TAn+mc3KFfGsYu1C5l93iUPrOI=";
+        cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+          name = "ast-grep-${version}";
+          inherit src;
+          hash = cargoHash;
+        };
+        meta = old.meta // {
+          changelog = "https://github.com/ast-grep/ast-grep/releases/tag/0.51.4";
+        };
+      });
+      pythonFor = pkgs: pkgs.python3.withPackages (ps: [
+        (ps.ast-grep-py.override { ast-grep = astGrep pkgs; })
+      ]);
       # The upstream grammar rejects a trailing comma in closure parameters (`|x,|`), which
       # Rust accepts. tq loads this patched copy through ast-grep's dynamic languages.
       rustGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
@@ -20,7 +40,7 @@
     {
       packages = forAllSystems (pkgs:
         let
-          python = pkgs.python3.withPackages (ps: [ ps.ast-grep-py ]);
+          python = pythonFor pkgs;
           rust-grammar = rustGrammar pkgs;
           tq = pkgs.stdenvNoCC.mkDerivation {
             pname = "tq";
@@ -65,12 +85,13 @@
         in
         {
           inherit tq rust-grammar;
+          ast-grep = astGrep pkgs;
           default = tq;
         });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (pkgs.python3.withPackages (ps: [ ps.ast-grep-py ])) pkgs.git ];
+          packages = [ (pythonFor pkgs) (astGrep pkgs) pkgs.git ];
           TQ_DART_GRAMMAR = "${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser";
           TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";
         };

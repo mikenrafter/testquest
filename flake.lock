@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "ast-grep": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797111109,
+        "narHash": "sha256-e633y2CVjNMq7yBt9XsLiLMc+CS3Q0pKUDqE/5sW/SM=",
+        "owner": "ast-grep",
+        "repo": "ast-grep",
+        "rev": "b4e26d34ab208745f5af446b287c6939d6c59b9c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ast-grep",
+        "ref": "0.51.4",
+        "repo": "ast-grep",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795370043,
@@ -18,6 +35,7 @@
     },
     "root": {
       "inputs": {
+        "ast-grep": "ast-grep",
         "nixpkgs": "nixpkgs"
       }
     }

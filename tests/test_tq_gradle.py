@@ -286,6 +286,18 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "ViewTest.java", "--json", code=(0,)))
         self.assertEqual(result["findings"], [])
 
+    def test_kotlin_soft_keyword_calls_receive_real_history_verdicts(self):
+        # why: open is a valid callable name and must not hide a real test.
+        # catches: the older Kotlin grammar treating a soft keyword call as unreadable
+        self.write("Keyword.kt", "import org.junit.Test\nimport org.junit.Assert.assertEquals\n"
+                   "class Keyword { @Test fun value() { assertEquals(37, open()) }\n"
+                   'private fun open(): Int = System.getProperty("value", "37").toInt()\n}\n')
+        self.commit("Keyword call\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        rules = {row["rule"] for row in result["findings"]}
+        self.assertFalse("parse-error" in rules)
+        self.assertTrue({"missing-why", "missing-catches"} <= rules)
+
     def test_jvm_launch_budget_and_legacy_edits(self):
         # why: a changed old JVM test is not a birth, while the thirteenth red birth needs a reason.
         # catches: charging legacy edits or skipping the JVM launch budget
@@ -315,7 +327,7 @@ class JvmQualityTests(TqCase):
         # why: a JVM grammar gap must not discard another language's evidence.
         # catches: aborting record or lint before persisting Python tests
         self.write("test_a.py", "def test_a():\n    assert True\n")
-        self.write("Product.kt", "val e = failure<Exception> { open() }\n")
+        self.write("Product.kt", "val e = failure<Exception> { open(] }\n")
         self.commit("Mixed tests\n\nTest-Phase: red")
         local, shared = self.scratch / "local.jsonl", self.scratch / "shared.jsonl"
         args = ("--ledger", local, "--global-ledger", shared)
@@ -336,12 +348,12 @@ class JvmQualityTests(TqCase):
         source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass History {\n'
                   + "".join(f'@Test fun old{index}() {{ assertEquals(37, actual()) }}\n'
                             for index in range(12))
-                  + 'fun helper() { open() }\n}\n')
+                  + 'fun helper() { open(] }\n}\n')
         self.write("Old.kt", source)
         self.commit("Old tests")
         self.base = self.git("rev-parse", "HEAD").strip()
         self.git("mv", "Old.kt", "New.kt")
-        self.write("New.kt", source.replace("open()", "openFile()"))
+        self.write("New.kt", source.replace("open(]", "openFile()"))
         self.commit("Repair and rename")
         local = self.scratch / "ledger.jsonl"
         self.tq("log", "record", "--since", self.base, "--ledger", local,
@@ -354,13 +366,13 @@ class JvmQualityTests(TqCase):
                   + "".join(f'@Test fun old{index}() {{ assertEquals(37, actual()) }}\n'
                             for index in range(12))
                   + 'fun helper() { OPEN_CALL() }\n}\n')
-        self.write("Old.kt", source.replace("OPEN_CALL", "open" if repair else "openFile"))
+        self.write("Old.kt", source.replace("OPEN_CALL()", "open(]" if repair else "openFile()"))
         self.commit("Old tests")
         self.base = self.git("rev-parse", "HEAD").strip()
         path = "New.kt" if rename else "Old.kt"
         if rename:
             self.git("mv", "Old.kt", path)
-        self.write(path, source.replace("OPEN_CALL", "openFile" if repair else "open"))
+        self.write(path, source.replace("OPEN_CALL()", "openFile()" if repair else "open(]"))
         self.commit("Changed helper")
         local = self.scratch / "ledger.jsonl"
         self.tq("log", "record", "--since", self.base, "--ledger", local,
@@ -418,11 +430,11 @@ class JvmQualityTests(TqCase):
                   + "".join('// why: pins output\n'
                             f'@Test fun old{index}() {{ assertEquals(37, actual()) }}\n'
                             for index in range(12))
-                  + 'fun helper() { open() }\n}\n')
+                  + 'fun helper() { open(] }\n}\n')
         self.write("Old.kt", source)
         self.commit("Unreadable tests\n\nTest-Phase: red")
         self.git("mv", "Old.kt", "New.kt")
-        self.write("New.kt", source.replace("open()", "openFile()"))
+        self.write("New.kt", source.replace("open(]", "openFile()"))
         self.commit("Readable tests\n\nTest-Phase: red")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(3,)))
         self.assertEqual(result["findings"], [])
@@ -462,10 +474,10 @@ class JvmQualityTests(TqCase):
         # catches: dropping skipped rows and turning an inconclusive ledger run into a pass
         source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
                   'class History {\n// why: pins output\n'
-                  '@Test fun old() { assertEquals(37, actual()) }\nfun helper() { open() }\n}\n')
+                  '@Test fun old() { assertEquals(37, actual()) }\nfun helper() { open(] }\n}\n')
         self.write("History.kt", source)
         self.commit("Unreadable tests\n\nTest-Phase: red")
-        self.write("History.kt", source.replace("open()", "openFile()"))
+        self.write("History.kt", source.replace("open(]", "openFile()"))
         self.commit("Readable tests")
         result = json.loads(self.tq("log", "lint", "--since", self.base, "--json",
                                    "--ledger", self.scratch / "ledger.jsonl",
@@ -739,7 +751,7 @@ class JvmQualityTests(TqCase):
         # why: repairing parser-hostile syntax cannot erase birth obligations.
         # catches: losing catches and budget verdicts when a red revision was unreadable
         self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
-                   'class History { @Test fun value() { open(); assertEquals(37, actual()) } }\n')
+                   'class History { @Test fun value() { open(]; assertEquals(37, actual()) } }\n')
         self.commit("Birth\n\nTest-Phase: red")
         self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
                    'class History { @Test fun value() { openFile(); assertEquals(37, actual()) } }\n')
@@ -759,7 +771,7 @@ class JvmQualityTests(TqCase):
         self.write("History.kt", source + '}\n')
         self.commit("Old test")
         self.base = self.git("rev-parse", "HEAD").strip()
-        self.write("History.kt", source + 'fun helper() { open() }\n}\n')
+        self.write("History.kt", source + 'fun helper() { open(] }\n}\n')
         self.commit("Helper")
         self.write("History.kt", source + 'fun helper() { openFile() }\n}\n')
         self.commit("Repair helper")
@@ -777,7 +789,7 @@ class JvmQualityTests(TqCase):
         self.write("Old.kt", source + '}\n')
         self.commit("Old tests")
         self.base = self.git("rev-parse", "HEAD").strip()
-        self.write("Old.kt", source + 'fun helper() { open() }\n}\n')
+        self.write("Old.kt", source + 'fun helper() { open(] }\n}\n')
         self.commit("Helper")
         self.git("mv", "Old.kt", "New.kt")
         self.write("New.kt", source + 'fun helper() { openFile() }\n}\n')
@@ -789,7 +801,7 @@ class JvmQualityTests(TqCase):
         # why: an old parse error cannot hide the removal of the only assertion.
         # catches: filtering the surviving test out when only old lines changed
         self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
-                   'class History {\n@Test fun value() {\n    open()\n    assertEquals(37, actual())\n}\n}\n')
+                   'class History {\n@Test fun value() {\n    open(]\n    assertEquals(37, actual())\n}\n}\n')
         self.commit("Old tests")
         self.base = self.git("rev-parse", "HEAD").strip()
         self.write("History.kt", 'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
@@ -819,7 +831,7 @@ class JvmQualityTests(TqCase):
     def test_unreadable_production_diagnostic_names_its_scope(self):
         # why: a grammar limitation in product code must explain which scope is inconclusive.
         # catches: presenting a production parse error as an unqualified test failure
-        self.write("Product.kt", "val e = failure<Exception> { open() }\n")
+        self.write("Product.kt", "val e = failure<Exception> { open(] }\n")
         self.commit("Product syntax")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
         self.assertIn("production code", result["findings"][0]["message"])
@@ -828,7 +840,7 @@ class JvmQualityTests(TqCase):
         # why: helpers in a test source set need a test-scope parser diagnostic.
         # catches: labelling a helper production code solely because it imports no framework
         self.write("app/src/test/kotlin/example/Environment.kt",
-                   "val e = failure<Exception> { open() }\n")
+                   "val e = failure<Exception> { open(] }\n")
         self.commit("Test helper")
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
         self.assertIn("test code", result["findings"][0]["message"])

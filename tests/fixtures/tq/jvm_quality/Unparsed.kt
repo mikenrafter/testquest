@@ -3,7 +3,7 @@ import org.junit.Assert.assertEquals
 
 class Unparsed {
     @Test fun value() {
-        val error = failure<Exception> { open() }
+        val error = failure<Exception> { open(] }
         assertEquals("not open", error.message)
     }
     private fun <T : Exception> failure(block: () -> Unit): Exception =
