@@ -1064,6 +1064,8 @@ class GradleReplayTests(TqCase):
                     detail = detail.replace(".invokeSuspend(", ".resume(")
                 if mode == "coroutine-nonnumeric":
                     detail = detail.replace("$1.", "$helper.")
+                if mode == "loader-prefix":
+                    detail = "at app//org.junit.Assert.fail(Assert.java:88)" + chr(10) + detail.replace("at ", "at app//")
                 failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
                 if mode == "multiple-failures":
                     failure *= 2
@@ -1136,6 +1138,18 @@ class GradleReplayTests(TqCase):
         rows = json.loads(self.tq("catches", "--json", code=(0,)))
         self.assertEqual([(r["mutant"], r["test"], r["status"]) for r in rows],
                          [("M-1", "example.ValueTest.value", "red")])
+        self.assertEqual(product.read_bytes(), original)
+
+    def test_class_loader_frames_preserve_inline_pin_kills(self):
+        # why: inline pins must attribute the same JUnit stack format as derived replays.
+        # catches: class-loader prefixes hiding the selected pin killer's written assertion.
+        # reaches: a pin passes clean and fails with app// framework and test frames.
+        product = self.pin()
+        original = product.read_bytes()
+        self.write("mode", "loader-prefix")
+        self.commit("Pin with class-loader stack frames")
+        rows = json.loads(self.tq("catches", "--json", code=(0,)))
+        self.assertEqual([(row["mutant"], row["status"]) for row in rows], [("M-1", "red")])
         self.assertEqual(product.read_bytes(), original)
 
     def test_inline_jvm_kills_keep_ledger_identity_and_errors(self):

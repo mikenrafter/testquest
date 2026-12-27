@@ -125,7 +125,13 @@ class GradleCompilationTests(TqCase):
         failures = ((137, "Gradle daemon disappeared"), (-9, "killed"),
                     (1, "Timeout waiting to lock file hash cache"),
                     (1, "Could not resolve com.example:lib"),
-                    (1, "Task compileDebugUnitTestSources not found"))
+                    (1, "Task compileDebugUnitTestSources not found"),
+                    (1, "e: file:///source/build.gradle.kts:6:1 Unresolved reference nonsense"),
+                    (1, "e: FileAnalysisException: While analysing /x/P.kt:4:5: java.lang.OutOfMemoryError"),
+                    (1, "> java.lang.IllegalArgumentException: error: release version 25 not supported"),
+                    (1, "e: [ksp] FileAnalysisException: While analysing /x/P.kt:4:5: crash"),
+                    (1, "e: file:///source/Product.kt: error: compiler crashed"),
+                    (1, "build.gradle.kts:6: error: unresolved reference"))
         for code, detail in failures:
             with self.subTest(code=code, detail=detail):
                 result = subprocess.CompletedProcess([], code, "", detail)
@@ -133,6 +139,7 @@ class GradleCompilationTests(TqCase):
                     self.assertEqual(gradle_adapter.compile_source_set(
                         self.argv, self.repo, self.path, self.selector, {})[0], "error")
         for detail in ("e: file:///source/Product.kt:2:1 Type mismatch",
+                       "e: [ksp] /source/Product.kt:2:1 Type mismatch",
                        "Product.java:2: error: incompatible types"):
             with self.subTest(diagnostic=detail):
                 result = subprocess.CompletedProcess([], 1, "", detail)

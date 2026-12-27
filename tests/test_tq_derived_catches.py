@@ -53,6 +53,8 @@ class ValueTest {
                 if mode == 'compile-flaky' and broken and compiled_changes:
                     print('Gradle daemon disappeared', file=sys.stderr)
                     sys.exit(137)
+                if mode == 'build-script':
+                    sys.exit('e: file:///fixture/build.gradle.kts:6:1 Unresolved reference nonsense')
                 if mode == 'baseline-reject' or broken and mode == 'reject':
                     sys.exit('e: file:///fixture/Product.kt:2:1 Type mismatch')
                 sys.exit(0)
@@ -75,6 +77,8 @@ class ValueTest {
                 number = next(i for i, line in enumerate(test_lines, 1) if i > start and line.strip().startswith('assertEquals('))
                 site = 'Product.kt:2' if mode == 'away' else 'ValueTest.kt:' + str(number)
                 detail = 'expected 37\\n\\tat ' + owner + '.' + method + '(' + site + ')'
+                if mode == 'loader-prefix':
+                    detail = 'at app//org.junit.Assert.fail(Assert.java:88)' + chr(10) + detail.replace('at ', 'at app//')
                 failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
             if mode == 'skipped' and broken:
                 failure = '<skipped/>'
@@ -111,6 +115,15 @@ class ValueTest {
         self.assertEqual(row["strategy"], "derived-source-v1")
         self.assertEqual(row["note_relation"], "unverified")
         self.assertGreater(row["derived"]["assertion_kills"], 0)
+
+    def test_class_loader_frames_preserve_derived_assertion_kills(self):
+        # why: Gradle versions may prefix both framework and test frames with a class loader.
+        # catches: losing valid named assertion kills when JUnit emits app// frame owners.
+        # reaches: fresh XML includes a prefixed JUnit frame followed by the written assertion.
+        row = self.replay("loader-prefix")
+        self.assertEqual(row["status"], "red")
+        self.assertGreater(row["derived"]["assertion_kills"], 0)
+        self.assertTrue(all(mutant["report"]["fresh_xml"] for mutant in row["derived"]["mutants"] if mutant["compiled"]))
 
     def test_survivors_are_reported_without_a_gate(self):
         # why: an unvalidated candidate budget cannot establish that a test is weak.
@@ -164,19 +177,26 @@ class ValueTest {
         from unittest.mock import patch
         import os
         with patch.dict(os.environ, {"TQ_GRADLE_TIMEOUT": "1"}):
-            self.assertEqual(self.replay("timeout")["status"], "inconclusive")
+            row = self.replay("timeout")
+        self.assertEqual(row["status"], "inconclusive")
+        self.assertTrue(all(not mutant["report"]["fresh_xml"] for mutant in row["derived"]["mutants"]))
 
     def test_skipped_named_test_is_inconclusive(self):
         # why: skipped results do not execute the assertion.
         # catches: treating successful Gradle exit as execution evidence.
         # reaches: a compiled fault produces a skipped named JUnit case.
-        self.assertEqual(self.replay("skipped")["status"], "inconclusive")
+        row = self.replay("skipped")
+        self.assertEqual(row["status"], "inconclusive")
+        self.assertTrue(all(mutant["report"]["fresh_xml"] for mutant in row["derived"]["mutants"]))
 
     def test_absent_fresh_report_is_inconclusive(self):
         # why: the clean baseline report must not be reused for a mutant.
-        # catches: crediting stale XML when a changed source emits no report.
+        # catches: crediting stale XML or claiming fresh XML when a changed source emits none.
         # reaches: compilation passes but the named replay writes no XML.
-        self.assertEqual(self.replay("missing")["status"], "inconclusive")
+        row = self.replay("missing")
+        self.assertEqual(row["status"], "inconclusive")
+        self.assertTrue(row["derived"]["mutants"])
+        self.assertTrue(all(not mutant["report"]["fresh_xml"] for mutant in row["derived"]["mutants"]))
 
     def test_different_named_test_is_inconclusive(self):
         # why: results must belong to precisely the selected method.
@@ -375,6 +395,15 @@ class ValueTest {
                 self.assertEqual([row["status"] for row in rows], ["error"])
                 self.assertEqual(rows[0]["derived"]["baseline"]["outcome"], outcome)
                 self.assertEqual(rows[0]["derived"]["attempted"], 0)
+
+    def test_broken_build_script_keeps_clean_baseline_inconclusive(self):
+        # why: build configuration errors do not establish a clean source compiler rejection.
+        # catches: gating a no-patch note because a Gradle script diagnostic resembles Kotlin source.
+        # reaches: Gradle rejects build.gradle.kts before compiling the unit-test source set.
+        rows = self.cli_replay("build-script", code=(0,))
+        self.assertEqual(rows[0]["status"], "inconclusive")
+        self.assertEqual(rows[0]["derived"]["baseline"]["outcome"], "compile-error")
+        self.assertEqual(rows[0]["derived"]["attempted"], 0)
 
     def test_infrastructure_compile_failure_prevents_a_survivor_verdict(self):
         # why: an uncompleted compile cannot establish that all selected faults survive.
