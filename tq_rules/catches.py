@@ -191,14 +191,13 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         # Keep a named result for each unreadable replay dependency and continue with readable notes.
         for error in errors:
             path = base / error["path"]
-            jvm = path.suffix in {".kt", ".kts", ".java"}
             message = error["message"].removeprefix("advisory: ")
             needed = may_hold_notes(path)
             if needed:
                 rows.append(dict(path=error["path"], line=error["line"], test="<unknown>",
                                  description="Unreadable replay dependency", status="inconclusive",
                                  detail=message))
-            elif not jvm:
+            else:
                 print(f'advisory: {error["path"]}:{error["line"]}: {message}. '
                       "It has no `catches:` note, so no replay depends on it.", file=sys.stderr)
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):

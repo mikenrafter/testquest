@@ -645,3 +645,18 @@ class AstGrepJvm(TqCase):
         data = json.loads(self.tq("lint", ".", "--json", code=(0,)))
         self.assertEqual(data["findings"], [])
 
+    def test_unreadable_jvm_without_replay_note_prints_advisory(self):
+        # why: skipped unreadable dependencies need an explanation even without replay notes.
+        # catches: dropping the unreadable JVM no-note advisory from stderr
+        import subprocess
+        from test_tq import ROOT
+        self.git("init", "-q")
+        self.write("src/test/kotlin/Unreadable.kt",
+                   "class A { @org.junit.Test fun broken( { } }\n")
+        self.commit("unreadable test")
+        result = subprocess.run([sys.executable, "-I", str(ROOT / "tq"), "catches", "--json"],
+                                cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [])
+        self.assertIn("advisory:", result.stderr)
+        self.assertIn("It has no \u0060catches:\u0060 note", result.stderr)
