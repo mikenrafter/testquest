@@ -4695,7 +4695,32 @@ class JvmInventoryOracle(unittest.TestCase):
 
     def test_file_without_declarations_never_gates(self):
         cases = quiet_cases(random.Random(f"{SEED}:quiet"))
-        results = self.in_parallel(self.examine, cases)
+        unsupported = {f"Q{index:03d}" for index in range(7, 14)}
+        quiet = [case for case in cases if case.name not in unsupported]
+        judged = dict(zip((case.name for case in quiet), self.in_parallel(self.examine, quiet)))
+        for case in cases:
+            if case.name not in unsupported:
+                continue
+            root = self.fresh_directory()
+            failures = []
+            try:
+                revisions = materialise(root, case.commits, self.env)
+                path = case.quiet[0]
+                for arguments in (("--since", revisions[0]), (path,)):
+                    observed = observe_lint(TQ, root, self.env, *arguments)
+                    rows = observed.findings
+                    if not (observed.readable and observed.code == 1 and len(rows) == 1
+                            and rows[0].get("path") == path and rows[0].get("line") == 1
+                            and rows[0].get("rule") == "parse-error"
+                            and "Kotest specification styles are not supported yet" in rows[0].get("message", "")):
+                        failures.append(Failure(
+                            "unsupported-file-row", case, f"tq lint {' '.join(arguments)}",
+                            "exit 1 and exactly one named Kotest unsupported row at line 1", observed.summary(),
+                        ))
+            finally:
+                shutil.rmtree(root, ignore_errors=True)
+            judged[case.name] = failures
+        results = [judged[case.name] for case in cases]
         report = self.publish(
             "Files without a test declaration that gate", self.render_failures(len(cases), list(zip(cases, results)))
         )
