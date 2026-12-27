@@ -347,15 +347,24 @@ def kill(repository, name, worktree, command):
         raise ValueError("log kill --cmd requires a {test} placeholder to attribute results")
     commit = repo.resolve(repository, "HEAD")
     rows = catches.run(repository, worktree, command, inventory=True, revision=commit)
-    outcomes = defaultdict(lambda: {"red": set(), "green": set(), "bodies": {}})
+    outcomes = defaultdict(lambda: {"red": set(), "green": set(), "bodies": {}, "provenance": {}})
     for row in rows:
-        if "mutant" in row:
-            outcomes[row["mutant"]][row["status"]].add(row["test"])
-            outcomes[row["mutant"]]["bodies"][row["test"]] = row["body_hash"]
+        if row.get("strategy") == "derived-source-v1":
+            mutants = [(mutant["id"], "red" if mutant["outcome"] == "assertion" else "green",
+                        dict(strategy=row["strategy"], note_relation="unverified",
+                             operator=row["derived"]["operator_set"] + ":" + mutant["operator"]))
+                       for mutant in row["derived"]["mutants"]
+                       if mutant["compiled"] and mutant["outcome"] in {"assertion", "pass"}]
+        else:
+            mutants = [(row["mutant"], row["status"], dict(operator="catches"))] if "mutant" in row else []
+        for mutant, status, provenance in mutants:
+            outcomes[mutant][status].add(row["test"])
+            outcomes[mutant]["bodies"][row["test"]] = row["body_hash"]
+            outcomes[mutant]["provenance"] = provenance
     run = uuid4().hex
     events = [
         event("kill", (run, mutant), repo=name, run=run, mutant=mutant,
-              operator="catches", commit=commit, worktree=worktree,
+              commit=commit, worktree=worktree, **tests["provenance"],
               red=sorted(tests["red"]), green=sorted(tests["green"] - tests["red"]), bodies=tests["bodies"])
         for mutant, tests in sorted(outcomes.items())
     ]

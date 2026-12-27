@@ -66,6 +66,11 @@ def main():
                         help="Test command with optional {test} placeholder (default: Python unittest).")
     replay.add_argument("--build-cmd",
                         help="Build command for C or Java, run before --cmd in each copy. Accepts {test}.")
+    replay.add_argument("--candidate-budget", type=int, default=4,
+                        help="Maximum derived Kotlin source candidates per named test (default: 4).")
+    replay.add_argument("--compile-task", help="Explicit Gradle compile task for a custom unit-test task.")
+    replay.add_argument("--test", action="append", default=[],
+                        help="Replay only notes belonging to this exact JVM class.method selector. Repeatable.")
     replay.add_argument("--engine", choices=("legacy", "ast-grep"), default="legacy")
     replay.add_argument("--json", action="store_true")
     map_risk = commands.add_parser("risk", help="Rank source files by change history and usage.")
@@ -80,6 +85,8 @@ def main():
     lookup.add_argument("--json", action="store_true")
     slice_commands.add_commands(commands)
     options = parser.parse_args()
+    if options.command == "catches" and options.candidate_budget < 1:
+        parser.error("--candidate-budget must be at least 1")
     if options.command == "risk" and options.budget < 0:
         parser.error("--budget must be nonnegative")
     if options.command == "lint" and options.launch_budget < 1:
@@ -107,7 +114,9 @@ def main():
             return print_findings(witness.find(options.paths, parser=parse), options.json)
         if options.command == "catches":
             rows = catches.run(options.repo, options.worktree, options.cmd,
-                               build_command=options.build_cmd, parser=parse)
+                               build_command=options.build_cmd, parser=parse,
+                               candidate_budget=options.candidate_budget, compile_task=options.compile_task,
+                               selectors=options.test)
             return print_replays(rows, options.json)
         if options.command == "risk":
             from . import risk
@@ -161,11 +170,12 @@ def print_replays(rows, as_json):
             if row["detail"]:
                 print(row["detail"])
     statuses = {row["status"] for row in rows}
-    if "green" in statuses:
-        return 1
     if statuses & {"error", "patch-failed"}:
         return 2
-    return 3 if "inconclusive" in statuses else 0
+    gating = {row["status"] for row in rows if row.get("strategy") != "derived-source-v1"}
+    if "green" in gating:
+        return 1
+    return 3 if "inconclusive" in gating else 0
 
 
 def run_log(options, parser):

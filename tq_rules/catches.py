@@ -163,6 +163,24 @@ def tree_hash(directory):
     return digest.hexdigest()
 
 
+def build_identity(base, argv, task, environment, source_tree):
+    java = (str(Path(environment["JAVA_HOME"]) / "bin/java") if environment.get("JAVA_HOME")
+            else shutil.which("java", path=environment.get("PATH")))
+    toolchain = {}
+    if java:
+        executable = Path(java).resolve()
+        for name, path in (("java", executable), ("jdk_release", executable.parent.parent / "release")):
+            if path.is_file():
+                toolchain[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    import json
+    task_hash = hashlib.sha256(json.dumps([argv, task], separators=(",", ":")).encode()).hexdigest()
+    return dict(source_tree=source_tree, task_fingerprint=task_hash, toolchain=toolchain,
+                compile_task=task, dependency_verdict_cache="disabled",
+                cache="same-test-notes-only",
+                environment={key: environment[key] for key in
+                             ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "TQ_GRADLE_TIMEOUT")
+                             if key in environment})
+
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
                    source_commit=None, source_tree=None):
     from . import gradle_adapter
@@ -184,11 +202,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
         return "inconclusive", str(error), evidence
     evidence["compile_task"] = task
     evidence["test_command"] = argv
-    evidence["build_inputs"] = dict(source_tree=source_tree, compile_task=task,
-                                     environment={key: environment[key] for key in
-                                                  ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT",
-                                                   "TQ_GRADLE_TIMEOUT") if key in environment},
-                                     cache="same-test-notes-only")
+    evidence["build_inputs"] = build_identity(base, argv, task, environment, source_tree)
     outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
                                                        explicit=compile_task)
     if outcome != "pass":
@@ -222,7 +236,8 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             evidence["compile"]["passed"] += 1
             result = runner.run(base, path, selector, compiled=True)
             mutant.update(outcome=result.outcome, detail=result.detail,
-                          report=dict(selector=selector, fresh_xml=True, exactly_one=True))
+                          report=dict(selector=selector, fresh_xml=True,
+                                      exactly_one=result.outcome in {"pass", "assertion"}))
             if result.outcome in {"pass", "assertion"}:
                 evidence["executed"] += 1
                 evidence["assertion_kills" if result.outcome == "assertion" else "survivors"] += 1
@@ -239,8 +254,12 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
         return "inconclusive", "No assertion kill with complete execution evidence; sensitivity is unresolved.", evidence
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
-def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None):
+def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
+        candidate_budget=4, compile_task=None, selectors=None):
     repository = repo.root(repository)
+    if candidate_budget < 1:
+        raise ValueError("Kotlin candidate budget must be positive")
+    selectors = set(selectors or ())
     template = shlex.split("python3 -m unittest {test}" if command is None else command)
     if not template:
         raise ValueError("--cmd requires a test command")
@@ -287,6 +306,8 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             else:
                 print(f'advisory: {error["path"]}:{error["line"]}: {message}. '
                       "It has no `catches:` note, so no replay depends on it.", file=sys.stderr)
+        if selectors:
+            notes = [note for note in notes if note[2] in selectors]
         derived_results = {}
         source_tree = tree_hash(base) if any(path.suffix == ".kt" and not patch
                                              for path, _, _, _, patch, _, _ in notes) else None
@@ -316,8 +337,9 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 from .kotlin_mutants import plan
                 key = (path, test, body_hash)
                 if key not in derived_results:
-                    manifest = plan(base, path, test)
+                    manifest = plan(base, path, test, budget=candidate_budget)
                     derived_results[key] = derived_replay(base, path, test, manifest, environment, command,
+                                                          compile_task=compile_task,
                                                           source_commit=repo.resolve(repository, revision),
                                                           source_tree=source_tree)
                 status, detail, derived = derived_results[key]
@@ -327,13 +349,16 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                        status=status, detail=detail)
             if derived is not None:
                 row.update(strategy="derived-source-v1", note_relation="unverified", derived=derived)
+                if inventory:
+                    row["test"] = f"{path}::{qualified}"
+                    row["body_hash"] = body_hash
             if inventory and derived is None and status in {"red", "green"}:
                 content = relative_patch(base, patch.strip()).read_bytes()
                 row["mutant"] = hashlib.sha256(content).hexdigest()
                 row["test"] = f"{path}::{qualified}"
                 row["body_hash"] = body_hash
             rows.append(row)
-        if jvm_files:
+        if jvm_files and not selectors:
             from .gradle_adapter import replay_pins
             unreadable_tests = [error for error in errors
                                 if Path(error["path"]).suffix in {".kt", ".kts", ".java"}

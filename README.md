@@ -153,6 +153,23 @@ After this gate, only the named test task reruns. Each test invocation clears
 that task's old JUnit XML reports. Compiler rejection never invokes the mutant
 test and never counts as caught. Changed source is compiled again; unlocked
 build inputs do not share compiler verdicts across tests.
+`--candidate-budget N` bounds derived candidates per test (initial default: 4).
+Use repeatable `--test example.ValueTest.value` selectors to replay only those
+tests' notes. A custom unit-test task requires `--compile-task :app:compileContractSources`;
+the compile task must belong to the selected module. Compiler verdicts are
+reused only by notes sharing the same test and replay result. Dependency and
+toolchain changes require a new run.
+Derived JSON keeps one row per note and adds `strategy: derived-source-v1`,
+`note_relation: unverified`, and a `derived` object containing the source and
+build fingerprints, selected targets, baseline, counts and exact candidate
+outcomes. Several notes on one test share that object. `red` means a compiled
+fault failed at the named test's written assertion; `green` means valid replays
+all survived. A result without valid execution, or with unresolved execution
+errors and no kill, is `inconclusive`. Derived no-kill results are informational
+and add no failing exit status while the candidate budget is being validated.
+A failed clean baseline remains an error. Replay errors take precedence over
+surviving explicit patches. `tq log kill` records each derived mutant once per
+run, with separate derived-source provenance and an unverified prose relationship.
 
 Replay requires a passing baseline, exactly one matching test result, and an
 assertion failure at a written assertion in that test's source. Kotlin `runTest`
