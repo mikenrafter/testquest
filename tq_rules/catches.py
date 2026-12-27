@@ -218,6 +218,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
         evidence["attempted"] += 1
         source = base / candidate["path"]
         original = source.read_bytes()
+        stage = "source"
         try:
             # Verify the full source blob and exact span before writing any candidate.
             if (hashlib.sha256(original).hexdigest() != candidate["source_hash"]
@@ -225,6 +226,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                 raise ValueError("Source candidate does not match the replay snapshot")
             source.write_bytes(original[:candidate["start"]] + candidate["after"].encode("utf-8")
                                + original[candidate["end"]:])
+            stage = "compile"
             outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
                                                                explicit=compile_task)
             mutant["detail"] = detail
@@ -234,6 +236,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                 continue
             mutant["compiled"] = True
             evidence["compile"]["passed"] += 1
+            stage = "test"
             result = runner.run(base, path, selector, compiled=True)
             mutant.update(outcome=result.outcome, detail=result.detail,
                           report=dict(selector=selector, fresh_xml=True,
@@ -244,8 +247,11 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             else:
                 evidence["execution_errors"] += 1
         except Exception as error:
-            mutant.update(outcome="error", detail=str(error))
-            evidence["execution_errors"] += 1
+            mutant.update(outcome="compile-error" if stage == "compile" else "error", detail=str(error))
+            if stage == "compile":
+                evidence["compile"]["errors"] += 1
+            else:
+                evidence["execution_errors"] += 1
         finally:
             source.write_bytes(original)
     if evidence["assertion_kills"]:
