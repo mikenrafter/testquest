@@ -95,6 +95,92 @@ class JvmQualityTests(TqCase):
         events = [json.loads(line) for line in local.read_text().splitlines()]
         self.assertEqual([row for row in events if row["event"] in {"born", "died"}], [])
 
+    def assert_unreadable_ledger_transition(self, *, rename=False, repair=False):
+        source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass History {\n'
+                  + "".join(f'@Test fun old{index}() {{ assertEquals(37, actual()) }}\n'
+                            for index in range(12))
+                  + 'fun helper() { OPEN_CALL() }\n}\n')
+        self.write("Old.kt", source.replace("OPEN_CALL", "open" if repair else "openFile"))
+        self.commit("Old tests")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        path = "New.kt" if rename else "Old.kt"
+        if rename:
+            self.git("mv", "Old.kt", path)
+        self.write(path, source.replace("OPEN_CALL", "openFile" if repair else "open"))
+        self.commit("Changed helper")
+        local = self.scratch / "ledger.jsonl"
+        self.tq("log", "record", "--since", self.base, "--ledger", local,
+                "--global-ledger", self.scratch / "shared.jsonl", code=(3,))
+        events = [json.loads(line) for line in local.read_text().splitlines()]
+        self.assertEqual([row for row in events if row["event"] in {"born", "died"}], [])
+
+    def test_ledger_excludes_unreadable_previous_tests(self):
+        # why: a parser gap in the new file is not evidence of test deletion.
+        # catches: dropping the unreadable exclusion from the previous inventory
+        self.assert_unreadable_ledger_transition()
+
+    def test_ledger_excludes_unreadable_current_tests(self):
+        # why: repairing an old file does not prove its tests were just created.
+        # catches: dropping the unreadable exclusion from the current inventory
+        self.assert_unreadable_ledger_transition(repair=True)
+
+    def test_ledger_propagates_unreadable_destination_to_rename_source(self):
+        # why: an unreadable destination makes its readable rename source uncertain.
+        # catches: forgetting rename propagation before ledger comparison
+        self.assert_unreadable_ledger_transition(rename=True)
+
+    def test_quality_history_propagates_unreadable_rename_source(self):
+        # why: a renamed repair must retain the unavailable birth evidence.
+        # catches: forgetting the unreadable source path when marking the new path
+        source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\nclass History {\n'
+                  + "".join('// why: pins output\n'
+                            f'@Test fun old{index}() {{ assertEquals(37, actual()) }}\n'
+                            for index in range(12))
+                  + 'fun helper() { open() }\n}\n')
+        self.write("Old.kt", source)
+        self.commit("Unreadable tests\n\nTest-Phase: red")
+        self.git("mv", "Old.kt", "New.kt")
+        self.write("New.kt", source.replace("open()", "openFile()"))
+        self.commit("Readable tests\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(3,)))
+        self.assertEqual(result["findings"], [])
+        self.assertEqual({row["rule"] for row in result["skipped"] if row["path"].endswith("New.kt")},
+                         {"missing-why", "missing-catches", "launch-budget"})
+
+    def test_unknown_spec_without_import_still_gates(self):
+        # why: inheritance may register tests without importing a known framework.
+        # catches: removing the unresolved-spec guard while import detection still works
+        self.write("Unknown.kt", 'class Unknown : Base({ test("x") { } })\n')
+        self.commit("Unknown specification\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_unknown_imported_spec_still_gates(self):
+        # why: custom Kotest styles can use names outside the known style table.
+        # catches: removing the Kotest spec import guard while known names still gate
+        self.write("Unknown.kt", 'import io.kotest.core.spec.style.CustomSpec\n'
+                   'class Unknown : CustomSpec({ customCase("x") { } })\n')
+        self.commit("Custom specification\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_log_lint_retains_uncertain_history_rows(self):
+        # why: ledger lint must preserve a partial verdict's missing history evidence.
+        # catches: dropping skipped rows and turning an inconclusive ledger run into a pass
+        source = ('import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
+                  'class History {\n// why: pins output\n'
+                  '@Test fun old() { assertEquals(37, actual()) }\nfun helper() { open() }\n}\n')
+        self.write("History.kt", source)
+        self.commit("Unreadable tests\n\nTest-Phase: red")
+        self.write("History.kt", source.replace("open()", "openFile()"))
+        self.commit("Readable tests")
+        result = json.loads(self.tq("log", "lint", "--since", self.base, "--json",
+                                   "--ledger", self.scratch / "ledger.jsonl",
+                                   "--global-ledger", self.scratch / "shared.jsonl", code=(3,)))
+        self.assertEqual(result["findings"], [])
+        self.assertEqual({row["rule"] for row in result["skipped"]},
+                         {"missing-why", "missing-catches", "launch-budget"})
+
     def test_dynamic_kotest_titles_remain_in_inventory(self):
         # why: generated names still declare tests whose empty bodies must be judged.
         # catches: silently dropping interpolated or constant Kotest titles
@@ -329,7 +415,8 @@ class GradleReplayTests(TqCase):
             failure = ""
             failing = broken or mode in {"assertion", "runtime", "product-assertion", "not-assertion-site",
                 "wrong-owner", "wrong-method", "exit-zero-failure", "coroutine", "coroutine-wrong-method",
-                "coroutine-wrong-site"}
+                "coroutine-wrong-site", "wrong-filename", "coroutine-wrong-function",
+                "coroutine-nonnumeric", "multiple-failures", "symlink"}
             if failing:
                 kind = "java.lang.IllegalStateException" if mode == "runtime" else "java.lang.AssertionError"
                 line = 6 if method == "second" else 5
@@ -347,7 +434,15 @@ class GradleReplayTests(TqCase):
                     if mode == "coroutine-wrong-site":
                         site = "ValueTest.kt:4"
                 detail = "expected 37 but was 41\n\tat " + frame_owner + "." + frame_method + "(" + site + ")"
+                if mode == "wrong-filename":
+                    detail = detail.replace("ValueTest.kt:", "OtherTest.kt:")
+                if mode == "coroutine-wrong-function":
+                    detail = detail.replace(".invokeSuspend(", ".resume(")
+                if mode == "coroutine-nonnumeric":
+                    detail = detail.replace("$1.", "$helper.")
                 failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
+                if mode == "multiple-failures":
+                    failure *= 2
             if mode == "skipped":
                 failure = "<skipped/>"
             if mode == "errored":
@@ -358,6 +453,10 @@ class GradleReplayTests(TqCase):
                           task.rsplit(":", 1)[-1], "TEST-example.ValueTest.xml")
             report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text('<testsuite>' + case * (2 if mode == "duplicate-case" else 1) + '</testsuite>')
+            if mode == "symlink":
+                target = Path("external-report.xml").resolve()
+                report.rename(target)
+                report.symlink_to(target)
             if mode == "exit-zero-failure":
                 sys.exit(0)
             if mode == "exit-one-pass":
@@ -475,6 +574,31 @@ class GradleReplayTests(TqCase):
         for mode in ("coroutine-wrong-method", "coroutine-wrong-site"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.run_case(mode).outcome, "error")
+
+    def test_gradle_rejects_another_source_filename(self):
+        # why: an owner's assertion frame must also name the selected source file.
+        # catches: removing the filename match while owner and line still match
+        self.assertEqual(self.run_case("wrong-filename").outcome, "error")
+
+    def test_gradle_requires_coroutine_suspend_function(self):
+        # why: a generated owner alone cannot identify the running continuation.
+        # catches: accepting arbitrary methods on the selected continuation class
+        self.assertEqual(self.run_case("coroutine-wrong-function").outcome, "error")
+
+    def test_gradle_requires_numeric_continuation_suffix(self):
+        # why: named nested classes are not Kotlin's numeric continuation frames.
+        # catches: crediting a nested helper as the selected coroutine's assertion
+        self.assertEqual(self.run_case("coroutine-nonnumeric").outcome, "error")
+
+    def test_gradle_rejects_multiple_failures_in_one_case(self):
+        # why: ambiguous failure evidence cannot certify one assertion kill.
+        # catches: dropping the requirement for exactly one failure element
+        self.assertEqual(self.run_case("multiple-failures").outcome, "error")
+
+    def test_gradle_rejects_symlinked_result(self):
+        # why: a fresh report path must contain its own result rather than an alias.
+        # catches: accepting a report symlink even when its target looks valid
+        self.assertEqual(self.run_case("symlink").outcome, "error")
 
     def test_gradle_passes_timeout_and_disables_build_cache(self):
         # why: replay cannot reuse cached outcomes or wait without its configured bound.

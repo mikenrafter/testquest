@@ -1425,7 +1425,7 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
                 and (call.method.lower() in registration_methods or string_title(call.callee) is not None)
                 for node in query(owner, "call_expression"))
         for node in query(owner, "function_declaration" if language == "kotlin" else "method_declaration"):
-            if any(test.start <= line(node) <= test.end for test in tests):
+            if any(test.line <= line(node) <= test.end for test in tests):
                 continue
             modifiers = child(node, "modifiers")
             for annotation in (entry for entry in children(modifiers) if entry.kind() in {"annotation", "marker_annotation"}) if modifiers else ():
