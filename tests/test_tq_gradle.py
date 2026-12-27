@@ -922,6 +922,35 @@ class JvmQualityTests(TqCase):
         self.assertEqual([(Path(row["path"]).suffix, row["rule"]) for row in result["findings"]],
                          [(".kt", "no-assert")])
 
+    def test_catches_retains_notes_beside_unreadable_jvm_files(self):
+        # why: Readable test descriptions remain useful when another noted test cannot be inventoried.
+        # catches: Aborting catches at the first unreadable Kotlin file.
+        self.write("Good.kt", "import org.junit.Test\nclass Good {\n"
+                   "// catches: wrong value\n@Test fun value() { assert(actual()) }\n}\n")
+        self.write("Bad.kt", "import org.junit.Test\nclass Bad {\n"
+                   "// catches: lost test\n@Test fun value() { open(] }\n}\n")
+        self.write("app/src/main/kotlin/Unused.kt", "// catches: ordinary comment\nval x = open(]\n")
+        self.commit("Readable and unreadable notes")
+        rows = json.loads(self.tq("catches", "--json", code=(3,)))
+        self.assertEqual({(row["path"], row["status"]) for row in rows},
+                         {("Good.kt", "unreplayable"), ("Bad.kt", "inconclusive")})
+        self.assertTrue(all(row["line"] > 0 and row["detail"] for row in rows
+                            if row["status"] == "inconclusive"))
+
+    def test_catches_names_each_unreadable_needed_pin_file(self):
+        # why: A broken production pin is needed for replay while an unpinned production file is not.
+        # catches: Dropping unreadable production pins under the lint advisory policy.
+        for name in ("First", "Second"):
+            self.write(f"app/src/main/kotlin/{name}.kt",
+                       "// tq-mutant M-1 condition assumes=A-1 killed-by=Good.value\nval x = open(]\n")
+        self.write("Good.kt", "import org.junit.Test\nclass Good {\n"
+                   "// catches: wrong value\n@Test fun value() { assert(actual()) }\n}\n")
+        self.commit("Unreadable production pins")
+        rows = json.loads(self.tq("catches", "--json", code=(3,)))
+        self.assertEqual({row["path"] for row in rows if row["status"] == "inconclusive"},
+                         {"app/src/main/kotlin/First.kt", "app/src/main/kotlin/Second.kt"})
+        self.assertTrue(any(row["path"] == "Good.kt" and row["status"] == "unreplayable" for row in rows))
+
     def test_unreadable_pin_candidates_only_block_jvm_replay(self):
         # why: adding JVM pins must preserve advisory handling of unreadable Python files without catches notes.
         # catches: extending the new JVM pin-blocking policy to existing Python scans
@@ -930,7 +959,9 @@ class JvmQualityTests(TqCase):
         self.assertEqual(json.loads(self.tq("catches", "--json")), [])
         self.write("Broken.kt", "// tq-mutant placeholder\nclass Broken { @Test fun (\n")
         self.commit("Unreadable JVM pin candidate")
-        self.tq("catches", code=(2,))
+        rows = json.loads(self.tq("catches", "--json", code=(3,)))
+        self.assertEqual([(row["path"], row["status"]) for row in rows],
+                         [("Broken.kt", "inconclusive")])
 
 
 class GradleReplayTests(TqCase):
@@ -1040,6 +1071,18 @@ class GradleReplayTests(TqCase):
         args = json.loads((self.repo / "invocation.json").read_text())
         self.assertEqual(args[args.index("--tests") + 1], "example.ValueTest.value")
         self.assertIn("--rerun-tasks", args)
+
+    def test_catches_names_unreadable_tests_needed_by_pins(self):
+        # why: A pin needs its selected test even when that test has no catches note.
+        # catches: Reporting only an unknown selector while hiding its unreadable test file.
+        self.pin()
+        self.write(self.path, "package example\nimport org.junit.Test\n"
+                   "class ValueTest { @Test fun value() { open(] } }\n")
+        self.commit("Unreadable selected test")
+        rows = json.loads(self.tq("catches", "--json", code=(3,)))
+        self.assertTrue(any(row["path"] == str(self.path) and row["status"] == "inconclusive"
+                            for row in rows))
+        self.assertTrue(all(row["status"] == "inconclusive" for row in rows))
 
     def test_catches_replays_inline_jvm_mutant_and_preserves_source(self):
         # why: the normal catches command must prove named inline faults on disposable source.

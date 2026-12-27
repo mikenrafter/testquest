@@ -129,7 +129,7 @@ def run(argv, directory, path, selector, environment):
         return "error", f"Gradle evidence is inconclusive: {error}"
 
 
-def replay_pins(base, files, tests, template, environment, *, inventory=False):
+def replay_pins(base, files, tests, template, environment, *, inventory=False, unreadable=()):
     """Apply JVM pins in disposable snapshots and always restore their original bytes."""
     from . import pinned_mutants
     from .test_runner import Runner
@@ -146,6 +146,13 @@ def replay_pins(base, files, tests, template, environment, *, inventory=False):
                 matches = [(test_path, test) for test_path, test in tests if name in
                            {test.identifier, test.qualified, test.name, f"{test_path}::{test.qualified}"}]
                 status, detail = "error", f"Unknown or ambiguous JVM test: {name}"
+                if not matches and unreadable:
+                    status = "inconclusive"
+                    detail = f"Cannot resolve {name} while JVM test files are unreadable."
+                    for error in unreadable:
+                        rows.append(dict(path=error["path"], line=error["line"], test=name,
+                                         description=pin.flip, status="inconclusive",
+                                         detail=error["message"]))
                 if len(matches) == 1:
                     test_path, test = matches[0]
                     gradle_template = template if any(Path(part).name in {"gradle", "gradlew", "gradlew.bat"}

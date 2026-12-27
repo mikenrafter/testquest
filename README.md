@@ -122,7 +122,11 @@ under `src/main` or another main source set, without test imports, produce an
 advisory finding.
 
 `tq catches --json` lists those notes. A description without a `[patch: PATH]`
-remains `unreplayable`. JVM patches and inline `// tq-mutant` pins run the named
+remains `unreplayable`. An unreadable file needed for a note or pin produces a
+named `inconclusive` row while readable files still return their rows. These
+rows gate with exit status 3 unless another result requires status 1 or 2.
+Production files unrelated to any replay are omitted. JVM patches and inline
+`// tq-mutant` pins run the named
 test through Gradle. For `app/src/test/kotlin/example/ValueTest.kt`, the default
 command is:
 

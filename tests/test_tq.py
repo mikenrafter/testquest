@@ -2511,9 +2511,9 @@ class CatchesTests(TqCase):
         self.check_replay(json.loads(result.stdout), label, "red")
         self.assertIn("advisory: fixtures/bad.py:1: Cannot parse", result.stderr)
 
-    def test_an_unreadable_file_that_may_hold_a_note_still_refuses(self):
-        # why: A note in a file tq cannot read is never replayed, so the run would look complete.
-        # catches: Treating every unreadable file as advisory once unrelated fixtures stop blocking.
+    def test_an_unreadable_file_keeps_readable_replay_results(self):
+        # why: One lost note must gate without hiding the replay results of readable tests.
+        # catches: Stopping at the first unreadable file and discarding successful replays.
         self.fixture_with_fault()
         self.write("test_broken.py", "def test_x(:\n    # catches: lost [patch: byte.patch]\n    pass\n")
         self.commit("Add an unreadable noted test")
@@ -2521,8 +2521,13 @@ class CatchesTests(TqCase):
             [sys.executable, "-I", str(ROOT / "tq"), "catches", "--repo", self.repo, "--json", "--cmd",
              f"{shlex.quote(sys.executable)} -m unittest {{test}}"],
             cwd=self.scratch, env=self.replay_env, capture_output=True, text=True, timeout=45)
-        self.assertEqual(result.returncode, 2, result.stdout)
-        self.assertIn("test_broken.py:1: Cannot parse", result.stderr)
+        self.assertEqual(result.returncode, 3, result.stdout or result.stderr)
+        rows = json.loads(result.stdout)
+        lost = [row for row in rows if row["path"] == "test_broken.py"]
+        self.assertEqual(len(lost), 1)
+        self.assertEqual(lost[0]["status"], "inconclusive")
+        self.assertIn("Cannot parse", lost[0]["detail"])
+        self.assertTrue(any(row["status"] == "red" for row in rows))
 
     def test_defaults_to_head_and_worktree_uses_tracked_dirty_bytes(self):
         # WHY: the same contextual patch exists only against the locally edited tracked file.

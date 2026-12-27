@@ -163,7 +163,9 @@ def print_replays(rows, as_json):
     statuses = {row["status"] for row in rows}
     if "green" in statuses:
         return 1
-    return 2 if statuses & {"error", "patch-failed"} else 0
+    if statuses & {"error", "patch-failed"}:
+        return 2
+    return 3 if "inconclusive" in statuses else 0
 
 
 def run_log(options, parser):

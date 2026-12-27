@@ -188,18 +188,21 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     notes.extend((path, comment.line, test.identifier, *fault, test.qualified, test.body_hash)
                                  for comment in comments if (fault := fault_note(comment.text)) is not None
                                  for test in note_owners(path, tests, comment, inventory=inventory))
-        # A file tq cannot read blocks the run when it may hold a note, which would go unreplayed. Any other
-        # unreadable file, such as a compile-fail fixture, is advisory.
-        blocking = []
+        # Keep a named result for each unreadable replay dependency and continue with readable notes.
         for error in errors:
-            message = f'{error["path"]}:{error["line"]}: {error["message"].removeprefix("advisory: ")}'
-            if may_hold_notes(base / error["path"]):
-                blocking.append(message)
-            else:
-                print(f"advisory: {message}. It has no `catches:` note, so no replay depends on it.",
-                      file=sys.stderr)
-        if blocking:
-            raise ValueError(blocking[0])
+            path = base / error["path"]
+            jvm = path.suffix in {".kt", ".kts", ".java"}
+            message = error["message"].removeprefix("advisory: ")
+            needed = may_hold_notes(path)
+            if jvm and error.get("level") == "advisory":
+                needed = b"tq-mutant" in path.read_bytes()
+            if needed:
+                rows.append(dict(path=error["path"], line=error["line"], test="<unknown>",
+                                 description="Unreadable replay dependency", status="inconclusive",
+                                 detail=message))
+            elif not jvm:
+                print(f'advisory: {error["path"]}:{error["line"]}: {message}. '
+                      "It has no `catches:` note, so no replay depends on it.", file=sys.stderr)
         for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
             if patch:
                 is_c = path.suffix in C_LANGUAGES
@@ -233,5 +236,9 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             rows.append(row)
         if jvm_files:
             from .gradle_adapter import replay_pins
-            rows.extend(replay_pins(base, jvm_files, jvm_tests, command, environment, inventory=inventory))
+            unreadable_tests = [error for error in errors
+                                if Path(error["path"]).suffix in {".kt", ".kts", ".java"}
+                                and error.get("level") != "advisory"]
+            rows.extend(replay_pins(base, jvm_files, jvm_tests, command, environment,
+                                    inventory=inventory, unreadable=unreadable_tests))
     return rows
