@@ -56,7 +56,7 @@ Without `ast-grep-py`, Python-only repositories still work under the default eng
 
 | Command | What it does |
 | --- | --- |
-| `tq lint [--since REF] [paths ...]` | Scan Python and Rust tests for weak checks and fixtures |
+| `tq lint [--since REF] [paths ...]` | Scan supported tests for weak checks and fixtures |
 | `tq witness paths ...` | Find conditional checks without a witness test or coverage check |
 | `tq rules` | Print every rule, its level, and when suppression is allowed |
 | `tq catches [--repo PATH] [--worktree] [--cmd CMD]` | Apply each `# catches:` fault patch to a temporary copy of `HEAD` (`--worktree`: working tree) and run its test |
@@ -110,12 +110,16 @@ test failures. C replay is supported by `tq catches`, not the slice runner.
 
 ### Kotlin and Java tests
 
-The default scanner discovers JUnit 4, JUnit 5, `kotlin.test` and supported
-Kotest registrations in `.kt`, `.kts` and `.java` files. With `--since`, they
-receive `missing-why`, `missing-catches` and `launch-budget` checks. Put
-`// why:` and `// catches:` above the first annotation or registration, inside a
-KDoc block above it, or inside the test body. Unreadable JVM syntax produces a gating `parse-error`
-with an inconclusive message.
+The default scanner checks JUnit 4, JUnit 5, `kotlin.test` and supported Kotest
+registrations in `.kt`, `.kts` and `.java` files for weak checks and fixtures.
+With `--since`, it also checks changed tests for `missing-why`, `missing-catches`
+and `launch-budget`. Put `// why:` and `// catches:` above the first annotation
+or registration, in a KDoc block above it, or inside the test body.
+
+Tests the scanner cannot inventory produce a gating `parse-error` that names
+the declaration. Unreadable test syntax also gates. Unreadable production files
+under `src/main` or another main source set, without test imports, produce an
+advisory finding.
 
 `tq catches --json` lists those notes. A description without a `[patch: PATH]`
 remains `unreplayable`. JVM patches and inline `// tq-mutant` pins run the named

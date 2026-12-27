@@ -404,7 +404,8 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
     if select is not None:
         # Selected rows need an owning test, and scan rows have none. Keep each error in a selected file.
         includes_path = getattr(select, "includes_path", None)
-        scan_errors.extend(row for row in rows if row["level"] == "error"
+        scan_errors.extend(row for row in rows
+                           if (row["level"] == "error" or Path(row["path"]).suffix in {".kt", ".kts", ".java"})
                            and (includes_path is None or includes_path(row["path"])))
         rows.clear()
         scan_errors.extend(finding(

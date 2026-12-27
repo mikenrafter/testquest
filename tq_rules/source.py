@@ -173,8 +173,10 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                                       "advisory: Scan skipped after exceeding parser limits.", "advisory"))
                 continue
             except (SyntaxError, ValueError, UnicodeDecodeError) as error:
+                advisory = getattr(error, "advisory", False)
+                message = ("advisory: " if advisory else "") + f"Cannot parse: {error}"
                 errors.append(finding(path, getattr(error, "lineno", None) or 1, "parse-error",
-                                      f"Cannot parse: {error}"))
+                                      message, "advisory" if advisory else "error"))
                 continue
             if controls is not None:
                 collection_controls.merge(controls)

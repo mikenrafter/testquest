@@ -376,6 +376,8 @@ def _allowed_foreign(file, call, owner, method):
 
 def check_call(file, node, call):
     owner, method = signature(file, call)
+    if owner == "foreign" and call.receiver is not None and lint.helper(method):
+        return None
     first = call.args[0] if call.args else None
     if owner and not _allowed_foreign(file, call, owner, method) and not accepts(owner, method) and call.receiver is None:
         return None

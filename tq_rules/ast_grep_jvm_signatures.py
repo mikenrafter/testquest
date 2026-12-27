@@ -168,22 +168,67 @@ def _is_local_soft_assertions(file, declared_type):
         "BDDSoftAssertions", "SoftAssertions"))
 
 
+def _declared_type(file, binding):
+    declared = binding.field("type") or (
+        binding.parent().field("type") if binding.parent() is not None else None)
+    if declared is None and file.syntax.language == "kotlin":
+        declared = child(binding, "user_type") or child(binding.parent(), "user_type")
+    return declared.text().split("<", 1)[0] if declared is not None else ""
+
+
+def _compose_receiver(file, receiver, active=frozenset()):
+    receiver = unwrap(receiver)
+    if receiver is None or node_key(receiver) in active:
+        return False
+    active = active | {node_key(receiver)}
+    interactions = {"SemanticsNodeInteraction", "SemanticsNodeInteractionCollection"}
+    wildcard = "androidx.compose.ui.test" in file.wildcard_imports
+    if (identifier := name(receiver)):
+        _, binding = file.visible_binding(receiver, identifier)
+        if binding is not None:
+            declared = _declared_type(file, binding)
+            qualified = file.imports.get(declared, declared)
+            if (qualified.rsplit(".", 1)[-1] in interactions
+                    and (family(qualified) == "compose-test" or wildcard and declared not in file.types)):
+                return True
+            return _compose_receiver(file, file.initializer(binding), active)
+    called = call_of(receiver)
+    if called is None:
+        return False
+    method = file.resolve_name(called.method)
+    qualified = file.imports.get(called.method, called.method)
+    if method in interactions and family(qualified) == "compose-test":
+        return True
+    if method.startswith(("onNode", "onAllNodes")):
+        return family(qualified) == "compose-test" or wildcard
+    if method in {"onChildren", "onFirst", "onLast", "onChildAt", "onParent", "onSiblings",
+                  "filter", "filterToOne", "get", "performClick", "performTouchInput",
+                  "performTextInput", "performTextReplacement", "performScrollTo"}:
+        return _compose_receiver(file, called.receiver, active)
+    return False
+
+
 def signature(file, call):
     receiver = unwrap(call.receiver)
     if receiver is None:
         return imported_method(file, call.method)
+    method = file.resolve_name(call.method)
+    if accepts("compose-test", method) and _compose_receiver(file, receiver):
+        return "compose-test", method
+    constructed = (file.constructed_type(receiver)
+                   if method.startswith(("assert", "check", "expect")) else None)
+    if constructed is not None:
+        origin, declared = constructed
+        if family(origin.imports.get(declared, declared)) == "foreign":
+            return "foreign", method
     static = receiver.text()
     root = static.split(".", 1)[0]
     if name(receiver) and file.visible_binding(receiver, root)[1] is not None:
         _, binding = file.visible_binding(receiver, root)
-        declared_node = binding.field("type") or (
-            binding.parent().field("type") if binding.parent() is not None else None)
-        if declared_node is None and file.syntax.language == "kotlin":
-            declared_node = child(binding, "user_type") or child(binding.parent(), "user_type")
-        declared_type = declared_node.text().split("<", 1)[0] if declared_node is not None else ""
+        declared_type = _declared_type(file, binding)
         if declared_type:
             owner = family(file.imports.get(declared_type, declared_type))
-            if owner in {"assertj", "soft-assertj", "truth", "mockito", "stepverifier", "compose-test"}:
+            if owner in {"assertj", "soft-assertj", "truth", "mockito", "stepverifier"}:
                 return owner, call.method
             if declared_type in {"BDDSoftAssertions", "AutoCloseableBDDSoftAssertions", "SoftAssertions",
                                  "AutoCloseableSoftAssertions"} or _is_local_soft_assertions(file, declared_type):
@@ -198,9 +243,6 @@ def signature(file, call):
             called = call_of(value)
             declared = constructor.text().split("<", 1)[0] if constructor is not None else called.method if called is not None else ""
             owner = family(file.imports.get(declared, declared))
-            if (owner == "compose-test" and called is not None
-                    and called.method.startswith(("onNode", "onAllNodes"))):
-                return owner, call.method
             if owner == "soft-assertj" or declared in {"SoftAssertions", "AutoCloseableSoftAssertions",
                                                       "BDDSoftAssertions", "AutoCloseableBDDSoftAssertions"} or _is_local_soft_assertions(file, declared):
                 return "soft-assertj", call.method
@@ -217,7 +259,7 @@ def signature(file, call):
     if call.method in file.imports:
         imported_owner, imported_name = imported_method(file, call.method)
         if imported_owner == "compose-test" and accepts(imported_owner, imported_name):
-            return imported_owner, imported_name
+            return ("compose-test" if _compose_receiver(file, receiver) else "foreign"), imported_name
     if root in file.imports:
         qualified = file.imports[root] + static[len(root):]
         return family(qualified), call.method
@@ -225,6 +267,8 @@ def signature(file, call):
         return family(static), call.method
     if soft_callback(file, receiver):
         return "soft-assertj", call.method
+    if "androidx.compose.ui.test" in file.wildcard_imports and method.startswith("assert"):
+        return "foreign", method
     if root in file.types or static == "this":
         return "foreign", call.method
     return {"Assert": "junit4", "Assertions": "jupiter", "MatcherAssert": "hamcrest",

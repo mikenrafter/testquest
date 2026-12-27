@@ -1155,6 +1155,21 @@ class File:
         return any(file.framework_specifier(parent, seen | {key})
                    for parent in children(declaration) if parent.kind() == "delegation_specifier")
 
+    def string_expression(self, node, active=frozenset()):
+        node = unwrap(node)
+        if node is None:
+            return False
+        if node.kind() == "string_literal":
+            return True
+        key = node_key(node)
+        if key in active:
+            return False
+        if name(node):
+            return self.string_expression(self.immutable_value(node), active | {key})
+        if node.kind() == "additive_expression" and any(token.kind() == "+" for token in node.children()):
+            return any(self.string_expression(part, active | {key}) for part in children(node))
+        return False
+
     def inventory_gaps(self, test_bodies):
         """Account for test-shaped syntax that the supported inventory did not consume."""
         from .ast_grep_jvm_signatures import signature
@@ -1169,6 +1184,7 @@ class File:
         methods = set().union(*(suites | cases for suites, cases in STYLES.values()))
         methods |= {f"x{method}" for method in tuple(methods)}
         methods |= {"withdata", "include"}
+        methods |= {style.lower() for style in STYLES}
 
         annotations = []
         annotation_kinds = ("annotation",) if kotlin else ("annotation", "marker_annotation")
@@ -1224,10 +1240,10 @@ class File:
             method = self.resolve_name(registration.method).lower()
             callback = (bool(call.callbacks()) or bool(query(node, "callable_reference") if kotlin else query(node, "method_reference"))
                         or bool(set(call.named) & {"body", "test", "testCase"})
-                        or any(arg.kind() in IDENTIFIERS for arg in call.args[1:]))
-            spec_name = (method in methods or method.endswith(("spec", "case"))
-                         or (registration.callee is not None and registration.callee.kind() == "string_literal")
-                         or (call.receiver is not None and call.receiver.kind() == "string_literal"))
+                        or method in methods and any(arg.kind() in IDENTIFIERS for arg in call.args[1:]))
+            spec_name = (method in methods or self.string_expression(registration.callee)
+                         or self.string_expression(call.receiver)
+                         or bool(registration.args and self.string_expression(registration.args[0])))
             if method == "include" or (spec_name and callback):
                 if signature(self, registration)[0] not in {"mockito", "mockk"}:
                     yield node, call.method or call.callee.text()
@@ -1481,7 +1497,11 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
                          (part.name.lower().endswith("test") or part.name.lower().endswith("tests"))
                          for part in path.parents for parent in (part.parent,))
         scope = "test code" if test_imports or source_set else "production code (no recognised test imports)"
-        raise SyntaxError(f'inconclusive: unsupported JVM syntax in {scope}', (str(path), errors[0], 0, ''))
+        error = SyntaxError(f'inconclusive: unsupported JVM syntax in {scope}', (str(path), errors[0], 0, ''))
+        error.advisory = not test_imports and any(
+            parent.name == "src" and part.name.lower().endswith("main")
+            for part in path.parents for parent in (part.parent,))
+        raise error
     resolved = path.resolve()
     file = File(syntax, resolved, project_root(resolved, scan_root, MODULE_MARKERS))
     notes = list(comments(syntax))

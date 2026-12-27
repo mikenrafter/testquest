@@ -130,6 +130,7 @@ class JvmQualityTests(TqCase):
         from tq_rules.ast_grep_jvm_signatures import signature
         from tq_rules.ast_grep import query
         source = ("import androidx.compose.ui.test.performClick\n"
+                  "import androidx.compose.ui.test.onNodeWithTag\n"
                   "fun action() { compose.onNodeWithTag(\"x\").performClick() }\n")
         file = File(parse_syntax(source, "kotlin"), self.repo / "Actions.kt", self.repo)
         call = next(call for node in query(file.syntax.root, "call_expression")
@@ -171,6 +172,72 @@ class JvmQualityTests(TqCase):
         self.write("Unknown.kt", 'class Unknown : Base({ withData(1, 2) { value -> } })\n')
         result = json.loads(self.tq("lint", "Unknown.kt", "--json", code=(1,)))
         self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_custom_registration_with_a_title_is_inconclusive(self):
+        # why: custom specification methods keep their declaration semantics.
+        # catches: requiring a known registration spelling for a titled callback
+        self.write("Custom.kt", "import io.kotest.core.spec.style.ProbeSpec\n"
+                   'class Custom : ProbeSpec({ probe("value") { } })\n')
+        result = json.loads(self.tq("lint", "Custom.kt", "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_string_registration_expressions_cannot_disappear(self):
+        # why: a constant or concatenated title still registers a test.
+        # catches: recognising only string literals in string-style specifications
+        for style in ("StringSpec", "FreeSpec", "WordSpec"):
+            for title in ("TITLE", '("prefix " + Subject.TAG)'):
+                with self.subTest(style=style, title=title):
+                    body = title + " { }"
+                    if style == "WordSpec":
+                        body = '"subject" should { ' + body + " }"
+                    self.write("Dynamic.kt", f"import io.kotest.core.spec.style.{style}\n"
+                        'private const val TITLE = "value"\n'
+                        f"class Dynamic : {style}({{ {body} }})\n")
+                    result = json.loads(self.tq("lint", "Dynamic.kt", "--json", code=(1,)))
+                    self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
+
+    def test_spec_lifecycle_callbacks_do_not_declare_tests(self):
+        # why: lifecycle hooks prepare specifications without adding tests.
+        # catches: confusing afterSpec with a specification factory
+        self.write("Base.kt", "import io.kotest.core.spec.style.FunSpec\n"
+                   "abstract class Base : FunSpec() { init { "
+                   "beforeTest { reset() }; afterSpec { close() } } }\n")
+        result = json.loads(self.tq("lint", "Base.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_compose_constructor_receiver_is_not_a_node_interaction(self):
+        # why: constructing a product object cannot give it Compose assertion semantics.
+        # catches: certifying an imported assertion on a known foreign constructor result
+        for imports in ("import androidx.compose.ui.test.assertIsDisplayed\n",
+                        "import androidx.compose.ui.test.*\n"):
+            with self.subTest(imports=imports):
+                self.write("Foreign.kt", "import org.junit.Test\n" + imports +
+                    "class Badge { fun assertIsDisplayed() { } }\n"
+                    "class Foreign { @Test fun renders() { Badge().assertIsDisplayed() } }\n")
+                result = json.loads(self.tq("lint", "Foreign.kt", "--json", code=(1,)))
+                self.assertEqual([row["rule"] for row in result["findings"]], ["no-assert"])
+
+    def test_compose_wildcard_import_resolves_local_node_interaction(self):
+        # why: a local node query has the same type with either import style.
+        # catches: requiring a named query import to recognise the local receiver
+        self.write("Node.kt", "import org.junit.Test\nimport androidx.compose.ui.test.*\n"
+                   "class Node { @Test fun renders() { "
+                   'val node = rule.onNodeWithTag("value"); node.assertIsDisplayed() } }\n')
+        result = json.loads(self.tq("lint", "Node.kt", "--json", code=(0,)))
+        self.assertEqual(result["findings"], [])
+
+    def test_unreadable_production_main_source_is_advisory(self):
+        # why: unsupported production syntax does not invalidate unrelated test verdicts.
+        # catches: turning an unreadable main source without test imports into a gating error
+        path = "app/src/main/kotlin/Product.kt"
+        self.write(path, "fun broken( {\n}\n")
+        self.commit("Production source")
+        for arguments in ((path,), ("--since", self.base)):
+            with self.subTest(arguments=arguments):
+                result = json.loads(self.tq("lint", *arguments, "--json", code=(0,)))
+                self.assertEqual([(row["rule"], row["level"]) for row in result["findings"]],
+                                 [("parse-error", "advisory")])
+                self.assertIn("production code", result["findings"][0]["message"])
 
     def test_jvm_launch_budget_and_legacy_edits(self):
         # why: a changed old JVM test is not a birth, while the thirteenth red birth needs a reason.
@@ -609,6 +676,7 @@ class JvmQualityTests(TqCase):
         # catches: treating a helper import, abstract base, or ordinary expect call as a suite
         sources = {
             "imports": "import kotlin.test.*\nfun helper() = 37\n",
+            "assertions": 'import kotlin.test.*\nfun helper(actual: String) { assertEquals("north", actual) }\n',
             "abstract": "import io.kotest.core.spec.style.FunSpec\n"
                         "abstract class Base(body: Base.() -> Unit) : FunSpec(body)\n",
             "method": 'class Product : Base() { fun work() { expect("a") { } } }\n',

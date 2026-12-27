@@ -75,7 +75,8 @@ def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_erro
             row["path"] = str(Path(row["path"]).relative_to(base))
         if parse_errors is not None:
             parse_errors.extend(errors)
-        fatal = [row for row in errors if parse_errors is None or Path(row["path"]).suffix not in {".kt", ".kts", ".java"}]
+        fatal = [row for row in errors if row.get("level", "error") == "error"
+                 and (parse_errors is None or Path(row["path"]).suffix not in {".kt", ".kts", ".java"})]
         if fatal and require_parse:
             row = fatal[0]
             relative = Path(row["path"])
