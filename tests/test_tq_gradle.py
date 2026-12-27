@@ -937,7 +937,7 @@ class JvmQualityTests(TqCase):
         self.commit("Readable and unreadable notes")
         rows = json.loads(self.tq("catches", "--json", code=(3,)))
         self.assertEqual({(row["path"], row["status"]) for row in rows},
-                         {("Good.kt", "unreplayable"), ("Bad.kt", "inconclusive"),
+                         {("Good.kt", "inconclusive"), ("Bad.kt", "inconclusive"),
                           ("app/src/main/kotlin/Unused.kt", "inconclusive")})
         self.assertTrue(all(row["line"] > 0 and row["detail"] for row in rows
                             if row["status"] == "inconclusive"))
@@ -952,9 +952,11 @@ class JvmQualityTests(TqCase):
                    "// catches: wrong value\n@Test fun value() { assert(actual()) }\n}\n")
         self.commit("Unreadable production pins")
         rows = json.loads(self.tq("catches", "--json", code=(3,)))
-        self.assertEqual({row["path"] for row in rows if row["status"] == "inconclusive"},
+        self.assertEqual({row["path"] for row in rows if row["status"] == "inconclusive"
+                          and row.get("strategy") != "derived-source-v1"},
                          {"app/src/main/kotlin/First.kt", "app/src/main/kotlin/Second.kt"})
-        self.assertTrue(any(row["path"] == "Good.kt" and row["status"] == "unreplayable" for row in rows))
+        self.assertTrue(any(row["path"] == "Good.kt" and row["status"] == "inconclusive"
+                            and row.get("strategy") == "derived-source-v1" for row in rows))
 
     def test_unreadable_pin_candidates_only_block_jvm_replay(self):
         # why: adding JVM pins must preserve advisory handling of unreadable Python files without catches notes.

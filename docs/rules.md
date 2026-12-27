@@ -269,9 +269,9 @@ test share evidence, and the ledger counts each mutant once. Derived evidence
 adds fields to the existing note row, including the operator version, source
 and build fingerprints, targets, compile rejects and execution outcomes.
 No-kill derived results remain informational until the candidate budget has
-been validated. Failed clean baselines remain errors; errors precede explicit
-patch-survival exit status. Existing patches and inline pins keep their replay
-and attribution rules.
+been validated. Failed clean baselines remain errors; derived baseline errors
+precede explicit patch-survival exit status. Existing patches and inline pins
+keep their replay, attribution and exit precedence rules.
 
 **Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
 

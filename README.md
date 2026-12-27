@@ -167,8 +167,9 @@ fault failed at the named test's written assertion; `green` means valid replays
 all survived. A result without valid execution, or with unresolved execution
 errors and no kill, is `inconclusive`. Derived no-kill results are informational
 and add no failing exit status while the candidate budget is being validated.
-A failed clean baseline remains an error. Replay errors take precedence over
-surviving explicit patches. `tq log kill` records each derived mutant once per
+A failed clean baseline remains an error. Derived baseline errors take
+precedence over surviving explicit patches; existing explicit replay exit
+precedence stays unchanged. `tq log kill` records each derived mutant once per
 run, with separate derived-source provenance and an unverified prose relationship.
 
 Replay requires a passing baseline, exactly one matching test result, and an

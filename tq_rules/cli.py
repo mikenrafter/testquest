@@ -171,11 +171,13 @@ def print_replays(rows, as_json):
             if row["detail"]:
                 print(row["detail"])
     statuses = {row["status"] for row in rows}
-    if statuses & {"error", "patch-failed"}:
+    if any(row.get("strategy") == "derived-source-v1" and row["status"] == "error" for row in rows):
         return 2
     gating = {row["status"] for row in rows if row.get("strategy") != "derived-source-v1"}
     if "green" in gating:
         return 1
+    if statuses & {"error", "patch-failed"}:
+        return 2
     return 3 if "inconclusive" in gating else 0
 
 
