@@ -174,9 +174,11 @@ run, with separate derived-source provenance and an unverified prose relationshi
 Replay requires a passing baseline, exactly one matching test result, and an
 assertion failure at a written assertion in that test's source. Kotlin `runTest`
 continuation frames count when their owner names the selected method and their
-file and line identify its written assertion. Compilation
-failures, skipped tests, missing reports, product crashes and assertions in
-product code produce errors. Standard `module/src/...` layouts and
+file and line identify its written assertion. For explicit patches and pins,
+compilation failures, skipped tests, missing reports, product crashes and
+assertions in product code produce errors. Derived replay retains compiler
+rejects separately and reports uncertain no-kill results as inconclusive.
+Standard `module/src/...` layouts and
 `module/build/test-results/TASK/TEST-*.xml` reports are supported. Custom build
 directories, parameterized or dynamic display names, indirect assertion sites
 and arbitrary wrappers can remain inconclusive. The replay copies restore

@@ -858,7 +858,7 @@ class JvmQualityTests(TqCase):
         self.commit("Tests")
         rows = json.loads(self.tq("catches", "--json"))
         self.assertEqual([(Path(r["path"]).name, r["description"], r["status"]) for r in rows],
-                         [("JUnit4.kt", "wrong constant", "unreplayable"),
+                         [("JUnit4.kt", "wrong constant", "inconclusive"),
                           ("JavaTest.java", "wrong constant", "unreplayable")])
 
     def test_jvm_package_names_do_not_hide_lint_or_catches(self):

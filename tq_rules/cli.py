@@ -85,6 +85,7 @@ def main():
     lookup.add_argument("--json", action="store_true")
     slice_commands.add_commands(commands)
     options = parser.parse_args()
+    # Reject invalid experiment bounds before creating or building a replay snapshot.
     if options.command == "catches" and options.candidate_budget < 1:
         parser.error("--candidate-budget must be at least 1")
     if options.command == "risk" and options.budget < 0:
