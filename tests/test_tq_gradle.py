@@ -208,6 +208,16 @@ class JvmQualityTests(TqCase):
         result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
         self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
 
+    def test_custom_spec_import_is_checked_next_to_junit(self):
+        # why: custom test styles remain uncertain beside a fully inventoried class.
+        # catches: applying the custom-framework guard only when the whole file has no tests
+        self.write("Unknown.kt", 'import io.kotest.core.spec.style.CustomSpec\n'
+                   'import org.junit.Test\nimport org.junit.Assert.assertEquals\n'
+                   'class Known { @Test fun value() { assertEquals(37, actual()) } }\n'
+                   'class Unknown : CustomSpec({ customCase("x") { } })\n')
+        self.commit("Mixed frameworks\n\nTest-Phase: red")
+        result = json.loads(self.tq("lint", "--since", self.base, "--json", code=(1,)))
+        self.assertEqual([row["rule"] for row in result["findings"]], ["parse-error"])
 
     def test_log_lint_retains_uncertain_history_rows(self):
         # why: ledger lint must preserve a partial verdict's missing history evidence.

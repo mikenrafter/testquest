@@ -1438,11 +1438,24 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
                 qualified = file.imports.get(target.text(), target.text()) if target is not None else ""
                 if qualified.rsplit(".", 1)[-1] in TEST_ANNOTATIONS:
                     unresolved_spec = True
-    framework_declaration = language == "kotlin" and any(
-        query(specifier, "lambda_literal", "anonymous_function")
-        for owner in file.types.values() for specifier in children(owner)
-        if specifier.kind() == "delegation_specifier")
-    if unresolved_spec or (not tests and framework_import and framework_declaration):
+    framework_declaration = False
+    if language == "kotlin":
+        for owner in file.types.values():
+            if file.style(owner):
+                continue
+            for specifier in children(owner):
+                if specifier.kind() != "delegation_specifier":
+                    continue
+                target = child(child(specifier, "constructor_invocation"), "user_type")
+                if target is None:
+                    continue
+                qualified = file.imports.get(target.text(), target.text())
+                imported_spec = (qualified.startswith("io.kotest.core.spec.")
+                                 or any(prefix.startswith("io.kotest.core.spec.")
+                                        for prefix in file.wildcard_imports))
+                if imported_spec and query(specifier, "lambda_literal", "anonymous_function"):
+                    framework_declaration = True
+    if unresolved_spec or (framework_import and framework_declaration):
         raise SyntaxError("inconclusive: test framework declarations could not be inventoried",
                           (str(path), 1, 0, ""))
 
