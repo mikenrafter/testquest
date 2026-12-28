@@ -85,6 +85,7 @@
             checkPhase = ''
               runHook preCheck
               export HOME=$TMPDIR
+              export TQ_PYTHON314=${pkgs.python314}/bin/python3.14
               export TQ_DART_GRAMMAR=${dartGrammar pkgs}/parser
               export TQ_RUST_GRAMMAR=${rust-grammar}/parser
               export TQ_KOTLIN_GRAMMAR=${kotlinGrammar pkgs}/parser
@@ -101,6 +102,7 @@
               printf '%s\n' "${self.rev or self.dirtyRev or "unknown"}" > $out/share/testquest/revision
               makeWrapper ${python}/bin/python3 $out/bin/tq \
                 --add-flags "-I $out/share/testquest/tq" \
+                --set TQ_PYTHON314 ${pkgs.python314}/bin/python3.14 \
                 --set TQ_DART_GRAMMAR ${dartGrammar pkgs}/parser \
                 --set TQ_RUST_GRAMMAR ${rust-grammar}/parser \
                 --set TQ_KOTLIN_GRAMMAR ${kotlinGrammar pkgs}/parser \
@@ -124,6 +126,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [ (pythonFor pkgs) (astGrep pkgs) pkgs.git ];
+          TQ_PYTHON314 = "${pkgs.python314}/bin/python3.14";
           TQ_DART_GRAMMAR = "${dartGrammar pkgs}/parser";
           TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";
           TQ_KOTLIN_GRAMMAR = "${kotlinGrammar pkgs}/parser";

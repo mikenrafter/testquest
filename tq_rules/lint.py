@@ -1,5 +1,9 @@
 from dataclasses import dataclass, field
-import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
 from itertools import groupby
 import re
 
@@ -387,40 +391,39 @@ def apply_suppressions(rows, allows):
                 break
 
 
-def newer_python_syntax(path, original):
-    """Validate supported newer syntax after translating it for the host reader."""
-    if Path(path).suffix != ".py" or not isinstance(original, SyntaxError):
-        return False, original
+def python_syntax_results(sources):
+    """Compile decoded sources in one Python 3.14 process, or return None if unavailable."""
+    if sys.version_info >= (3, 14):
+        results = []
+        for source in sources:
+            try:
+                compile(source, "<source>", "exec", dont_inherit=True)
+                results.append(None)
+            except SyntaxError as error:
+                results.append([error.lineno or 1, error.msg])
+        return results
+    executable = os.environ.get("TQ_PYTHON314") or shutil.which("python3.14")
+    if not executable:
+        return None
+    program = """import json, sys
+if sys.version_info < (3, 14):
+    sys.exit(2)
+results = []
+for source in json.load(sys.stdin):
     try:
-        from .ast_grep import Syntax, query
-        text = Path(path).read_text(encoding="utf-8")
-        data = text
-        tree = Syntax.parse(text, "python")
-        edits = []
-        for node in query(tree.root, "string_start"):
-            prefix = node.text()
-            quote = min((i for i, char in enumerate(prefix) if char in "\"'"), default=len(prefix))
-            head = prefix[:quote]
-            if "t" in head.lower():
-                replacement = ''.join('f' if c == 't' else 'F' if c == 'T' else c for c in head) + prefix[quote:]
-                edits.append((node.range().start.index, node.range().end.index, replacement))
-        for node in query(tree.root, "except_clause"):
-            header = node.text().split(":", 1)[0]
-            if header.startswith("except ") and "," in header and " as " not in header:
-                value = header[len("except "):].strip()
-                if not value.startswith("("):
-                    start = node.range().start.index
-                    edits.append((start, start + len(header), "except (" + value + ")"))
-        if not edits:
-            return False, original
-        for start, end, replacement in sorted(edits, reverse=True):
-            data = data[:start] + replacement + data[end:]
-        ast.parse(data)
-        return True, original
+        compile(source, '<source>', 'exec', dont_inherit=True)
+        results.append(None)
     except SyntaxError as error:
-        return False, error
-    except (ImportError, OSError, UnicodeError, ValueError, RecursionError, MemoryError):
-        return False, original
+        results.append([error.lineno or 1, error.msg])
+json.dump(results, sys.stdout)
+"""
+    try:
+        result = subprocess.run([executable, "-I", "-c", program], input=json.dumps(sources),
+                                text=True, capture_output=True, timeout=120, check=True)
+        rows = json.loads(result.stdout)
+        return rows if isinstance(rows, list) and len(rows) == len(sources) else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
 def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
@@ -435,6 +438,7 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
     rows = []
     # Errors that no test owns: a file tq could not read, or a rule that could not run.
     scan_errors = []
+    python_errors = []
     controls = CollectionControls()
     includes_path = getattr(select, "includes_path", None)
     files = list(scan_paths(paths, rows, refine_guards=True, collection_controls=controls,
@@ -493,11 +497,11 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
         except (SyntaxError, ValueError, UnicodeDecodeError) as error:
             if not any(row["path"] == str(path) and row["rule"] == "parse-error" and row["level"] == "error"
                        for row in rows + scan_errors):
-                advisory, diagnostic = newer_python_syntax(path, error)
-                message = (f"advisory: Assertion scan skipped: {diagnostic}" if advisory
-                           else f"Cannot parse: {diagnostic}")
-                scan_errors.append(finding(path, getattr(diagnostic, "lineno", None) or 1, "parse-error",
-                                           message, "advisory" if advisory else "error"))
+                if Path(path).suffix == ".py" and isinstance(error, SyntaxError):
+                    python_errors.append((path, forms.text, error))
+                else:
+                    scan_errors.append(finding(path, getattr(error, "lineno", None) or 1, "parse-error",
+                                               f"Cannot parse: {error}"))
             forms = None
         file_rows = []
         for line, name in sorted(issues):
@@ -529,6 +533,19 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
                     rows.append(row)
                     if owners is not None:
                         owners[row["path"], row["line"]] = owner
+
+    if python_errors:
+        results = python_syntax_results([source for _, source, _ in python_errors])
+        if results is None:
+            scan_errors.append(finding(python_errors[0][0], 1, "parse-error",
+                                       "advisory: newer-syntax check unavailable.", "advisory"))
+        for index, (path, _, error) in enumerate(python_errors):
+            verdict = results[index] if results is not None else [error.lineno or 1, error.msg]
+            if verdict is None:
+                scan_errors.append(finding(path, error.lineno or 1, "parse-error",
+                                           f"advisory: Assertion scan skipped: {error}", "advisory"))
+            else:
+                scan_errors.append(finding(path, verdict[0], "parse-error", f"Cannot parse: {verdict[1]}"))
 
     if quality is not None:
         for row, owner in quality.finish():

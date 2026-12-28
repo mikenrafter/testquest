@@ -1,5 +1,6 @@
 """Regression tests for the review before installing tq."""
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -125,11 +126,12 @@ class InstallReview(contract.TqCase):
         for header in valid:
             with self.subTest(header=header):
                 self.write("test_mode.py", "def test_mode():\n    try:\n        load()\n    " + header + "\n        assert isinstance(load(), str)\n")
-                self.tq("lint", "--engine", "ast-grep", "test_mode.py")
+                report = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", "test_mode.py"))
+                self.assertFalse(any(row["level"] == "error" for row in report["findings"]))
         self.write("test_mode.py", "def test_mode():\n    try:\n        load()\n    except OSError, *others:\n        assert isinstance(load(), str)\n")
         self.tq("lint", "--engine", "ast-grep", "test_mode.py", code=(1,))
         for value, code in (('t"{load()}" " suffix"', 1), ('"prefix" t"{load()}"', 1),
-                            ('f"{load()}" t"{load()}"', 1), ('t"a" t"{load()}"', 0)):
+                            ('f"{load()}" t"{load()}"', 1), ('t"a" t"{load()}"', 0), ('t"{01j}"', 0)):
             with self.subTest(value=value):
                 self.write("test_mode.py", "def test_mode():\n    mode = " + value + "\n    assert mode is not None\n")
                 self.tq("lint", "--engine", "ast-grep", "test_mode.py", code=(code,))
@@ -138,6 +140,17 @@ class InstallReview(contract.TqCase):
                      b"# coding: latin-1\n# caf\xe9\n" + source.encode()):
             (self.repo / "test_mode.py").write_bytes(data)
             self.tq("lint", "--engine", "ast-grep", "test_mode.py")
+
+    @unittest.skipUnless(contract.importlib.util.find_spec("ast_grep_py"), "needs ast-grep-py")
+    @unittest.skipIf(sys.version_info >= (3, 14), "host parser supports Python 3.14 syntax")
+    def test_missing_python_314_falls_back_to_gating(self):
+        # why: an unavailable syntax checker cannot silently accept unreadable source.
+        # catches: losing the gating error or emitting multiple unavailable notices.
+        self.write("test_new.py", 'def test_new():\n    value = t"{load()}"\n    assert value is not None\n')
+        env = dict(os.environ, TQ_PYTHON314="/nonexistent/python3.14")
+        rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", "test_new.py", env=env, code=(1,)))["findings"]
+        self.assertEqual(sum("newer-syntax check unavailable" in row["message"] for row in rows), 1)
+        self.assertTrue(any(row["rule"] == "parse-error" and row["level"] == "error" for row in rows))
 
     def test_deep_sources_are_advisory_and_scan_continues(self):
         # WHY: exceeding a parser's stack limit should preserve lint results from subsequent files.
