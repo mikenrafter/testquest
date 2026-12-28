@@ -56,6 +56,44 @@ class InstallReview(contract.TqCase):
         self.assertEqual(rows("--since", "HEAD", code=1),
                          [sibling, ("test_stale.py", 1, "missing-why"), ("test_stale.py", 2, "parse-error")])
 
+    @unittest.skipUnless(contract.importlib.util.find_spec("ast_grep_py"), "needs ast-grep-py")
+    @unittest.skipIf(sys.version_info >= (3, 14), "host parser supports Python 3.14 syntax")
+    def test_newer_python_syntax_skips_only_the_advisory_scan(self):
+        # why: a newer grammar can inventory a test that the optional host parser cannot read.
+        # catches: rejecting valid 3.14 syntax or turning a skipped advisory into a fatal log lint error.
+        self.git("init", "-q")
+        self.write("README", "base")
+        self.commit("base")
+        sources = (
+            'def test_template():  # why: rendering keeps its template value\n    value = t"<article>{load()}</article>"\n    assert value is not None\n',
+            'def test_except():  # why: both errors keep the same recovery\n    try:\n        load()\n    except OSError, ValueError:\n'
+            '        assert isinstance(load(), str)\n',
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                self.write("test_new.py", source)
+                for args in (("lint", "--engine", "ast-grep", "test_new.py"),
+                             ("log", "--ledger", str(self.scratch / "ledger.jsonl"), "lint", "--engine",
+                              "ast-grep", "--since", "HEAD")):
+                    report = json.loads(self.tq(*args, "--json"))
+                    errors = [row for row in report["findings"] if row["rule"] == "parse-error"]
+                    self.assertEqual(len(errors), 1)
+                    self.assertEqual(errors[0]["level"], "advisory")
+
+    @unittest.skipUnless(contract.importlib.util.find_spec("ast_grep_py"), "needs ast-grep-py")
+    def test_valid_zero_literals_and_strings_are_not_syntax_errors(self):
+        # why: zero-only decimals, base-prefixed numbers and text remain valid Python.
+        # catches: matching source text without checking the primary parser's integer nodes.
+        self.write("test_zero.py", 'def test_zero():\n    values = (00, 0_0, 0x01, "01")\n'
+                   '    assert len(values) == 4\n')
+        rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", "test_zero.py"))["findings"]
+        self.assertFalse(any(row["rule"] == "parse-error" for row in rows))
+        self.write("test_zero.py", 'def test_zero():\n    value = t"{load()}"\n'
+                   '    invalid = 01\n    assert value is not None\n')
+        rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", "test_zero.py", code=(1,)))["findings"]
+        self.assertEqual([(row["line"], row["level"]) for row in rows if row["rule"] == "parse-error"],
+                         [(3, "error")])
+
     def test_deep_sources_are_advisory_and_scan_continues(self):
         # WHY: exceeding a parser's stack limit should preserve lint results from subsequent files.
         # catches: aborting the scan or treating valid deep source as a syntax error.
