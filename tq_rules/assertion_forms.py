@@ -713,6 +713,8 @@ class AssertionForms:
             return [replace(test, start=test.line, end=spans[test.registration_sites[0]])
                     if test.registration_sites and test.registration_sites[0] in spans else test
                     for test in tests]
+        if self.suffix in {".kt", ".kts", ".java"}:
+            return [replace(test, start=min(test.line, test.start)) for test in tests]
         widened = []
         for test in tests:
             start, end = self.span(test) if self.registrations else (0, -1)
