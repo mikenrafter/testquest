@@ -1,0 +1,548 @@
+[
+  {
+    "name": "star vs same package: same pkg plain wins",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/Base.kt": "package q\nopen class Base\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nimport p.*\nclass T : Base() { @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "star vs same package: same pkg kotest wins",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/Base.kt": "package q\nopen class Base\n",
+      "src/test/kotlin/p/T.kt": "package p\nimport q.*\nclass T : Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/p/T.kt"
+    ]
+  },
+  {
+    "name": "explicit beats same package",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/Base.kt": "package q\nopen class Base\n",
+      "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport q.Base\nclass T : Base() { @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "alias shadows repo name, external",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nimport com.vendor.Thing as Base\nclass T : Base() { @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "alias shadows plain name with kotest",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/Foo.kt": "package q\nopen class Foo\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.Base as Foo\nclass T : Foo() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "Outer.Inner via import Outer",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/kotlin/p/Outer.kt": "package p\nimport k.KB\nclass Outer { abstract class Inner : KB() }\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.Outer\nclass T : Outer.Inner() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/kotlin/p/Outer.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "Outer.Inner via alias of Outer",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/kotlin/p/Outer.kt": "package p\nimport k.KB\nclass Outer { abstract class Inner : KB() }\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.Outer as O\nclass T : O.Inner() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/kotlin/p/Outer.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "import Inner directly",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/kotlin/p/Outer.kt": "package p\nimport k.KB\nclass Outer { abstract class Inner : KB() }\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.Outer.Inner\nclass T : Inner() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/kotlin/p/Outer.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "java static nested",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/java/p/Outer.java": "package p;\npublic class Outer { public static class Inner extends k.KB { } }\n",
+      "src/test/java/q/T.java": "package q;\nimport p.Outer;\nclass T extends Outer.Inner { }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/java/p/Outer.java",
+      "src/test/java/q/T.java"
+    ]
+  },
+  {
+    "name": "java import static nested",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/java/p/Outer.java": "package p;\npublic class Outer { public static class Inner extends k.KB { } }\n",
+      "src/test/java/q/T.java": "package q;\nimport static p.Outer.Inner;\nclass T extends Inner { }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/java/p/Outer.java",
+      "src/test/java/q/T.java"
+    ]
+  },
+  {
+    "name": "java import static star",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/java/p/Outer.java": "package p;\npublic class Outer { public static class Inner extends k.KB { } }\n",
+      "src/test/java/q/T.java": "package q;\nimport static p.Outer.*;\nclass T extends Inner { }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/java/p/Outer.java",
+      "src/test/java/q/T.java"
+    ]
+  },
+  {
+    "name": "java member type inherited from interface",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/java/p/H.java": "package p;\npublic interface H { abstract class Base extends k.KB { } }\n",
+      "src/test/java/q/T.java": "package q;\nclass T implements p.H { static class In extends Base { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/java/p/H.java",
+      "src/test/java/q/T.java"
+    ]
+  },
+  {
+    "name": "kotlin member type inherited, shadows package",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/r/H.kt": "package r\nopen class H { open class Base }\n",
+      "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nclass T : r.H() { @Test fun e() { }\n class In : Base() }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "companion-nested class shadows package",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nclass T { companion object { open class Base }\n class In : Base()\n @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "typealias to external class",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/A.kt": "package q\ntypealias Base = com.vendor.Base\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nclass T : Base() { @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "typealias to external, import p.*",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/A.kt": "package q\ntypealias Base = com.vendor.Base\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nimport p.*\nclass T : Base() { @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "typealias chain through import alias",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/A.kt": "package q\nimport p.Base as PB\ntypealias B9 = PB\n",
+      "src/test/kotlin/r/T.kt": "package r\nimport q.B9\nclass T : B9() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/r/T.kt"
+    ]
+  },
+  {
+    "name": "sealed hierarchy",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/kotlin/p/S.kt": "package p\nimport k.KB\nsealed class S : KB() { abstract class A : S() }\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.S\nclass T : S.A() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/kotlin/p/S.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "generics nested",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base<A> : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.Base\nclass T : Base<Map<String, List<Int>>>() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "generic with space",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base<A> : FunSpec()\n",
+      "src/test/kotlin/p/T.kt": "package p\nclass T : Base <Int>() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/p/T.kt"
+    ]
+  },
+  {
+    "name": "inner of generic outer (java)",
+    "files": {
+      "src/test/kotlin/k/KB.kt": "package k\nimport io.kotest.core.spec.style.FunSpec\nabstract class KB : FunSpec()\n",
+      "src/test/java/p/O.java": "package p;\npublic class O<X> { public class I extends k.KB { } public class J extends O<X>.I { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/k/KB.kt",
+      "src/test/java/p/O.java"
+    ]
+  },
+  {
+    "name": "local class in function extends imported",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.Base\nfun f() { class T : Base() { init { test(\"x\") { } } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "local plain Base shadows package Kotest",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nclass T { @Test fun e() { open class Base; class In : Base() } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "object expression",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.Base\nval x = object : Base() { }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "object expression arg in junit",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nimport p.Base\nclass T { @Test fun e() { run(object : Base() { }) } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "class named Exception in kotest file same pkg",
+    "files": {
+      "src/test/kotlin/p/K.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nopen class Exception : FunSpec()\n",
+      "src/test/kotlin/p/T.kt": "package p\nclass T : Exception() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/K.kt",
+      "src/test/kotlin/p/T.kt"
+    ]
+  },
+  {
+    "name": "class named Exception in kotest file other pkg",
+    "files": {
+      "src/test/kotlin/p/K.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nopen class Exception : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nclass Boom : Exception()\nclass T { @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/K.kt"
+    ]
+  },
+  {
+    "name": "class named Any star-imported",
+    "files": {
+      "src/test/kotlin/p/K.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nopen class Any : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport p.*\nclass T : Any() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/K.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "repo package kotlin declares Exception",
+    "files": {
+      "src/test/kotlin/p/K.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nopen class Exception : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nclass T : kotlin.Exception() { @Test fun e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/K.kt"
+    ]
+  },
+  {
+    "name": "import root-package class into package",
+    "files": {
+      "src/test/kotlin/Base.kt": "import io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport Base\nclass T : Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "import root-package class with alias",
+    "files": {
+      "src/test/kotlin/Base.kt": "import io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport Base as B\nclass T : B() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "import nested of root-package class",
+    "files": {
+      "src/test/kotlin/Base.kt": "import io.kotest.core.spec.style.FunSpec\nclass Fx { abstract class Base : FunSpec() }\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport Fx.Base\nclass T : Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "root file extends root",
+    "files": {
+      "src/test/kotlin/Base.kt": "import io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/T.kt": "class T : Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/Base.kt",
+      "src/test/kotlin/T.kt"
+    ]
+  },
+  {
+    "name": "expect class lists kotest base",
+    "files": {
+      "src/commonTest/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/commonTest/kotlin/p/E.kt": "package p\nexpect abstract class E : Base\n"
+    },
+    "named": [
+      "src/commonTest/kotlin/p/Base.kt",
+      "src/commonTest/kotlin/p/E.kt"
+    ]
+  },
+  {
+    "name": "function import with class name",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/r/f.kt": "package r\nfun Base(a: Int) = a\n",
+      "src/test/kotlin/p/T.kt": "package p\nimport r.Base\nclass T : Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/p/T.kt"
+    ]
+  },
+  {
+    "name": "backticked class",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class `My Base` : FunSpec()\n",
+      "src/test/kotlin/p/T.kt": "package p\nclass T : `My Base`() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/p/T.kt"
+    ]
+  },
+  {
+    "name": "backticked package",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package `in`.x\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/q/T.kt": "package q\nimport `in`.x.Base\nclass T : Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/q/T.kt"
+    ]
+  },
+  {
+    "name": "annotated supertype",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/p/T.kt": "package p\nclass T : @Suppress(\"x\") Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/p/T.kt"
+    ]
+  },
+  {
+    "name": "kts script extends base",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/kotlin/p/x.kts": "package p\nclass T : Base() { init { test(\"x\") { } } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt",
+      "src/test/kotlin/p/x.kts"
+    ]
+  },
+  {
+    "name": "java enclosing class scope, plain",
+    "files": {
+      "src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+      "src/test/java/p/T.java": "package p;\nimport org.junit.Test;\nclass T { static class Base { } static class In extends Base { } @Test public void e() { } }\n"
+    },
+    "named": [
+      "src/test/kotlin/p/Base.kt"
+    ]
+  },
+  {
+    "name": "import inside comment/string",
+    "files": {
+      "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\n/* import io.kotest.core.spec.style.FunSpec */\nval s = \"\"\"\nimport io.kotest.core.spec.style.FunSpec\n\"\"\"\nclass T { @Test fun e() { } }\n"
+    },
+    "named": []
+  },
+  {
+    "name": "root module.yaml, gradle submodule main",
+    "files": {
+      "module.yaml": "x: 1\n",
+      "app/build.gradle.kts": "\n",
+      "app/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": []
+  },
+  {
+    "name": "root module.yaml, gradle submodule src project test",
+    "files": {
+      "module.yaml": "x: 1\n",
+      "src/app/build.gradle.kts": "\n",
+      "src/app/src/test/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": [
+      "src/app/src/test/kotlin/K.kt"
+    ]
+  },
+  {
+    "name": "amper test@jvm",
+    "files": {
+      "module.yaml": "\n",
+      "test@jvm/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": [
+      "test@jvm/K.kt"
+    ]
+  },
+  {
+    "name": "amper maven test",
+    "files": {
+      "module.yaml": "\n",
+      "src/test/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": [
+      "src/test/kotlin/K.kt"
+    ]
+  },
+  {
+    "name": "amper maven main",
+    "files": {
+      "module.yaml": "\n",
+      "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": []
+  },
+  {
+    "name": "amper package named test/java",
+    "files": {
+      "module.yaml": "\n",
+      "src/acme/java/K.kt": "package acme.java\nimport io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": [
+      "src/acme/java/K.kt"
+    ]
+  },
+  {
+    "name": "src/<project>/src/main without build file",
+    "files": {
+      "src/app/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": [
+      "src/app/src/main/kotlin/K.kt"
+    ]
+  },
+  {
+    "name": "jvmMain",
+    "files": {
+      "src/jvmMain/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n"
+    },
+    "named": []
+  },
+  {
+    "name": "androidTest and testFixtures",
+    "files": {
+      "src/androidTest/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({ test(\"x\") { } })\n",
+      "src/testFixtures/kotlin/B.kt": "import io.kotest.core.spec.style.FunSpec\nabstract class B : FunSpec()\n"
+    },
+    "named": [
+      "src/androidTest/kotlin/K.kt",
+      "src/testFixtures/kotlin/B.kt"
+    ]
+  }
+]

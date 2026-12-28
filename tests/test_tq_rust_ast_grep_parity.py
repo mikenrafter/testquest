@@ -172,8 +172,11 @@ class MissingAstGrepRustTests(TqCase):
         """)
         self.commit("Add replay note")
         result = self.run_without_ast_grep("catches", "--repo", ".", "--json")
-        self.assertNotEqual(result.returncode, 0, result)
-        self.assertIn("ast-grep", result.stderr)
+        self.assertEqual(result.returncode, 3, result)
+        rows = json.loads(result.stdout)
+        self.assertEqual([(row["path"], row["status"]) for row in rows],
+                         [("tests/results.rs", "inconclusive")])
+        self.assertIn("ast-grep", rows[0]["detail"])
         self.assertNotIn("Traceback", result.stderr)
 
     def test_log_lint_reports_missing_rust_parser_without_writing_entries(self):

@@ -1,0 +1,181 @@
+[
+  {
+    "name": "Kotest FreeSpec; body: extension function, no caller; title: for variable; callback: inline; .config(enabled = true); beside a noted test (sibling); shared/src/commonTest/kotlin/com/acme/voucher; history: add; options: container inside the wrapper",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "shared/src/commonMain/kotlin/com/acme/voucher/Subject.kt": "package com.acme.voucher\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "shared/src/commonMain/kotlin/com/acme/voucher/Subject.kt": "package com.acme.voucher\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "shared/src/commonTest/kotlin/com/acme/voucher/DigestCq24Cases.kt": "package com.acme.voucher\n\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\n\nfun FreeSpec.registerQuotaZt4Cases() {\n    for (caseName in listOf(\"keeps queue cw2 a\", \"keeps queue cw2 b\")) {\n        \"route bg1\" - {\n            caseName.config(enabled = true) {\n                Subject.value(110) shouldBe 221\n            }\n        }\n    }\n    \"ledger jt2\" - {\n        \"keeps route nv20\" {\n            // why: the cursor must stay consistent for callers\n            // catches: window drift sw19\n            Subject.value(117) shouldBe 235\n        }\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "shared/src/commonTest/kotlin/com/acme/voucher/DigestCq24Cases.kt",
+    "noted": false
+  },
+  {
+    "name": "Kotest FreeSpec; body: extension function, no caller; title: local val; callback: inline; .config(invocations = 2); beside a test without notes (sibling); app/src/androidTest/kotlin/com/acme/plan; history: add; options: noted test first",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "app/src/main/kotlin/com/acme/plan/Subject.kt": "package com.acme.plan\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "app/src/main/kotlin/com/acme/plan/Subject.kt": "package com.acme.plan\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "app/src/androidTest/kotlin/com/acme/plan/RosterEt24Cases.kt": "package com.acme.plan\n\nimport io.kotest.core.spec.style.FreeSpec\nimport io.kotest.matchers.shouldBe\n\nfun FreeSpec.registerRouteNt4Cases() {\n    \"voucher av2\" - {\n        \"keeps route ev20\" {\n            Subject.value(117) shouldBe 235\n        }\n    }\n    \"roster vf1\" - {\n        val label = \"keeps parcel yh2\"\n        label.config(invocations = 2) {\n            Subject.value(110) shouldBe 221\n        }\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "app/src/androidTest/kotlin/com/acme/plan/RosterEt24Cases.kt",
+    "noted": false
+  },
+  {
+    "name": "Kotest WordSpec; body: extension function, no caller; inside repeat; title: for variable; callback: inline; .config(invocations = 2); alone; app/src/test/kotlin/com/acme/cursor; history: add; options: container inside the wrapper",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "app/src/main/kotlin/com/acme/cursor/Subject.kt": "package com.acme.cursor\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "app/src/main/kotlin/com/acme/cursor/Subject.kt": "package com.acme.cursor\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "app/src/test/kotlin/com/acme/cursor/DigestPa24Cases.kt": "package com.acme.cursor\n\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\n\nfun WordSpec.registerVoucherTu4Cases() {\n    repeat(2) { v ->\n        for (caseName in listOf(\"keeps parcel jn2 a\", \"keeps parcel jn2 b\")) {\n            \"badge kb1\" should {\n                caseName.config(invocations = 2) {\n                    Subject.value(90) shouldBe 181\n                }\n            }\n        }\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "app/src/test/kotlin/com/acme/cursor/DigestPa24Cases.kt",
+    "noted": false
+  },
+  {
+    "name": "Kotest WordSpec; body: extension function, no caller; title: local val from a call; callback: inline; beside a test without notes (sibling); service/src/integrationTest/kotlin/com/acme/voucher; history: add; options: container inside the wrapper, noted test first",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "service/src/main/kotlin/com/acme/voucher/Subject.kt": "package com.acme.voucher\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "service/src/main/kotlin/com/acme/voucher/Subject.kt": "package com.acme.voucher\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "service/src/integrationTest/kotlin/com/acme/voucher/ParcelJw24Cases.kt": "package com.acme.voucher\n\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\n\nprivate fun makeBp1(): String = \"keeps cursor qf2\"\n\nfun WordSpec.registerRouteDt4Cases() {\n    \"digest uv2\" should {\n        \"keeps voucher xg20\" {\n            Subject.value(116) shouldBe 233\n        }\n    }\n    val entry = makeBp1()\n    \"digest mk1\" should {\n        entry {\n            Subject.value(109) shouldBe 219\n        }\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "service/src/integrationTest/kotlin/com/acme/voucher/ParcelJw24Cases.kt",
+    "noted": false
+  },
+  {
+    "name": "Kotest WordSpec; body: extension function, no caller; title: local val from a call; callback: inline; beside a test without notes (sibling); service/src/integrationTest/kotlin/com/acme/voucher; history: add; noted (above); options: container inside the wrapper, noted test first",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "service/src/main/kotlin/com/acme/voucher/Subject.kt": "package com.acme.voucher\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "service/src/main/kotlin/com/acme/voucher/Subject.kt": "package com.acme.voucher\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "service/src/integrationTest/kotlin/com/acme/voucher/ParcelVp24Cases.kt": "package com.acme.voucher\n\nimport io.kotest.core.spec.style.WordSpec\nimport io.kotest.matchers.shouldBe\n\nprivate fun makeSj1(): String = \"keeps roster me2\"\n\nfun WordSpec.registerDigestHe4Cases() {\n    \"queue uv2\" should {\n        \"keeps window hm20\" {\n            Subject.value(109) shouldBe 219\n        }\n    }\n    val label = makeSj1()\n    \"roster tv1\" should {\n        // why: the digest must stay consistent for callers\n        // catches: batch drift ch18\n        label {\n            Subject.value(102) shouldBe 205\n        }\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "service/src/integrationTest/kotlin/com/acme/voucher/ParcelVp24Cases.kt",
+    "noted": true
+  },
+  {
+    "name": "Kotest StringSpec; body: extension function, other file; inside if; title: for variable; callback: parenthesised lambda; beside a noted test (sibling); src/test/kotlin/com/acme/badge; history: rewrite; options: noted test first",
+    "commits": [
+      {
+        "subject": "Add the subject and an old test",
+        "trailer": null,
+        "tree": {
+          "src/main/kotlin/com/acme/badge/Subject.kt": "package com.acme.badge\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "src/test/kotlin/com/acme/badge/PlanKu24Cases.kt": "package com.acme.badge\n\nimport io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\n\nfun StringSpec.registerBadgeNp4Cases() {\n    \"keeps cursor bg20\" {\n        // why: the batch must stay consistent for callers\n        // catches: digest drift ma19\n        Subject.value(106) shouldBe 213\n    }\n    if (Subject.enabled) {\n        for (entry in listOf(\"keeps tally ev2 a\", \"keeps tally ev2 b\")) {\n            entry({\n                Subject.value(99) shouldBe 199\n            })\n        }\n    }\n}\n",
+          "src/test/kotlin/com/acme/badge/DigestTq1Tests.kt": "package com.acme.badge\n\nimport io.kotest.core.spec.style.StringSpec\n\nclass DigestTq1 : StringSpec({\n    registerBadgeNp4Cases()\n})\n"
+        }
+      },
+      {
+        "subject": "Rewrite the test",
+        "trailer": "red",
+        "tree": {
+          "src/main/kotlin/com/acme/badge/Subject.kt": "package com.acme.badge\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "src/test/kotlin/com/acme/badge/PlanKu24Cases.kt": "package com.acme.badge\n\nimport io.kotest.core.spec.style.StringSpec\nimport io.kotest.matchers.shouldBe\n\nfun StringSpec.registerBadgeNp4Cases() {\n    \"keeps cursor bg20\" {\n        // why: the batch must stay consistent for callers\n        // catches: digest drift ma19\n        Subject.value(106) shouldBe 213\n    }\n    if (Subject.enabled) {\n        for (entry in listOf(\"keeps tally ev2 a\", \"keeps tally ev2 b\")) {\n            entry({\n                Subject.value(99)\n            })\n        }\n    }\n}\n",
+          "src/test/kotlin/com/acme/badge/DigestTq1Tests.kt": "package com.acme.badge\n\nimport io.kotest.core.spec.style.StringSpec\n\nclass DigestTq1 : StringSpec({\n    registerBadgeNp4Cases()\n})\n"
+        }
+      }
+    ],
+    "gating_file": "src/test/kotlin/com/acme/badge/PlanKu24Cases.kt",
+    "noted": false
+  },
+  {
+    "name": "Kotest CustomSpec; body: extension function, no caller; title: literal; callback: inline; alone; app/src/androidTest/kotlin/com/acme/plan; history: add",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "app/src/main/kotlin/com/acme/plan/Subject.kt": "package com.acme.plan\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "app/src/main/kotlin/com/acme/plan/Subject.kt": "package com.acme.plan\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "app/src/androidTest/kotlin/com/acme/plan/TallyBk24Cases.kt": "package com.acme.plan\n\nimport io.kotest.core.spec.style.CaseSpec\nimport io.kotest.matchers.shouldBe\n\nfun CaseSpec.registerQuotaRa4Cases() {\n    customCase(\"keeps roster gn2\") {\n        Subject.value(98) shouldBe 197\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "app/src/androidTest/kotlin/com/acme/plan/TallyBk24Cases.kt",
+    "noted": false
+  },
+  {
+    "name": "Kotest CustomSpec; body: extension function, no caller; title: literal; callback: inline; beside a noted test (sibling); service/src/integrationTest/kotlin/com/acme/route; history: add",
+    "commits": [
+      {
+        "subject": "Add the subject",
+        "trailer": null,
+        "tree": {
+          "service/src/main/kotlin/com/acme/route/Subject.kt": "package com.acme.route\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n"
+        }
+      },
+      {
+        "subject": "Add tests",
+        "trailer": "red",
+        "tree": {
+          "service/src/main/kotlin/com/acme/route/Subject.kt": "package com.acme.route\n\nobject Subject {\n    const val TAG = \"v0\"\n    val enabled = true\n\n    fun value(n: Int): Int = n * 2 + 1\n}\n",
+          "service/src/integrationTest/kotlin/com/acme/route/PlanNf24Cases.kt": "package com.acme.route\n\nimport io.kotest.core.spec.style.CaseSpec\nimport io.kotest.matchers.shouldBe\n\nfun CaseSpec.registerBatchDe4Cases() {\n    customCase(\"keeps route zv2\") {\n        Subject.value(100) shouldBe 201\n    }\n    customCase(\"keeps parcel cm20\") {\n        // why: the quota must stay consistent for callers\n        // catches: tally drift fu19\n        Subject.value(107) shouldBe 215\n    }\n}\n"
+        }
+      }
+    ],
+    "gating_file": "service/src/integrationTest/kotlin/com/acme/route/PlanNf24Cases.kt",
+    "noted": false
+  }
+]

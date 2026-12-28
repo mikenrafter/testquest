@@ -26,11 +26,55 @@ RUST_PATTERN_ASSERTIONS = {name for name in RUST_ASSERTIONS if name.endswith("_m
 LITERALS = {"integer_literal", "float_literal", "string_literal", "raw_string_literal",
             "boolean_literal", "char_literal"}
 RUST_GRAMMAR = "rust_tq"
+DART_GRAMMAR = "dart_tq"
+KOTLIN_GRAMMAR = "kotlin_tq"
+
+
+@cache
+def supported_kind(kind):
+    """Validate a shared query alternative against the grammars tq supports."""
+    from .ast_grep_languages import EXTENDED_LANGUAGES
+
+    register_grammars()
+    languages = set(EXTENDED_LANGUAGES.values()) | {"python", "rust", "go"}
+    languages.discard("dart")
+    if os.environ.get("TQ_DART_GRAMMAR"):
+        languages.add(DART_GRAMMAR)
+    if os.environ.get("TQ_RUST_GRAMMAR"):
+        languages.add(RUST_GRAMMAR)
+    if (kotlin_library := os.environ.get("TQ_KOTLIN_GRAMMAR")) and Path(kotlin_library).is_file():
+        languages.discard("kotlin")
+        languages.add(KOTLIN_GRAMMAR)
+    for language in sorted(languages):
+        try:
+            SgRoot("", language).root().matches(kind=kind)
+        except RuntimeError as error:
+            if "Invalid Kind" not in str(error):
+                raise
+        else:
+            return True
+    return False
 
 
 def query(node, *kinds):
     rules = [{"kind": kind} for kind in kinds]
-    return node.find_all(**(rules[0] if len(rules) == 1 else {"any": rules}))
+    try:
+        return node.find_all(**(rules[0] if len(rules) == 1 else {"any": rules}))
+    except RuntimeError as error:
+        if "Invalid Kind" not in str(error):
+            raise
+    valid = []
+    for kind in kinds:
+        try:
+            node.matches(kind=kind)
+        except RuntimeError as error:
+            if "Invalid Kind" not in str(error):
+                raise
+            if not supported_kind(kind):
+                raise ValueError(f"Unknown syntax kind: {kind}") from error
+        else:
+            valid.append({"kind": kind})
+    return node.find_all(**{"any": valid}) if valid else []
 
 
 def children(node):
@@ -186,7 +230,8 @@ def register_grammars():
     languages = {}
     for name, variable, symbol, extensions in (
         (RUST_GRAMMAR, "TQ_RUST_GRAMMAR", "tree_sitter_rust", []),
-        ("dart", "TQ_DART_GRAMMAR", "tree_sitter_dart", ["dart"]),
+        (DART_GRAMMAR, "TQ_DART_GRAMMAR", "tree_sitter_dart", ["dart"]),
+        (KOTLIN_GRAMMAR, "TQ_KOTLIN_GRAMMAR", "tree_sitter_kotlin", ["kt", "kts"]),
     ):
         library = os.environ.get(variable)
         if library and Path(library).is_file():
@@ -266,7 +311,13 @@ class Syntax:
 
     @classmethod
     def parse(cls, source, language, *, origin=0, prefix=0):
-        root = SgRoot(source, rust_grammar() if language == "rust" else language).root()
+        grammar = rust_grammar() if language == "rust" else DART_GRAMMAR if language == "dart" else language
+        if language == "kotlin" and (library := os.environ.get("TQ_KOTLIN_GRAMMAR")):
+            if not Path(library).is_file():
+                raise ValueError("TQ_KOTLIN_GRAMMAR must name an existing parser library")
+            register_grammars()
+            grammar = KOTLIN_GRAMMAR
+        root = SgRoot(source, grammar).root()
         return cls(root, source, language, origin, prefix)
 
     def errors(self):

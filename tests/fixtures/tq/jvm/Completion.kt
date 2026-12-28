@@ -2,7 +2,7 @@ import kotlin.test.Test
 
 class Completion {
     @Test fun keepsTheKey() {
-        val error = failure<IOException> { open() }
+        val error = failure<IOException> { openFile() }
         assertEquals("not open", error.message)
     }
 

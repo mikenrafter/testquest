@@ -299,6 +299,7 @@ class SliceTools(TqCase):
 
                 #[test]
                 fn last_item() {
+                    // why: count includes the final item of a nonempty input.
                     // catches: M-031
                     assert_eq!(count(&[1, 2]), 2);
                 }
@@ -337,6 +338,7 @@ class SliceTools(TqCase):
 
             #[test]
             fn last_item() {
+                // why: count includes the final item of a nonempty input.
                 // catches: M-031
                 assert_eq!(count(&[1, 2]), 2);
             }

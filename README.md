@@ -1,8 +1,8 @@
 # testquest
 
-`tq` finds Python and Rust tests that cannot fail or that pass while the code is broken, replays the fault each test says it catches, and keeps a ledger (a log file) of what the suite catches over time.
+`tq` finds weak tests, replays the fault each test says it catches, and keeps a ledger of what the suite catches over time. History quality checks cover Python, Rust, Dart, Kotlin and Java.
 
-> Early. The rules were tuned on one corpus of 13 repositories. `tq log` does not yet record test runs, escaped bugs, or cost, and `tq catches` runs `python3 -m unittest` unless you pass `--cmd`.
+> Early. The rules were tuned on one corpus of 13 repositories. `tq log` does not yet record test runs, escaped bugs, or cost. Python fault replay defaults to `python3 -m unittest`; JVM pins and derived Kotlin notes use Gradle.
 
 ## Why
 
@@ -56,7 +56,7 @@ Without `ast-grep-py`, Python-only repositories still work under the default eng
 
 | Command | What it does |
 | --- | --- |
-| `tq lint [--since REF] [paths ...]` | Scan Python and Rust tests for weak checks and fixtures |
+| `tq lint [--since REF] [paths ...]` | Scan supported tests for weak checks and fixtures |
 | `tq witness paths ...` | Find conditional checks without a witness test or coverage check |
 | `tq rules` | Print every rule, its level, and when suppression is allowed |
 | `tq catches [--repo PATH] [--worktree] [--cmd CMD]` | Apply each `# catches:` fault patch to a temporary copy of `HEAD` (`--worktree`: working tree) and run its test |
@@ -107,6 +107,99 @@ mutant that exits nonzero or terminates with `SIGABRT` counts as caught; a
 build failure, launch failure, timeout, or other signal does not. Run the
 test executable directly, or use a runner that reserves nonzero exits for
 test failures. C replay is supported by `tq catches`, not the slice runner.
+
+### Kotlin and Java tests
+
+The default scanner checks JUnit 4, JUnit 5 and `kotlin.test` tests in `.kt`,
+`.kts` and `.java` files for weak checks and fixtures.
+Test-source files importing io.kotest.core.spec or inheriting a repository class from such a file give one named "not supported yet" result; main source sets keep their existing verdicts, including test findings; configuration-only imports and matcher-only annotated tests keep their usual checks.
+With `--since`, it also checks changed tests for `missing-why`, `missing-catches`
+and `launch-budget`. Put `// why:` and `// catches:` above the first annotation
+or registration, in a KDoc block above it, or inside the test body.
+
+Tests the scanner cannot inventory produce a gating `parse-error` that names
+the declaration. Unreadable test syntax also gates. Unreadable production files
+under `src/main` or another main source set, without test imports, produce an
+advisory finding.
+
+`tq catches --json` lists those notes. Kotlin `.kt` descriptions without a
+`[patch: PATH]` select bounded source faults with the versioned `kotlin-source-v1`
+operator set. Direct asserted calls precede other calls and one-hop helpers;
+ambiguous or unsupported targets are reported. Candidates replace returns with
+typed defaults, flip booleans, change comparison boundaries, negate conditions,
+or remove statement calls. Exact source bytes and changes determine their IDs.
+This measures sensitivity to generated faults; the note's prose relationship
+remains unverified. Java and Kotlin script notes without patches remain
+`unreplayable`. An unreadable file needed for a note or pin produces a
+named `inconclusive` row while readable files still return their rows. These
+rows gate with exit status 3 unless another result requires status 1 or 2.
+Production files unrelated to any replay are omitted. JVM patches and inline
+`// tq-mutant` pins run the named
+test through Gradle. For `app/src/test/kotlin/example/ValueTest.kt`, the default
+command is:
+
+```sh
+./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --tests example.ValueTest.value
+```
+
+Use `TQ_GRADLE_TASK=:app:test` for a different task, or pass a direct Gradle
+command with `--cmd './gradlew :app:test --tests {test}'`. The default timeout
+is 600 seconds per invocation; `TQ_GRADLE_TIMEOUT` changes it. Explicit patches
+and pins force tasks to rerun with the build cache disabled. Derived source
+replays first compile the whole selected unit-test source set:
+`:app:compileDebugUnitTestSources` for Android debug, or `:app:testClasses`
+for a JVM `:app:test` task. Other Android variants keep their module and variant.
+After this gate, only the named test task reruns. Each test invocation clears
+that task's old JUnit XML reports. Compiler rejection never invokes the mutant
+test and never counts as caught. Changed source is compiled again; unlocked
+build inputs do not share compiler verdicts across tests.
+`--candidate-budget N` bounds derived candidates per test (initial default: 4).
+Use repeatable `--test example.ValueTest.value` selectors to replay only those
+tests' notes. An unmatched selector produces a named inconclusive row and exit
+status 3. A custom unit-test task requires `--compile-task :app:compileContractSources`;
+the compile task must belong to the selected module. Compiler verdicts are
+reused only by notes sharing the same test and replay result. Dependency and
+toolchain changes require a new run.
+Derived JSON keeps one row per note and adds `strategy: derived-source-v1`,
+`note_relation: unverified`, and a `derived` object containing the source and
+build fingerprints, selected targets, baseline, counts and exact candidate
+outcomes. Several notes on one test share that object. `red` means a compiled
+fault failed at the named test's written assertion; `green` means valid replays
+all survived. A result without valid execution, or with unresolved execution
+errors and no kill, is `inconclusive`. Derived no-kill results are informational
+and add no failing exit status while the candidate budget is being validated.
+A clean baseline is an error only when exactly the named test failed, or
+compilation failed with compiler diagnostics. Missing wrappers or tasks,
+unsupported Gradle options, ambiguous or skipped JUnit results and timeouts
+remain informational inconclusive results. Derived baseline errors take
+precedence over surviving explicit patches; existing explicit replay exit
+precedence stays unchanged. `tq log kill` records each derived mutant once per
+run, with separate derived-source provenance and an unverified prose relationship.
+
+Replay requires a passing baseline, exactly one matching test result, and an
+assertion failure at a written assertion in that test's source. Kotlin `runTest`
+continuation frames count when their owner names the selected method and their
+file and line identify its written assertion. For explicit patches and pins,
+compilation failures, skipped tests, missing reports, product crashes and
+assertions in product code produce errors. Derived replay retains compiler
+rejects separately and reports uncertain no-kill results as inconclusive.
+Daemon failures, signals, lock timeouts and dependency failures are build errors,
+not compiler rejects; a no-kill row with any such error stays inconclusive.
+Standard `module/src/...` layouts and
+`module/build/test-results/TASK/TEST-*.xml` reports are supported. Custom build
+directories, parameterized or dynamic display names, indirect assertion sites
+and arbitrary wrappers can remain inconclusive. The replay copies restore
+mutated source even when verification fails; the original checkout is never
+mutated. Derived build outputs use a separate copy, so explicit patches keep
+their clean input tree. A read-only target remains inconclusive without losing
+other note rows; a failed restoration after writing still aborts the command.
+
+`tq log kill` records JVM kills too. JVM inline pins use the Gradle default when
+`--cmd` names another language's runner, including the default Python command.
+A direct Gradle `--cmd` overrides it. Patch-based replay still uses the supplied
+command. Derived notes require a Gradle project. They use the module default
+only when no command was supplied; an explicit `--cmd` is preserved, and a
+non-Gradle command produces an informational inconclusive row.
 
 ### Walk-through
 
@@ -190,7 +283,7 @@ Gating rules (`error`) exit 1; advisory rules (`advisory`) print without failing
 
 ## Limits
 
-- The legacy engine reads Python and Rust. The ast-grep engine adds TypeScript, JavaScript, Dart, Kotlin, Java, and C; Dart and Rust need their configured grammars. Coverage varies by rule, see [docs/rules.md](docs/rules.md).
+- Language coverage varies by rule. JVM history quality checks and direct Gradle replay are supported as described above.
 - Static checks can miss dynamic assertions behind indirect calls and can flag intended patterns until suppressed with `# tq: allow`.
 - Tuned on one corpus (13 repositories, frozen 2026-11-26, model-judged). `self-compare` is below the 15% bar (one real case), `const-truth` had no hits so its accuracy is unmeasured, and the blind perception samples for `absence-no-control` (3), `self-compare` (1), and `self-derived-expected` (4) are small.
 - `real-time`, `skip-no-reason`, and `type-only-assert` were sampled separately, on 1,164 test files from a Dart app and a Python tool repository. In small model-judged samples of their first version, 1 of 10 `type-only-assert` findings and 6 of 10 `real-time` findings called for a change, so `type-only-assert` is below the 15% bar. `skip-no-reason` had no hits there, so its accuracy is unmeasured. All three stay advisory.

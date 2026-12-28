@@ -2,11 +2,52 @@
   description = "testquest: tq finds tests that cannot fail, replays the faults they name, and keeps a ledger of what the suite catches";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.ast-grep = {
+    url = "github:ast-grep/ast-grep/0.51.4";
+    flake = false;
+  };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, ast-grep }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      astGrep = pkgs: pkgs.ast-grep.overrideAttrs (old: rec {
+        version = "0.51.4";
+        src = ast-grep;
+        cargoHash = "sha256-O97jE3GbRtG6tLRp1TAn+mc3KFfGsYu1C5l93iUPrOI=";
+        cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+          name = "ast-grep-${version}";
+          inherit src;
+          hash = cargoHash;
+        };
+        meta = old.meta // {
+          changelog = "https://github.com/ast-grep/ast-grep/releases/tag/0.51.4";
+        };
+      });
+      pythonFor = pkgs: pkgs.python3.withPackages (ps: [
+        (ps.ast-grep-py.override { ast-grep = astGrep pkgs; })
+      ]);
+      # Preserve the Dart tree shape consumed by the existing adapter.
+      dartGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
+        language = "dart";
+        version = "0.1.0";
+        src = pkgs.fetchCrate {
+          pname = "tree-sitter-dart";
+          version = "0.1.0";
+          hash = "sha256-sSkESm66S8OVy8QnIBZMN7eTco1nJSa3NgLd6eHCXxQ=";
+        };
+      };
+      # Keep annotated function types and standalone soft-keyword calls readable together.
+      kotlinGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
+        language = "kotlin";
+        version = "0.3.8-unstable-2026-10-31";
+        src = pkgs.fetchFromGitHub {
+          owner = "fwcd";
+          repo = "tree-sitter-kotlin";
+          rev = "d6af96d2e23ef0a8ff5ab512864378cf08fba311";
+          hash = "sha256-2tTfYl++2YheRTF5LP8vNKM2WSoW++q1GS+zBjX4tIw=";
+        };
+      };
       # The upstream grammar rejects a trailing comma in closure parameters (`|x,|`), which
       # Rust accepts. tq loads this patched copy through ast-grep's dynamic languages.
       rustGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
@@ -20,7 +61,7 @@
     {
       packages = forAllSystems (pkgs:
         let
-          python = pkgs.python3.withPackages (ps: [ ps.ast-grep-py ]);
+          python = pythonFor pkgs;
           rust-grammar = rustGrammar pkgs;
           tq = pkgs.stdenvNoCC.mkDerivation {
             pname = "tq";
@@ -35,8 +76,9 @@
             checkPhase = ''
               runHook preCheck
               export HOME=$TMPDIR
-              export TQ_DART_GRAMMAR=${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser
+              export TQ_DART_GRAMMAR=${dartGrammar pkgs}/parser
               export TQ_RUST_GRAMMAR=${rust-grammar}/parser
+              export TQ_KOTLIN_GRAMMAR=${kotlinGrammar pkgs}/parser
               export TQ_TEST_UNPATCHED_RUST_GRAMMAR=${pkgs.tree-sitter-grammars.tree-sitter-rust}/parser
               git config --global user.name check
               git config --global user.email check@localhost
@@ -50,8 +92,9 @@
               printf '%s\n' "${self.rev or self.dirtyRev or "unknown"}" > $out/share/testquest/revision
               makeWrapper ${python}/bin/python3 $out/bin/tq \
                 --add-flags "-I $out/share/testquest/tq" \
-                --set TQ_DART_GRAMMAR ${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser \
+                --set TQ_DART_GRAMMAR ${dartGrammar pkgs}/parser \
                 --set TQ_RUST_GRAMMAR ${rust-grammar}/parser \
+                --set TQ_KOTLIN_GRAMMAR ${kotlinGrammar pkgs}/parser \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
               runHook postInstall
             '';
@@ -65,14 +108,16 @@
         in
         {
           inherit tq rust-grammar;
+          ast-grep = astGrep pkgs;
           default = tq;
         });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (pkgs.python3.withPackages (ps: [ ps.ast-grep-py ])) pkgs.git ];
-          TQ_DART_GRAMMAR = "${pkgs.tree-sitter-grammars.tree-sitter-dart}/parser";
+          packages = [ (pythonFor pkgs) (astGrep pkgs) pkgs.git ];
+          TQ_DART_GRAMMAR = "${dartGrammar pkgs}/parser";
           TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";
+          TQ_KOTLIN_GRAMMAR = "${kotlinGrammar pkgs}/parser";
         };
       });
     };

@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 from collections import defaultdict
 from dataclasses import dataclass, field
 import os
@@ -7,6 +8,9 @@ import tokenize
 
 from .ast_grep_languages import EXTENDED_LANGUAGES, ECMASCRIPT_OUTPUT
 from .source_types import Comment
+
+
+JVM_SCAN_CONTEXT = ContextVar("jvm_scan_context", default=None)
 
 
 @dataclass
@@ -91,7 +95,7 @@ RUST_PARSER_UNAVAILABLE = "Rust analysis, including source-reading and removed-a
 
 
 def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None, inventory=False, parser=None,
-               include_dart=None):
+               include_dart=None, jvm_root=None, kotest_root=None, jvm_specifications=None):
     """Yield parsed files and append a diagnostic for each skipped file."""
     if parser is None:
         from . import python
@@ -100,7 +104,7 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
     cwd = Path.cwd()
     legacy_suffixes = {".py", ".rs"}
     suffixes = (legacy_suffixes | EXTENDED_LANGUAGES.keys() if parser
-                else legacy_suffixes | {".dart"})
+                else legacy_suffixes | {".dart", ".kt", ".kts", ".java"})
     for item in inputs:
         path = Path(item)
         if not path.exists():
@@ -108,18 +112,39 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
         if path.is_dir():
             directory_root = path.resolve() if refine_guards else None
             scripts = []
+            # Tracked JVM files are source evidence even with custom Gradle roots.
+            try:
+                tracked = subprocess.run(
+                    ["git", "-C", str(path), "ls-files", "-z", "--", "*.kt", "*.kts", "*.java"],
+                    capture_output=True)
+            except FileNotFoundError:
+                tracked = None
+            if tracked is not None and tracked.returncode == 0:
+                for entry in tracked.stdout.split(b"\0"):
+                    if entry:
+                        candidate = path / os.fsdecode(entry)
+                        if candidate.is_file() and not candidate.is_symlink():
+                            paths[candidate] = directory_root
             for directory, children, files in os.walk(path):
-                children[:] = [child for child in children if child not in IGNORED]
+                children[:] = [child for child in children if child not in IGNORED
+                               or (child == "target" and "src" in Path(directory).relative_to(path).parts)]
                 for name in files:
                     candidate = Path(directory, name)
+                    if (candidate.suffix not in {".kt", ".kts", ".java"}
+                            and "target" in candidate.relative_to(path).parts[:-1]):
+                        continue
                     if candidate.suffix in legacy_suffixes and not candidate.is_symlink():
                         paths[candidate] = directory_root
                     elif (candidate.suffix in suffixes and not candidate.is_symlink()
-                          and not ECMASCRIPT_OUTPUT.intersection(candidate.relative_to(path).parts[:-1])):
+                          and (not ECMASCRIPT_OUTPUT.intersection(candidate.relative_to(path).parts[:-1])
+                               or (candidate.suffix in {".kt", ".kts", ".java"}
+                                   and "src" in candidate.relative_to(path).parts[:-1]))):
                         scripts.append(candidate)
             paths.update(dict.fromkeys(unignored_scripts(path, scripts), directory_root))
         elif path.suffix in suffixes and not path.is_symlink():
             paths.setdefault(path, cwd if refine_guards else None)
+    index_root = kotest_root or jvm_root
+    scan_token = JVM_SCAN_CONTEXT.set({index_root: jvm_specifications} if jvm_specifications is not None else {})
     try:
         for path in sorted(paths, key=str):
             if path.suffix == ".dart" and include_dart is not None and not include_dart(path):
@@ -143,24 +168,32 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                             errors.append(finding(
                                 path, 1, "parse-error",
                                 ("Dart analysis requires ast-grep-py and TQ_DART_GRAMMAR."
-                                 if path.suffix == ".dart" else RUST_PARSER_UNAVAILABLE),
+                                 if path.suffix == ".dart" else
+                                 "JVM analysis requires ast-grep-py." if path.suffix in {".kt", ".kts", ".java"}
+                                 else RUST_PARSER_UNAVAILABLE),
                             ))
                             continue
                     source = path.read_text(encoding="utf-8")
-                parsed = parse(source, path, scan_root=paths[path],
+                root = jvm_root if jvm_root is not None and path.suffix in {".kt", ".kts", ".java"} else paths[path]
+                if index_root is not None and path.suffix in {".kt", ".kts", ".java"}:
+                    JVM_SCAN_CONTEXT.get()["boundary"] = index_root
+                parsed = parse(source, path, scan_root=root,
                                collection_controls=controls, inventory=inventory)
             except (RecursionError, MemoryError):
                 errors.append(finding(path, 1, "too-deep",
                                       "advisory: Scan skipped after exceeding parser limits.", "advisory"))
                 continue
-            except (SyntaxError, ValueError, UnicodeDecodeError) as error:
+            except (SyntaxError, ValueError, UnicodeDecodeError, OSError) as error:
+                advisory = getattr(error, "advisory", False)
+                message = ("advisory: " if advisory else "") + f"Cannot parse: {error}"
                 errors.append(finding(path, getattr(error, "lineno", None) or 1, "parse-error",
-                                      f"Cannot parse: {error}"))
+                                      message, "advisory" if advisory else "error"))
                 continue
             if controls is not None:
                 collection_controls.merge(controls)
             yield path, *parsed
     finally:
+        JVM_SCAN_CONTEXT.reset(scan_token)
         if parser is None:
             python.parse_imported_module.cache_clear()
 
@@ -212,12 +245,28 @@ def has_project_marker(directory, markers):
     return False
 
 
+def nearest_project_marker(directory, markers, boundary=None):
+    """Share ancestor answers for the duration of a source scan."""
+    context = JVM_SCAN_CONTEXT.get()
+    cache = context.setdefault("markers", {}) if context is not None else {}
+    marker_set = frozenset(markers)
+    visited = []
+    result = None
+    for parent in project_ancestors(directory):
+        key = parent, marker_set, boundary
+        if key in cache:
+            result = cache[key]
+            break
+        visited.append(key)
+        if has_project_marker(parent, markers) or parent == boundary:
+            result = parent
+            break
+    for key in visited:
+        cache[key] = result
+    return result
+
+
 def project_root(path, scan_root, markers):
     """Bound sibling resolution to a marked project, scan directory or replay ceiling."""
     path = path.resolve()
-    for parent in project_ancestors(path.parent):
-        if has_project_marker(parent, markers):
-            return parent
-        if parent == scan_root:
-            return parent
-    return path.parent
+    return nearest_project_marker(path.parent, markers, scan_root) or path.parent

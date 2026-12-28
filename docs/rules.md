@@ -1,6 +1,6 @@
 # Rules reference
 
-`tq lint` checks Python and Rust test files. The ast-grep engine also scans TypeScript, JavaScript, Dart, Kotlin, Java, and C. `tq witness` checks that conditional tests reach the case they claim to verify.
+`tq lint` checks Python, Rust, Dart, Kotlin and Java test files by default. The ast-grep engine also scans TypeScript, JavaScript and C. `tq witness` checks that conditional tests reach the case they claim to verify.
 
 Rules have two levels:
 
@@ -223,7 +223,7 @@ def test_parse_port():
 
 ### `missing-why`
 
-Flags a test born after the base supplied to `tq lint --since BASE` when it has no nonempty `why:` annotation. Applies to Python and Dart, including untracked tests. Editing an older test does not make it new.
+Flags a test born after the base supplied to `tq lint --since BASE` when it has no nonempty `why:` annotation. Applies to Python, Rust, Dart, Kotlin and Java, including untracked tests. Editing an older test does not make it new.
 
 **Why it can pass on broken code.** A test with no stated contract can keep passing after its original purpose disappears.
 
@@ -246,9 +246,41 @@ def test_saved_revision():
 
 ### `missing-catches`
 
-Flags a surviving Python or Dart test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
+Flags a surviving Python, Rust, Dart, Kotlin or Java test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
 
 Annotations begin with case-sensitive `catches:` at the start of a comment's text or a Python docstring line. Mid-sentence mentions do not count. `tq catches` reads the same annotations.
+
+For Kotlin `.kt` unit tests, a note without an explicit patch selects deterministic
+source faults from resolved production calls in the same module's `src/main`.
+The `kotlin-source-v1` operators cover default returns, boolean swaps, comparison
+boundaries, condition negation and dropped statement calls. Direct asserted calls
+come first, then other direct calls and one-hop helpers. Ambiguous overloads and
+unsupported source targets remain visible as gaps. Source faults measure the
+named test's sensitivity; they do not verify the fault described in prose.
+Each source fault must pass the selected module and variant's complete unit-test
+source compilation before the named test runs. A rejected compilation stays in
+the evidence and cannot be an assertion kill. Named replay retains fresh XML,
+exactly-one-test attribution and written assertion-site checks. Source bytes
+are restored after every candidate, including timeout and execution errors.
+The initial candidate budget is four per test; `--candidate-budget` changes it.
+`--test` selects exact named tests and may be repeated. Custom Gradle tasks
+require an explicit `--compile-task` in the same module. Multiple notes on one
+test share evidence, and the ledger counts each mutant once. Derived evidence
+adds fields to the existing note row, including the operator version, source
+and build fingerprints, targets, compile rejects and execution outcomes.
+No-kill derived results remain informational until the candidate budget has
+been validated. Failed clean baselines remain errors; derived baseline errors
+precede explicit patch-survival exit status. Existing patches and inline pins
+keep their replay, attribution and exit precedence rules.
+Derived notes apply only to Gradle projects. With no command, they use the
+module's Gradle default. An explicit command is never replaced; non-Gradle
+commands remain inconclusive. A clean baseline gates only when one exact named
+test failed or compiler diagnostics reject clean source. Missing tools or
+tasks, unsupported options, ambiguous reports, skips and timeouts do not gate.
+Compiler rejection counts require compiler diagnostics. Infrastructure failures
+remain errors, and prevent a no-kill row from being green. Derived build outputs
+stay in their own copy so later explicit replay starts clean. Unmatched `--test`
+selectors produce a diagnostic row and exit status 3.
 
 **Why it can pass on broken code.** A test may accept the plausible wrong implementation it was meant to reject.
 
@@ -273,7 +305,7 @@ def test_saved_revision():
 
 ### `launch-budget`
 
-Flags each unexplained Python or Dart red-phase test after the twelfth surviving birth since the base. Set a different positive cap with `--launch-budget N`. Births are ordered by first-parent commit order, then path and definition line. Parametrized tests and test declarations inside loops count once.
+Flags each unexplained Python, Rust, Dart, Kotlin or Java red-phase test after the twelfth surviving birth since the base. This is a count of test declarations across the selected history, not test executions or individual parameter values. Set a different positive cap with `--launch-budget N`. Births are ordered by first-parent commit order, then path and definition line. Parametrized tests and test declarations inside loops count once.
 
 **Why it can pass on broken code.** Many similar tests can exhaust review time while leaving the hardest failure paths untested.
 
@@ -581,7 +613,9 @@ Flags a `# tq: allow` (or `// tq: allow`) comment that names an unknown rule or 
 
 ### `parse-error`
 
-Flags a `.py` or `.rs` file that `tq` could not parse or decode as UTF-8.
+Flags a source file that `tq` could not parse or decode as UTF-8. JVM grammar errors remain gating diagnostics with an inconclusive message, even if the parser recovered some tests.
+
+Test-source files importing io.kotest.core.spec or inheriting a repository class from such a file give one named "not supported yet" result; main source sets keep their existing verdicts, including test findings; configuration-only imports and matcher-only annotated tests keep their usual checks.
 
 **Fix.** Repair the syntax or file encoding before scanning. This diagnostic cannot be suppressed.
 
@@ -662,3 +696,7 @@ Additional cases reproduced in `r2-repros/native.py`:
 - S5b. A unit return type alias with an `Error: ` assertion message, or a unit test with the message `note: test did not panic`, can lose assertion credit.
 - S8. Two modules that load the same file can have different macro bindings, and a crate-level macro export can shadow a standard assertion. Either can cause false assertion credit.
 - S9. A product assertion in a shared file can earn credit when the product reaches the file through an inline module's `#[path]` or a workspace path dependency.
+
+For Kotlin and Java, the outermost `src/<set>` segment is module-relative: the nearest build file establishes the module boundary, including fixture projects under `src/test/resources`. Under Amper, `src/` and `src@*/` are main roots except Maven-like `src/<set>/{kotlin,java}` layouts; `test/` and `test@*/` are test roots.
+
+A Kotest file containing a syntax error receives the generic syntax diagnostic instead of the named unsupported-style row.

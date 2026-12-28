@@ -1,0 +1,920 @@
+[
+  {
+    "name": "ignored build output holds stale Kotest Base",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          ".gitignore": "build/\n",
+          "src/test/kotlin/p/Base.kt": "package p\nabstract class Base\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nclass T : Base() { @Test fun e() { } }\n",
+          "build/old/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "ignored .worktrees copy holds old Kotest Base",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          ".gitignore": ".worktrees/\n",
+          "src/test/kotlin/p/Base.kt": "package p\nabstract class Base\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nclass T : Base() { @Test fun e() { } }\n",
+          ".worktrees/old/src/test/kotlin/p/Base.kt": "package p\nimport io.kotest.core.spec.style.FunSpec\nabstract class Base : FunSpec()\n",
+          ".worktrees/old/.git": "gitdir: x\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "control: no stale copy",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/Base.kt": "package p\nabstract class Base\n",
+          "src/test/kotlin/p/T.kt": "package p\nimport org.junit.Test\nclass T : Base() { @Test fun e() { } }\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: plain src/main",
+    "steps": [
+      [
+        {
+          "build.gradle.kts": "\n",
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: plain src/main",
+    "steps": [
+      [
+        {
+          "build.gradle.kts": "\n",
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: amper src/com",
+    "steps": [
+      [
+        {
+          "module.yaml": "\n",
+          "src/com/acme/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/com/acme/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: amper src/com",
+    "steps": [
+      [
+        {
+          "module.yaml": "\n",
+          "src/com/acme/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/com/acme/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: amper src@jvm",
+    "steps": [
+      [
+        {
+          "module.yaml": "\n",
+          "src@jvm/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src@jvm/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: amper src@jvm",
+    "steps": [
+      [
+        {
+          "module.yaml": "\n",
+          "src@jvm/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src@jvm/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: project under src/",
+    "steps": [
+      [
+        {
+          "src/app/build.gradle.kts": "\n",
+          "src/app/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/app/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: project under src/",
+    "steps": [
+      [
+        {
+          "src/app/build.gradle.kts": "\n",
+          "src/app/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/app/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: fixture module",
+    "steps": [
+      [
+        {
+          "build.gradle.kts": "\n",
+          "src/test/resources/proj/build.gradle.kts": "\n",
+          "src/test/resources/proj/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/resources/proj/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: fixture module",
+    "steps": [
+      [
+        {
+          "build.gradle.kts": "\n",
+          "src/test/resources/proj/build.gradle.kts": "\n",
+          "src/test/resources/proj/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/resources/proj/src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "catches amper main noted",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "module.yaml": "\n",
+          "src/com/acme/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({\n// why: a b c d e f\n// catches: dropping the output of f\ntest(\"x\") { check(f()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "catches gradle under module.yaml main noted",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "module.yaml": "\n",
+          "app/build.gradle.kts": "\n",
+          "app/src/main/kotlin/T.kt": "import io.kotest.core.spec.style.FunSpec\nclass T : FunSpec({\n// why: a b c d e f\n// catches: dropping the output of f\ntest(\"x\") { check(f()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "none: aliased @Test in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/Aliases.kt": "package p\ntypealias Trial = org.junit.Test\n",
+          "src/test/kotlin/q/T.kt": "package q\nimport p.Trial\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Trial fun a() { assertEquals(37, f()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "none: meta-annotation in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/Meta.kt": "package p\nimport org.junit.jupiter.api.Test\n@Test annotation class Trial\n",
+          "src/test/kotlin/q/T.kt": "package q\nimport p.Trial\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Trial fun a() { assertEquals(37, f()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "none: helper and plain base in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/test/kotlin/p/Helper.kt": "package p\nimport org.junit.Assert.assertEquals\nfun chk(a: Int) { assertEquals(37, a) }\nabstract class Plain\n",
+          "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nimport p.Plain\nimport p.chk\nclass T : Plain() {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun a() { chk(f()) }\ninit { test(\"x\") { } }\n}\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "gradle: aliased @Test in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "build.gradle.kts": "\n",
+          "src/test/kotlin/p/Aliases.kt": "package p\ntypealias Trial = org.junit.Test\n",
+          "src/test/kotlin/q/T.kt": "package q\nimport p.Trial\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Trial fun a() { assertEquals(37, f()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "gradle: meta-annotation in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "build.gradle.kts": "\n",
+          "src/test/kotlin/p/Meta.kt": "package p\nimport org.junit.jupiter.api.Test\n@Test annotation class Trial\n",
+          "src/test/kotlin/q/T.kt": "package q\nimport p.Trial\nimport org.junit.Assert.assertEquals\nclass T {\n// why: a b c d e f\n// catches: dropping the output of f\n@Trial fun a() { assertEquals(37, f()) }\n}\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "gradle: helper and plain base in other package",
+    "steps": [
+      [
+        {
+          "README": "x\n"
+        },
+        1
+      ],
+      [
+        {
+          "build.gradle.kts": "\n",
+          "src/test/kotlin/p/Helper.kt": "package p\nimport org.junit.Assert.assertEquals\nfun chk(a: Int) { assertEquals(37, a) }\nabstract class Plain\n",
+          "src/test/kotlin/q/T.kt": "package q\nimport org.junit.Test\nimport p.Plain\nimport p.chk\nclass T : Plain() {\n// why: a b c d e f\n// catches: dropping the output of f\n@Test fun a() { chk(f()) }\ninit { test(\"x\") { } }\n}\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "catches",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: pom.xml",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "pom.xml": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: pom.xml",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "pom.xml": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: build.gradle",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "build.gradle": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: build.gradle",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "build.gradle": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: settings.gradle",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "settings.gradle": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: settings.gradle",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "settings.gradle": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main: settings.gradle.kts",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "settings.gradle.kts": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        1
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  },
+  {
+    "name": "history main uncommitted: settings.gradle.kts",
+    "steps": [
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f()) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n",
+          "settings.gradle.kts": "\n"
+        },
+        1
+      ],
+      [
+        {
+          "src/main/kotlin/K.kt": "import io.kotest.core.spec.style.FunSpec\nclass K : FunSpec({\ntest(\"a\") { check(f(1)) }\n\n\n\ntest(\"b\") { check(g()) }\n})\n"
+        },
+        0
+      ]
+    ],
+    "commands": [
+      [
+        "lint",
+        ".",
+        "--json"
+      ],
+      [
+        "lint",
+        "--since",
+        "BASE",
+        "--json"
+      ]
+    ]
+  }
+]

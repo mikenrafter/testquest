@@ -58,9 +58,16 @@ RULES = {
         "The overflow test covers a distinct risk explained in its why annotation.",
         Recipe(
             ("Explain in the why: annotation why this test warrants exceeding the budget, or reduce the launch scope.",
-             "Tie the extra test to a distinct risk within this red-phase launch."),
+             "Tie the extra test to a distinct risk within this red-phase launch.",
+             "Use lint --since BASE to select one pilot scope: the default cap is 12 new red-phase test declarations across files and commits, not 12 per file.",
+             "Python, Dart and Rust are checked; other languages are reported as unsupported, not checked.",
+             "Existing tests and green births do not count. No-crash and source-reading tests are exempt; table-driven invocations count once per declaration when they share one oracle and fault.",
+             "State each overflow reason in why: using the word budget. A structural round may set --launch-budget N in its brief.",
+             "Review per-area allocations and shared oracles manually: lint cannot verify the risk map or the quality of an overflow reason."),
             "Reject a budget mention outside why or a reason that applies to every test.",
             {
+                "rs": ("#[test]\nfn partial_save() {\n    // why: saves partial input\n    // catches: partial commit is acknowledged\n    assert!(!save_partial().acknowledged);\n}",
+                       "#[test]\nfn partial_save() {\n    // why: exceeds budget for the separate partial-commit risk\n    // catches: partial commit is acknowledged\n    assert!(!save_partial().acknowledged);\n}"),
                 "py": ("def test_partial_save():\n    # why: saves partial input\n    # catches: partial commit is acknowledged\n    assert save_partial().acknowledged is False",
                        "def test_partial_save():\n    # why: exceeds budget for the separate partial-commit risk\n    # catches: partial commit is acknowledged\n    assert save_partial().acknowledged is False"),
                 "dart": ("import 'package:test/test.dart';\nvoid main() {\n  test('revision', () {\n    // why: saves partial input\n    // catches: partial commit is acknowledged\n    expect(savePartial().acknowledged, false);\n  });\n}",

@@ -26,16 +26,18 @@ class QualityRuleTests(TqCase):
         return [r for r in self.lint(*args)["findings"] if r["rule"] == rule]
 
     def path(self, lang):
-        return "test_quality.py" if lang == "py" else "test/quality_test.dart"
+        return {"py": "test_quality.py", "dart": "test/quality_test.dart", "rs": "src/lib.rs"}[lang]
 
     def body(self, lang):
-        return "assert actual() == 37" if lang == "py" else "expect(actual(), 37);"
+        return {"py": "assert actual() == 37", "dart": "expect(actual(), 37);", "rs": "assert_eq!(actual(), 37);"}[lang]
 
     def notes(self, lang, why="contract", catches=True):
         prefix = "#" if lang == "py" else "//"
         return f"{prefix} why: {why}\n" + (f"{prefix} catches: stale state\n" if catches else "")
 
     def source(self, lang, cases):
+        if lang == "rs":
+            return "\n\n".join(f"#[test]\nfn test_{name}() {{\n" + "\n".join("    " + s for s in (notes + body).splitlines()) + "\n}" for name, notes, body in cases) + "\n"
         if lang == "py":
             return "\n\n".join(f"def test_{name}():\n" + "\n".join("    " + s for s in (notes + body).splitlines())
                                  for name, notes, body in cases) + "\n"
@@ -88,7 +90,7 @@ class QualityRuleTests(TqCase):
     def test_budget_default_boundary_and_reason(self):
         # why: twelve red births are allowed; only overflow with budget rationale is exempt.
         # catches: resetting counts per commit or accepting any overflow why
-        for lang in ("py", "dart"):
+        for lang in ("py", "dart", "rs"):
             with self.subTest(lang=lang):
                 cases = [(f"case_{n:02}", self.notes(lang), self.body(lang)) for n in range(1, 13)]
                 self.save(lang, cases)
@@ -320,6 +322,22 @@ class QualityRuleTests(TqCase):
         self.assertEqual([(r["line"], r["rule"]) for r in self.lint()["findings"]],
                          [(4, "missing-catches"), (4, "missing-why")])
 
+    def test_python_rename_then_reused_name_keeps_legacy_history_verdict(self):
+        # why: JVM identity tracking must not change established Python birth verdicts.
+        # catches: charging notes to a reused name after a legacy Python test is renamed
+        def source(name, value):
+            return (f"def {name}():\n    assert f({value}) == {value}\n"
+                    f"    assert g({value}) == 1\n")
+        padding = "".join(f"# ctx {i}\n" for i in range(15))
+        self.write("test_a.py", source("test_x", 37) + padding)
+        self.phase("green")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("test_a.py", source("test_y", 37) + padding)
+        self.phase("red")
+        self.write("test_a.py", source("test_y", 37) + "\n\n" + source("test_x", 99) + padding)
+        self.phase("red")
+        self.assertEqual(self.lint()["findings"], [])
+
     def test_dart_group_notes_only_cover_ancestors(self):
         # why: past the launch budget because a closed sibling group's notes covered the next group's tests and hid all three rules (S8).
         # catches: brace counts borrow notes from closed siblings or loops lose ancestor notes
@@ -363,8 +381,8 @@ void main() {
         self.assertEqual([(r["line"], r["rule"]) for r in result["findings"]],
                          [(6, "missing-catches"), (6, "missing-why")])
 
-    def test_quality_history_leaves_unsupported_parse_errors_to_lint(self):
-        # why: exceeds budget because unsupported history must preserve the slice parser diagnostic.
+    def test_quality_history_leaves_parse_errors_to_lint(self):
+        # why: exceeds budget because birth history must preserve the slice parser diagnostic.
         # catches: birth inventory reparses Rust and aborts before the selected Python rule runs
         self.write("lib.rs", "#[test]\nfn broken() { assert_eq!(count(&[1, 2]) 2, 2); }\n")
         self.write("test_selected.py", "def test_selected():\n    assert actual() == 37\n")
@@ -388,3 +406,24 @@ void main() {
                 replays = json.loads(self.tq("catches", "--repo", self.repo, "--json"))
                 self.assertEqual([(r["description"], r["status"]) for r in replays],
                                  [("save drops the revision", "unreplayable")])
+
+    def test_rust_birth_notes_and_budget_exemptions(self):
+        # why: Rust must count behavioral red births without charging no-panic, source or green tests.
+        # catches: skipping Rust history or charging exempt tests against the launch budget
+        self.save("rs", [("green", self.notes("rs", catches=False), self.body("rs"))])
+        self.phase("green")
+        green = [("green", self.notes("rs", catches=False), self.body("rs").replace("37", "41"))]
+        red = [(f"red_{n:02}", self.notes("rs"), self.body("rs")) for n in range(12)]
+        exempt = [("no_panic", self.notes("rs"), "run_product();"),
+                  ("source", self.notes("rs"), 'assert!(std::fs::read_to_string("src/product.rs").unwrap().contains("VALUE"));')]
+        self.write("src/product.rs", "const VALUE: u32 = 37;\n")
+        self.save("rs", green + exempt + red)
+        self.phase("red")
+        result = self.lint()
+        self.assertTrue({"no-crash", "source-reading"} <= {r["rule"] for r in result["findings"]})
+        self.assertEqual([r for r in result["findings"] if r["rule"] in QUALITY], [])
+        self.assertEqual([r for r in result.get("skipped", []) if r["rule"] in QUALITY], [])
+        self.save("rs", green + exempt + red + [("overflow", "", self.body("rs"))])
+        self.phase("red")
+        self.assertEqual(sorted(r["rule"] for r in self.lint()["findings"] if r["rule"] in QUALITY),
+                         ["launch-budget", "missing-catches", "missing-why"])

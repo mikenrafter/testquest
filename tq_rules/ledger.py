@@ -180,7 +180,7 @@ def age(birth, death):
     return max(0, int((datetime.fromisoformat(death) - datetime.fromisoformat(birth)).total_seconds()))
 
 
-def record(repository, name, since, existing):
+def record(repository, name, since, existing, *, diagnostics=None):
     base = repo.resolve(repository, since)
     head = repo.resolve(repository, "HEAD")
     previous = defaultdict(list)
@@ -208,7 +208,7 @@ def record(repository, name, since, existing):
             active = first
         if commit in pending:
             changes = record_commit(repository, name, commit, parents, generation, pending[commit],
-                                    inherited[1:], first, kills_by_test)
+                                    inherited[1:], first, kills_by_test, diagnostics)
             additions.extend(changes)
         else:
             changes = previous.get(commit, ())
@@ -234,9 +234,18 @@ def record(repository, name, since, existing):
 
 
 def record_commit(repository, name, commit, parents, generation, metadata, other_parents, active,
-                  kills_by_test):
+                  kills_by_test, diagnostics=None):
     date, author, phase, co_authors, build_loop = metadata
-    before, after, moves = history.versions_in_commit(repository, commit, parents)
+    errors = []
+    before, after, moves = history.versions_in_commit(repository, commit, parents, parse_errors=errors)
+    if diagnostics is not None:
+        diagnostics.extend(row | dict(commit=commit) for row in errors)
+    unreadable = {row["path"] for row in errors}
+    affected = {str(path) for old, new in moves.items()
+                if str(old) in unreadable or str(new) in unreadable for path in (old, new)}
+    unreadable.update(affected)
+    before = {name: test for name, test in before.items() if str(test.path) not in unreadable}
+    after = {name: test for name, test in after.items() if str(test.path) not in unreadable}
     additions = []
     for old, new in history.compare(before, after, moves):
         if old == new:
@@ -292,15 +301,15 @@ def lint_events(repository, name, rows, owners):
         path = row["path"]
         if path not in lines_by_path:
             lines_by_path[path] = history.read_source(Path(path)).splitlines()
-        owner = owners[path, row["line"]]
+        owner = owners.get((path, row["line"]))
         relative = os.path.relpath(path, repository)
         lines = lines_by_path[path]
-        hash_ = history.digest("\n".join(lines[owner.line - 1:owner.end]))[:16]
-        offset = row["line"] - owner.line
+        hash_ = history.digest("\n".join(lines[owner.line - 1:owner.end] if owner else lines))[:16]
+        offset = row["line"] - owner.line if owner else row["line"] - 1
         row_id = key(version, name, relative, row["rule"], hash_, offset)
         yield event("lint", (run, row_id), **(row | dict(
             repo=name, path=relative, rule_version=version,
-            row=row_id, hash=hash_, offset=offset, test=f"{relative}::{owner.qualified}", run=run,
+            row=row_id, hash=hash_, offset=offset, test=f"{relative}::{owner.qualified}" if owner else None, run=run,
         )))
 
 
@@ -338,15 +347,24 @@ def kill(repository, name, worktree, command):
         raise ValueError("log kill --cmd requires a {test} placeholder to attribute results")
     commit = repo.resolve(repository, "HEAD")
     rows = catches.run(repository, worktree, command, inventory=True, revision=commit)
-    outcomes = defaultdict(lambda: {"red": set(), "green": set(), "bodies": {}})
+    outcomes = defaultdict(lambda: {"red": set(), "green": set(), "bodies": {}, "provenance": {}})
     for row in rows:
-        if "mutant" in row:
-            outcomes[row["mutant"]][row["status"]].add(row["test"])
-            outcomes[row["mutant"]]["bodies"][row["test"]] = row["body_hash"]
+        if row.get("strategy") == "derived-source-v1":
+            mutants = [(mutant["id"], "red" if mutant["outcome"] == "assertion" else "green",
+                        dict(strategy=row["strategy"], note_relation="unverified",
+                             operator=row["derived"]["operator_set"] + ":" + mutant["operator"]))
+                       for mutant in row["derived"]["mutants"]
+                       if mutant["compiled"] and mutant["outcome"] in {"assertion", "pass"}]
+        else:
+            mutants = [(row["mutant"], row["status"], dict(operator="catches"))] if "mutant" in row else []
+        for mutant, status, provenance in mutants:
+            outcomes[mutant][status].add(row["test"])
+            outcomes[mutant]["bodies"][row["test"]] = row["body_hash"]
+            outcomes[mutant]["provenance"] = provenance
     run = uuid4().hex
     events = [
         event("kill", (run, mutant), repo=name, run=run, mutant=mutant,
-              operator="catches", commit=commit, worktree=worktree,
+              commit=commit, worktree=worktree, **tests["provenance"],
               red=sorted(tests["red"]), green=sorted(tests["green"] - tests["red"]), bodies=tests["bodies"])
         for mutant, tests in sorted(outcomes.items())
     ]
