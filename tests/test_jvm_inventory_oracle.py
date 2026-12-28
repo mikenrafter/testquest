@@ -14,8 +14,9 @@ It generates seeded temporary git repositories and checks four properties.
    file. `tq lint --since` never exits 0 with nothing said about it.
 2. A file with no test declaration never gates: helpers, abstract bases,
    build scripts and production code.
-3. Python, Dart and Rust histories give the same exit code and the same
-   findings as revision 67dba6e.
+3. Python, Dart and Rust histories keep the exit code and pre-existing findings
+   of revision 67dba6e. The three new assertion-form advisories are checked by
+   their own fixtures and excluded from this frozen-baseline comparison.
 4. A Compose `assert*` call on a node interaction is a check. The same method
    name on another receiver is not.
 
@@ -77,6 +78,7 @@ from pathlib import Path
 CHECKOUT = Path(__file__).resolve().parents[1]
 TQ = CHECKOUT / "tq"
 COMPARISON_REVISION = "67dba6e"
+NEW_ADVISORIES = frozenset({"type-only-assert", "real-time", "skip-no-reason"})
 SEED = int(os.environ.get("TQ_ORACLE_SEED", "20261226"))
 JOBS = int(os.environ.get("TQ_ORACLE_JOBS", "0")) or min(4, os.cpu_count() or 2)
 JVM_SUFFIXES = (".kt", ".kts", ".java")
@@ -2810,6 +2812,9 @@ def lint_view(result: tuple, repo: Path, mixed: bool):
     rows = set()
     for name in ("findings", "suppressed"):
         for row in data.get(name, []):
+            # The frozen baseline predates these advisories; gating and existing rules must still match.
+            if row.get("level") == "advisory" and row.get("rule") in NEW_ADVISORIES:
+                continue
             path = relative(row.get("path"), repo)
             if not (mixed and is_jvm(path)):
                 rows.add((name, path, row.get("line"), row.get("rule"), row.get("level")))
@@ -4842,6 +4847,19 @@ class JvmInventoryOracle(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
         return [rows, differences]
+
+    def test_comparison_preserves_gating_and_existing_advisories(self):
+        # why: only the intentional new advisory rows may differ from the frozen baseline.
+        # catches: hiding a gating row, an older advisory, or a changed CLI exit code.
+        def view(rows, code=0):
+            return lint_view((code, json.dumps({"findings": rows}), ""), self.scratch, False)
+        empty = view([])
+        advisory = {"path": "tests/test_case.py", "line": 1, "level": "advisory"}
+        added = [{**advisory, "rule": rule} for rule in ("type-only-assert", "real-time", "skip-no-reason")]
+        self.assertEqual(view(added), empty)
+        self.assertNotEqual(view([{**row, "level": "error"} for row in added]), empty)
+        self.assertNotEqual(view([{**advisory, "rule": "self-derived-expected"}]), empty)
+        self.assertNotEqual(view(added, code=1), empty)
 
     def test_python_dart_rust_results_match_the_comparison_revision(self):
         self.compare_with_base(
