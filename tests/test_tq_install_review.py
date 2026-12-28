@@ -94,6 +94,18 @@ class InstallReview(contract.TqCase):
         self.assertEqual([(row["line"], row["level"]) for row in rows if row["rule"] == "parse-error"],
                          [(3, "error")])
 
+    @unittest.skipUnless(contract.importlib.util.find_spec("ast_grep_py"), "needs ast-grep-py")
+    def test_invalid_integer_literals_gate_with_newer_syntax(self):
+        # why: optional scans must not turn invalid integers into passing results.
+        # catches: old suffixes, dangling underscores, and invalid interpolation expressions.
+        for value in ("0777L", "01l", "0_1L", "1_", 't"mode={0777L}"'):
+            with self.subTest(value=value):
+                self.write("test_mode.py", f"def test_mode():\n    mode = {value}\n    assert get_mode() == mode\n")
+                rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", "test_mode.py", code=(1,)))["findings"]
+                self.assertTrue(any(row["rule"] == "parse-error" and row["level"] == "error" for row in rows))
+        self.write("test_mode.py", "def test_mode():\n    mode = 01j\n    assert get_mode() == mode\n")
+        self.tq("lint", "--engine", "ast-grep", "test_mode.py")
+
     def test_deep_sources_are_advisory_and_scan_continues(self):
         # WHY: exceeding a parser's stack limit should preserve lint results from subsequent files.
         # catches: aborting the scan or treating valid deep source as a syntax error.
