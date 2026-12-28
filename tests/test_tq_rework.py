@@ -6,6 +6,23 @@ from test_tq import ROOT, RULES, TqCase
 
 
 class ReworkTests(TqCase):
+    def check_clean_example(self, report, rule, language):
+        # A titled JavaScript skip has no reason parameter, so its rework is an explained allow.
+        if (rule, language) == ("skip-no-reason", "ts"):
+            self.assertEqual(report, {"findings": [], "suppressed": report["suppressed"]})
+            self.assertEqual([row["rule"] for row in report["suppressed"]], [rule])
+        else:
+            self.assertEqual(report, {"findings": [], "suppressed": []})
+
+    def test_clean_examples_reject_unexpected_skipped_diagnostics(self):
+        # why: an example's clean report must not hide a rule that silently failed to run.
+        # catches: accepting {"findings": [], "suppressed": [], "skipped": [{"rule": "x"}]}.
+        report = {"findings": [], "suppressed": [], "skipped": [{"rule": "x"}]}
+        for rule, language in (("real-time", "py"), ("skip-no-reason", "ts")):
+            with self.subTest(rule=rule, language=language):
+                with self.assertRaises(AssertionError):
+                    self.check_clean_example(report, rule, language)
+
     def test_catalogue_examples(self):
         # WHY: an example that misses its rule or still triggers lint teaches the wrong fix.
         # catches: shipping untested examples or no recipe for a language
@@ -63,10 +80,7 @@ class ReworkTests(TqCase):
                                 if rule in quality_rules and engine == engines[0]:
                                     self.commit("Explained risk\n\nTest-Phase: red")
                                 report = json.loads(self.tq("lint", *args))
-                                self.assertEqual(report["findings"], [])
-                                # A titled JavaScript skip has no place for a reason, so that rework is an explained allow.
-                                self.assertEqual([row["rule"] for row in report["suppressed"]],
-                                                 [rule] if (rule, language) == ("skip-no-reason", "ts") else [])
+                                self.check_clean_example(report, rule, language)
                                 if rule == "missing-witness":
                                     self.assertEqual(json.loads(self.tq("witness", *args)), [])
                                 if engine == "ast-grep":

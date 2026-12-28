@@ -483,11 +483,11 @@ def test_session_expires():
 
 **Exemptions.** Exempt when the test runs under a fake that covers what it uses:
 
-- Sleeps are covered by `fakeAsync`, `useFakeTimers`, `runTest`, `tokio::time::pause`, `start_paused`, and `testWidgets` without `runAsync`.
-- Readings are covered by `freeze_time`, `time_machine.travel`, `withClock`, and `useFakeTimers`.
-- A fake set up for the enclosing suite counts for its tests: `beforeEach`, `setUp`, an autouse fixture, a class decorator, or a call directly in the `describe` block or file. Importing a fake library does not.
+- Sleeps are covered by `fakeAsync`, `useFakeTimers`, and `testWidgets` without `runAsync`. `runTest` and `runBlockingTest` cover Kotlin `delay`; `tokio::time::pause` and `#[tokio::test(start_paused = true)]` cover Tokio sleeps. These async clocks do not cover blocking sleeps such as `Thread.sleep` or `std::thread::sleep`.
+- Readings are covered by `freeze_time`, `time_machine.travel`, and `useFakeTimers`. Dart's `withClock` controls `clock.now()`, which this rule does not read; it does not replace `DateTime.now()`.
+- A fake set up for the enclosing suite counts for its tests: `beforeEach`, `setUp`, an autouse fixture, a class decorator, or an activated fake directly in the `describe` block or file. Python file-level setup recognizes `freeze_time(...).start()`; constructing an unstarted freezer or importing a fake library does not count.
 
-A reading passed to the code under test, as in `row = make(now)`, is an input, so comparing the result with it is exempt. A variable duration such as `time.sleep(DELAY)`, a clock value returned by a helper, an injected `clock.now()`, and a `sleep` method on another object are not read. Suppress with `# tq: allow real-time REASON` when the real timer or clock is the contract under test.
+A reading passed to the code under test, as in `row = make(now)`, is an input. An exact comparison between that result (or its field) and the reading is exempt; logging the reading, an inequality, or comparing it to an unrelated result is not. A variable duration such as `time.sleep(DELAY)`, a clock value returned by a helper, an injected `clock.now()`, and a `sleep` method on another object are not read. Suppress with `# tq: allow real-time REASON` when the real timer or clock is the contract under test.
 
 ### `skip-no-reason`
 

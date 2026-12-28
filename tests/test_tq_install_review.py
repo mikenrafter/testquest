@@ -7,6 +7,29 @@ import test_tq as contract
 
 
 class InstallReview(contract.TqCase):
+    def test_advisory_python_failures_preserve_other_files(self):
+        # why: optional assertion scans must retain gating findings from every scannable file.
+        # catches: unparsing deep attributes/functions, or aborting on ast-grep/Python parse disagreement.
+        sources = (
+            ("if False:\n    x = obj" + ".field" * 350
+             + "\ndef test_x():\n    assert True\n", [(4, "const-truth")]),
+            ("def test_x():\n    value = " + " + ".join(["1"] * 350)
+             + "\n    assert True\n", [(3, "const-truth")]),
+            ("def test_x():\n    a = 01\n    assert a == 1\n", [(2, "parse-error")]),
+        )
+        self.write("b_control.py", "def test_control():\n    assert True\n")
+        engines = ["legacy"]
+        if contract.importlib.util.find_spec("ast_grep_py"):
+            engines.append("ast-grep")
+        for engine in engines:
+            for source, wanted in sources:
+                with self.subTest(engine=engine, source=source[:50]):
+                    self.write("a_probe.py", source)
+                    report = json.loads(self.tq("lint", "--engine", engine, "--json", ".", code=(1,)))
+                    self.assertEqual([(row["path"], row["line"], row["rule"])
+                                      for row in report["findings"]],
+                                     [("a_probe.py", line, rule) for line, rule in wanted]
+                                     + [("b_control.py", 2, "const-truth")])
     def test_deep_sources_are_advisory_and_scan_continues(self):
         # WHY: exceeding a parser's stack limit should preserve lint results from subsequent files.
         # catches: aborting the scan or treating valid deep source as a syntax error.

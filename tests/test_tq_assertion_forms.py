@@ -29,11 +29,12 @@ def form_cases():
     text = (FIXTURES / "assertion_forms" / "forms.txt").read_text()
     for number, block in enumerate(text.split("\n== ")[1:]):
         header, _, body = block.partition("\n")
-        rule, suffix = header.split()
+        rule, suffix, *locations = header.split()
         body = body.strip("\n")
         source = body + "\n" if "\n" in body else WRAPPERS[suffix].format(body)
         name = NAMES.get(suffix, "{}" + suffix).format(f"case{number}")
-        yield name, suffix, set() if rule == "clean" else {rule}, source
+        expected = [] if rule == "clean" else [(int(line), rule) for line in locations[0].split(",")]
+        yield name, suffix, expected, source
 
 
 class AssertionForms(TqCase):
@@ -47,7 +48,8 @@ class AssertionForms(TqCase):
         rows = report["findings"]
         self.assertEqual([row for row in rows if row["rule"] == "parse-error"], [])
         self.assertEqual({row["level"] for row in rows if row["rule"] in FORM_RULES}, {"advisory"})
-        found = {name: {row["rule"] for row in rows if Path(row["path"]).name == name} & FORM_RULES
+        found = {name: [(row["line"], row["rule"]) for row in rows
+                        if Path(row["path"]).name == name and row["rule"] in FORM_RULES]
                  for name in wanted}
         self.assertEqual(found, wanted, "\n".join(
             f"{name}: {(self.repo / name).read_text()}" for name in wanted if found[name] != wanted[name]))
@@ -69,6 +71,7 @@ class AssertionForms(TqCase):
         sys.path.insert(0, str(ROOT))
         self.addCleanup(sys.path.remove, str(ROOT))
         from tq_rules.assertion_forms import AssertionForms as Forms
+        from tq_rules.code_tokens import calls
         from tq_rules.source import Test
 
         checked = 0
@@ -81,7 +84,18 @@ class AssertionForms(TqCase):
                           if any(word in text for word in ("case", "void run", "fun run"))]
                 line = bodies[-1]
                 test = Test("case", "case", line, line - 1 if suffix == ".rs" else line, line)
-                self.assertEqual({rule for _, rule in Forms(path).hits([test])}, rules)
+                forms = Forms(path)
+                tests = [test]
+                if suffix == ".dart":
+                    entries = list(calls(forms.items))
+                    tests = [Test("case", "case", forms.items[call.first].line,
+                                  forms.items[call.first].line, forms.items[call.end].line,
+                                  span_columns=(forms.items[call.first].column, forms.items[call.end].column),
+                                  ancestor_group_lines=tuple(forms.items[group.first].line for group in entries
+                                                             if group.name == "group" and group.first < call.first
+                                                             and call.end < group.end))
+                             for call in entries if call.name in {"test", "testWidgets"}]
+                self.assertEqual(sorted(forms.hits(tests)), rules)
                 checked += 1
         self.assertGreater(checked, 100)
 
@@ -136,6 +150,36 @@ class AssertionForms(TqCase):
                                   "load_test.dart"))["findings"]
         self.assertEqual([(row["line"], row["rule"]) for row in rows], [(9, "skip-no-reason")])
 
+
+    @unittest.skipUnless(HAS_AST, "needs ast-grep-py")
+    def test_since_selects_individual_jvm_annotation_blocks(self):
+        # why: a method's skip annotation belongs to that method regardless of annotation order.
+        # catches: dropping a changed @Disabled/@Ignore before @Test or beside a separate declaration line.
+        for suffix, header, ignored, declaration in (
+                ("java", JUNIT, "Disabled", "void run() { assertEquals(4, load()); }"),
+                ("kt", "import kotlin.test.*;\n", "Ignore", "fun run() { assertEquals(4, load()); }")):
+            for index, (before, after) in enumerate((
+                    ("@Test " + declaration, "@{skip}\n@Test " + declaration),
+                    ("@Test\n" + declaration, "@Test\n@{skip}\n" + declaration),
+                    ("@Test\n" + declaration, "@{skip}\n@Test\n" + declaration))):
+                with self.subTest(language=suffix, order=index):
+                    self.repo = self.scratch / f"{suffix}-{index}"
+                    self.repo.mkdir()
+                    self.git("init", "-q")
+                    name = "CaseTest." + suffix
+                    prefix = header + "class CaseTest {\n"
+                    neighbour = "@" + ignored + "\n@Test " + declaration.replace("run()", "old()") + "\n"
+                    self.write(name, prefix + before + "\n" + neighbour + "}\n")
+                    self.commit("base")
+                    base = self.git("rev-parse", "HEAD").strip()
+                    source = prefix + after.replace("{skip}", ignored) + "\n" + neighbour + "}\n"
+                    self.write(name, source)
+                    skip_line = next(line for line, text in enumerate(source.splitlines(), 1)
+                                     if text == "@" + ignored)
+                    report = json.loads(self.tq("lint", "--json", "--engine", "ast-grep",
+                                                "--since", base, name))
+                    self.assertEqual([(row["line"], row["rule"]) for row in report["findings"]],
+                                     [(skip_line, "skip-no-reason")])
 
 if __name__ == "__main__":
     unittest.main()

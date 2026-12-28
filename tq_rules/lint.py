@@ -443,7 +443,16 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
                 scan_errors.append(finding(path, next(iter(selected)).line, "removed-absence",
                                                  f"Cannot run removed-absence: {error}."))
         forms = AssertionForms(path)
-        issues.update(forms.hits(tests))
+        try:
+            issues.update(forms.hits(tests))
+        except (RecursionError, MemoryError):
+            scan_errors.append(finding(path, 1, "too-deep",
+                                       "advisory: Scan skipped after exceeding parser limits.", "advisory"))
+            forms = None
+        except (SyntaxError, ValueError, UnicodeDecodeError) as error:
+            scan_errors.append(finding(path, getattr(error, "lineno", None) or 1, "parse-error",
+                                       f"Cannot parse: {error}"))
+            forms = None
         file_rows = []
         for line, name in sorted(issues):
             rule = RULES[name]
@@ -464,7 +473,8 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
                 selected = select(path, tests)
             # A skip option can sit after the callback, outside the span that selects a test by its body.
             registered = (select(path, forms.with_registrations(tests))
-                          if quality is not None and any(row["rule"] == "skip-no-reason" for row in file_rows)
+                          if forms is not None and quality is not None
+                          and any(row["rule"] == "skip-no-reason" for row in file_rows)
                           else selected)
             for row in file_rows:
                 owner = next((test for test in (registered if row["rule"] == "skip-no-reason" else selected)
