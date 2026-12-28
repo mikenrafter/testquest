@@ -115,6 +115,30 @@ class InstallReview(contract.TqCase):
         self.write("test_mode.py", "def test_mode():\n    mode = 01j\n    assert get_mode() == mode\n")
         self.tq("lint", "--engine", "ast-grep", "test_mode.py")
 
+    @unittest.skipUnless(contract.importlib.util.find_spec("ast_grep_py"), "needs ast-grep-py")
+    def test_python_314_grammar_and_source_encodings(self):
+        # why: actual Python syntax and encoding determine whether a file gates.
+        # catches: header rewriting, string concatenation, and decoding source twice.
+        valid = ('except* OSError, ValueError:', 'except\tOSError, ValueError:',
+                 'except (OSError), ValueError:', 'except OSError, errors["x:y"]:',
+                 'except OSError, error(t"{x}"):')
+        for header in valid:
+            with self.subTest(header=header):
+                self.write("test_mode.py", "def test_mode():\n    try:\n        load()\n    " + header + "\n        assert isinstance(load(), str)\n")
+                self.tq("lint", "--engine", "ast-grep", "test_mode.py")
+        self.write("test_mode.py", "def test_mode():\n    try:\n        load()\n    except OSError, *others:\n        assert isinstance(load(), str)\n")
+        self.tq("lint", "--engine", "ast-grep", "test_mode.py", code=(1,))
+        for value, code in (('t"{load()}" " suffix"', 1), ('"prefix" t"{load()}"', 1),
+                            ('f"{load()}" t"{load()}"', 1), ('t"a" t"{load()}"', 0)):
+            with self.subTest(value=value):
+                self.write("test_mode.py", "def test_mode():\n    mode = " + value + "\n    assert mode is not None\n")
+                self.tq("lint", "--engine", "ast-grep", "test_mode.py", code=(code,))
+        source = 'def test_mode():\n    mode = t"{load()}"\n    assert mode is not None\n'
+        for data in (b"\xef\xbb\xbf# caf\xc3\xa9\n" + source.encode(),
+                     b"# coding: latin-1\n# caf\xe9\n" + source.encode()):
+            (self.repo / "test_mode.py").write_bytes(data)
+            self.tq("lint", "--engine", "ast-grep", "test_mode.py")
+
     def test_deep_sources_are_advisory_and_scan_continues(self):
         # WHY: exceeding a parser's stack limit should preserve lint results from subsequent files.
         # catches: aborting the scan or treating valid deep source as a syntax error.
