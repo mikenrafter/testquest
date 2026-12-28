@@ -112,13 +112,14 @@ class AssertionForms(TqCase):
                 # catches: the loader drops its record entirely.
                 assert isinstance(load(), dict)
         """)
-        for engine in (["legacy", "ast-grep"] if HAS_AST else ["legacy"]):
-            with self.subTest(engine=engine):
-                output = self.tq("lint", "--engine", engine, "test_type.py")
-                self.assertIn("type-only-assert advisory:", output)
-                report = json.loads(self.tq("lint", "--json", "--engine", engine, "test_type.py"))
-                self.assertEqual([(row["rule"], row["level"]) for row in report["findings"]],
-                                 [("type-only-assert", "advisory")])
+        engines = ["legacy", "ast-grep"] if HAS_AST else ["legacy"]
+        reports = {}
+        for engine in engines:
+            output = self.tq("lint", "--engine", engine, "test_type.py")
+            report = json.loads(self.tq("lint", "--json", "--engine", engine, "test_type.py"))
+            reports[engine] = ("type-only-assert advisory:" in output,
+                               [(row["rule"], row["level"]) for row in report["findings"]])
+        self.assertEqual(reports, {engine: (True, [("type-only-assert", "advisory")]) for engine in engines})
 
     def test_python_scan_indexes_tokens_once(self):
         # why: doubling independent tests must not double the number of whole-file scans.

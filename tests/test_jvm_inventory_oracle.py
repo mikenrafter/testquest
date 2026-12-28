@@ -4111,7 +4111,7 @@ def print_history(commits: list, show: set | None = None) -> list:
     return out
 
 
-def test_paths(case: Case) -> set:
+def case_paths(case: Case) -> set:
     paths = set(case.quiet)
     for declaration in case.declarations:
         paths |= declaration.gate_paths
@@ -4638,7 +4638,7 @@ class JvmInventoryOracle(unittest.TestCase):
             if varied:
                 lines.append(f"  the failing cases also vary in: {varied}")
             lines.append(f"  history (command: {case.commands}):")
-            lines += print_history(case.commits, test_paths(case))
+            lines += print_history(case.commits, case_paths(case))
             for failure in failures:
                 lines.append(f"  expected for {failure.subject}: {failure.expected}")
                 lines.append(f"  actual: {failure.actual}")
@@ -4667,7 +4667,7 @@ class JvmInventoryOracle(unittest.TestCase):
             lines.append("")
             lines.append(f"[{index}] {failures[0].kind}: {case.name} {case.description}")
             lines.append(f"  seed {SEED}; history (command: tq lint --since <commit 0> --json):")
-            lines += print_history(case.commits, test_paths(case))
+            lines += print_history(case.commits, case_paths(case))
             for failure in failures:
                 lines.append(f"  expected for {failure.subject}: {failure.expected}")
                 lines.append(f"  actual: {failure.actual}")
@@ -4975,6 +4975,7 @@ class JvmInventoryOracle(unittest.TestCase):
             found = {row.get("rule") for row in lint.findings if row.get("path") == path}
             if not required <= found:
                 problems.append(f"{h.label}: model expects {sorted(required)} on {path}; {lint.summary()}")
+        # tq: allow absence-no-control each missing required finding adds a mismatch; an empty scan fails
         self.assertFalse(problems, f"seed {SEED}\n" + "\n".join(problems))
 
 

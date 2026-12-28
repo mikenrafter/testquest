@@ -570,6 +570,7 @@ class AstGrepJvm(TqCase):
         # why: specification imports and repository ancestry identify unsupported files.
         # catches: quietly accepting indirect specs or rejecting reusable registration helpers
         cases = json.loads((FIXTURES / "kotlin" / "specification_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for case in cases:
             with self.subTest(case=case["name"]):
                 for path in self.repo.rglob("*.kt"):
@@ -634,6 +635,7 @@ class AstGrepJvm(TqCase):
         self.write("README", "Test project\n")
         self.commit("Before support files")
         cases = json.loads((FIXTURES / "kotlin" / "specification_support_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for case in cases:
             with self.subTest(case=case["name"]):
                 for path in self.repo.rglob("*.kt"):
@@ -698,6 +700,7 @@ class AstGrepJvm(TqCase):
         # why: registration-bearing extensions declare tests even when no caller changes with them.
         # catches: silently accepting uncalled, noted or rewritten registration helpers
         cases = json.loads((FIXTURES / "kotlin" / "registration_helper_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for index, case in enumerate(cases):
             with self.subTest(case=case["name"]):
                 self.repo = self.scratch / f"registration-{index}"
@@ -1023,6 +1026,7 @@ class AstGrepJvm(TqCase):
         # catches: losing a subclass or promoting an implemented interface to a superclass
         import shutil
         cases = json.loads((FIXTURES / "kotlin/repository_specification_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for index, case in enumerate(cases):
             with self.subTest(case=case["name"]):
                 self.repo = self.scratch / f"repository-{index}"
@@ -1063,6 +1067,7 @@ class AstGrepJvm(TqCase):
         # why: framework replacements, deletions and ancestry edits have defined history verdicts.
         # catches: carrying unsupported inventory uncertainty into newly supported tests
         cases = json.loads((FIXTURES / "kotlin/specification_transition_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for index, case in enumerate(cases):
             with self.subTest(case=case["name"]):
                 self.repo = self.scratch / f"transition-{index}"
@@ -1086,6 +1091,7 @@ class AstGrepJvm(TqCase):
         # why: source-level name binding, constructors and source sets determine Kotest membership.
         # catches: accidental global-name matches and missing implicit/anonymous subclasses
         cases = json.loads((FIXTURES / "kotlin/language_resolution_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for index, case in enumerate(cases):
             with self.subTest(case=case["name"]):
                 self.repo = self.scratch / f"language-{index}"
@@ -1103,6 +1109,7 @@ class AstGrepJvm(TqCase):
         # why: snapshot ancestry and supported replacements share live-scan boundaries.
         # catches: dropping old-reference ancestry or replacement status on a rename
         cases = json.loads((FIXTURES / "kotlin/chain_history_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for index, case in enumerate(cases):
             with self.subTest(case=case["name"]):
                 self.repo = self.scratch / f"chain-{index}"
@@ -1141,6 +1148,7 @@ class AstGrepJvm(TqCase):
         # why: source-level name binding, constructors and source sets determine Kotest membership.
         # catches: accidental global-name matches and missing implicit/anonymous subclasses
         cases = json.loads((FIXTURES / "kotlin/revision_resolution_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for index, case in enumerate(cases):
             with self.subTest(case=case["name"]):
                 self.repo = self.scratch / f"revision-{index}"
@@ -1159,6 +1167,7 @@ class AstGrepJvm(TqCase):
         # why: revision markers must preserve main sources and ordinary catches lookup.
         # catches: treating an old main spec as unsupported or widening annotation lookup
         cases = json.loads((FIXTURES / "kotlin/revision_history_cases.json").read_text())
+        self.assertTrue(cases, "the fixture must exercise at least one case")
         for index, case in enumerate(cases):
             with self.subTest(case=case["name"]):
                 self.repo = self.scratch / f"revision-history-{index}"

@@ -71,6 +71,7 @@ print(json.dumps({
         import ast
         sys.path.insert(0, str(ROOT))
         from tq_rules.ast_grep import supported_kind
+        checked = 0
         for path in (ROOT / "tq_rules").glob("*.py"):
             for call in ast.walk(ast.parse(path.read_text())):
                 if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -83,11 +84,13 @@ print(json.dumps({
                         if isinstance(part, ast.IfExp):
                             pending.extend((part.body, part.orelse))
                         elif isinstance(part, ast.Constant) and isinstance(part.value, str):
+                            checked += 1
                             self.assertTrue(supported_kind(part.value),
                                             f"{path.name}:{call.lineno}: {part.value}")
                         else:
                             pending.extend(ast.iter_child_nodes(part))
 
+        self.assertGreater(checked, 0, "the queries must contain at least one literal kind")
     def test_rust_operand_reparse_and_template_locations(self):
         # WHY: the commas in turbofish and closures belong to the first operand.
         # catches: splitting macro arguments at a generic parameter or closure comma
