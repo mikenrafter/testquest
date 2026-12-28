@@ -1655,7 +1655,7 @@ class File:
                     and target.text().split(".", 1)[0] != "None"
                     and not target.text().endswith(("None.class", "None::class"))
                     for entry in query(test_annotation, "value_argument" if kotlin else "element_value_pair"))
-                test = make_test(title, namespace, line(test_annotation), body)
+                test = make_test(title, namespace, line(node), body)
                 # Method annotations select and own their skip diagnostics under --since.
                 test.start = node.range().start.line + 1
                 test.span_columns = (node.range().start.column, test.span_columns[1])

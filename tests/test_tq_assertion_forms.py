@@ -234,6 +234,33 @@ void main() {
         self.assertEqual([(row["line"], row["rule"]) for row in report["findings"]], [(5, "skip-no-reason")])
 
     @unittest.skipUnless(HAS_AST, "needs ast-grep-py")
+    def test_jvm_notes_above_the_annotation_block_stay_owned(self):
+        # why: a method's evidence belongs above its whole annotation block.
+        # catches: starting at @Test and losing notes above @Deprecated or @Suppress.
+        reports = {}
+        for suffix, header, extra, declaration in (
+                ("java", JUNIT, "@Deprecated", "void run() { assertEquals(4, load()); }"),
+                ("kt", "import kotlin.test.*;\n", '@Suppress("unused")',
+                 "fun run() { assertEquals(4, load()); }")):
+            self.repo = self.scratch / suffix
+            self.repo.mkdir()
+            self.git("init", "-q")
+            name = "CaseTest." + suffix
+            prefix = header + "class CaseTest {\n"
+            self.write(name, prefix + "}\n")
+            self.commit("base")
+            base = self.git("rev-parse", "HEAD").strip()
+            self.write(name, prefix + "// why: the stored revision survives a reload\n"
+                       "// catches: a stale revision is returned\n" + extra + "\n@Test\n" + declaration + "\n}\n")
+            self.commit("Add test\n\nTest-Phase: red")
+            for engine in ("legacy", "ast-grep"):
+                report = json.loads(self.tq("lint", "--json", "--engine", engine, "--since", base, name,
+                                            code=(0, 1)))
+                reports[suffix, engine] = report["findings"]
+        self.assertEqual(reports, {(suffix, engine): [] for suffix in ("java", "kt")
+                                  for engine in ("legacy", "ast-grep")})
+
+    @unittest.skipUnless(HAS_AST, "needs ast-grep-py")
     def test_since_selects_individual_jvm_annotation_blocks(self):
         # why: a method's skip annotation belongs to that method regardless of annotation order.
         # catches: dropping a changed @Disabled/@Ignore before @Test or beside a separate declaration line.
