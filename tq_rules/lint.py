@@ -397,12 +397,12 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
     # Errors that no test owns: a file tq could not read, or a rule that could not run.
     scan_errors = []
     controls = CollectionControls()
+    includes_path = getattr(select, "includes_path", None)
     files = list(scan_paths(paths, rows, refine_guards=True, collection_controls=controls,
                             inventory=select is not None, parser=parser,
-                            include_dart=getattr(select, "includes_path", None)))
+                            include_dart=includes_path))
     if select is not None:
         # Selected rows need an owning test, and scan rows have none. Keep each error in a selected file.
-        includes_path = getattr(select, "includes_path", None)
         scan_errors.extend(row for row in rows if row["level"] == "error"
                            and (includes_path is None or includes_path(row["path"])))
         rows.clear()
@@ -444,7 +444,8 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
                                                  f"Cannot run removed-absence: {error}."))
         forms = AssertionForms(path)
         try:
-            issues.update(forms.hits(tests))
+            if includes_path is None or includes_path(path):
+                issues.update(forms.hits(tests))
         except (RecursionError, MemoryError):
             scan_errors.append(finding(path, 1, "too-deep",
                                        "advisory: Scan skipped after exceeding parser limits.", "advisory"))

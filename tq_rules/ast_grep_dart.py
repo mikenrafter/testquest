@@ -725,11 +725,12 @@ class File:
         qualified = "::".join([*(item.title for item in reversed(enclosing.values())), title])
         bounds = span.range()
         columns = bounds.start.column, bounds.end.column
+        groups = [item.call.node for item in enclosing.values() if item.call.method == "group"]
         test = Test(title, title, line(site), bounds.start.line + 1,
                     bounds.end.line + 1, columns[0], qualified=qualified, span_columns=columns,
                     disabled=entry.ignored or any(item.ignored for item in enclosing.values()),
-                    ancestor_group_lines=tuple(line(item.call.node) for item in enclosing.values()
-                                               if item.call.method == "group"))
+                    ancestor_group_lines=tuple(map(line, groups)),
+                    registration_sites=(location(entry.call.node), *map(location, groups)))
         return (test, callbacks, span, entry.ignored or any(item.ignored for item in enclosing.values()),
                 setups.callbacks_for(*scopes), setups.collections_for(*scopes))
 

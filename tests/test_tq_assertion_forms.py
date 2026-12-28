@@ -56,8 +56,10 @@ class AssertionForms(TqCase):
 
     def test_python_forms(self):
         # why: each documented Python form is reported, and its nearest legitimate neighbour is not.
-        # catches: classifying a conjunction by its first call, or reading any `.skip` as a test skip.
-        self.check_through_cli({".py"})
+        # catches: missing a clock check in a conjunction, or treating an unused skip alias as applied.
+        self.check_through_cli({".py"}, "--engine", "legacy")
+        if HAS_AST:
+            self.check_through_cli({".py"}, "--engine", "ast-grep")
 
     @unittest.skipUnless(HAS_DART, "needs ast-grep-py and TQ_DART_GRAMMAR")
     def test_parsed_language_forms(self):
@@ -91,13 +93,42 @@ class AssertionForms(TqCase):
                     tests = [Test("case", "case", forms.items[call.first].line,
                                   forms.items[call.first].line, forms.items[call.end].line,
                                   span_columns=(forms.items[call.first].column, forms.items[call.end].column),
-                                  ancestor_group_lines=tuple(forms.items[group.first].line for group in entries
-                                                             if group.name == "group" and group.first < call.first
-                                                             and call.end < group.end))
+                                  registration_sites=tuple((forms.items[entry.first].line,
+                                                            forms.items[entry.first].column)
+                                                           for entry in entries if entry == call or
+                                                           entry.name == "group" and entry.first < call.first
+                                                           and call.end < entry.end))
                              for call in entries if call.name in {"test", "testWidgets"}]
                 self.assertEqual(sorted(forms.hits(tests)), rules)
                 checked += 1
         self.assertGreater(checked, 100)
+
+    def test_python_scan_indexes_tokens_once(self):
+        # why: doubling independent tests must not double the number of whole-file scans.
+        # catches: filtering all tokens per test or asking ast for a source prefix per assertion.
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT))
+        self.addCleanup(sys.path.remove, str(ROOT))
+        from tq_rules.assertion_forms import AssertionForms as Forms
+        from tq_rules.source import Test
+
+        class CountingTokens(list):
+            visits = 0
+
+            def __iter__(self):
+                self.visits += 1
+                return super().__iter__()
+
+        for size in (100, 200):
+            source = "".join(f"def test_row_{i:04d}():\n    assert read({i}) == {i}\n\n"
+                             for i in range(size))
+            forms = Forms(self.write("test_rows.py", source))
+            forms.items = CountingTokens(forms.items)
+            tests = [Test(str(i), str(i), line, line, line + 1)
+                     for i, line in enumerate(range(1, size * 3, 3))]
+            with patch("ast.get_source_segment", side_effect=AssertionError("full source scan")):
+                self.assertEqual(list(forms.hits(tests)), [])
+            self.assertLessEqual(forms.items.visits, 2)
 
     def test_unfinished_source(self):
         # why: an editor or agent can save a file mid-edit, and lint must still report the rest of the run.
@@ -150,6 +181,39 @@ class AssertionForms(TqCase):
                                   "load_test.dart"))["findings"]
         self.assertEqual([(row["line"], row["rule"]) for row in rows], [(9, "skip-no-reason")])
 
+
+    @unittest.skipUnless(HAS_DART, "needs ast-grep-py and TQ_DART_GRAMMAR")
+    def test_dart_skip_belongs_to_registration(self):
+        # why: a skip is attached to the declaration even if its title or body is a reference.
+        # catches: requiring literal titles, selecting an intervening neighbour, or trusting client.test.
+        self.git("init", "-q")
+        source = """import 'package:test/test.dart';
+void main() {
+  const title = 'case';
+  void checkPort() { expect(load(), 4); }
+  test('old', () { expect(load(), 4); }, skip: true);
+  test(title, () { expect(load(), 4); }, skip: true);
+  test('case', checkPort,
+       skip: true);
+  group(title, () { test('case', () { expect(load(), 4); }); }, skip: true);
+  client.test(title, checkPort, skip: true);
+  client.test(skip: true);
+}
+"""
+        self.write("load_test.dart", source.replace("skip: true", "skip: false").replace(
+            "skip: false", "skip: true", 1))
+        self.commit("base")
+        self.write("load_test.dart", source)
+        for args, lines in (((), [5, 6, 8, 9]), (("--since", "HEAD"), [6, 8, 9])):
+            report = json.loads(self.tq("lint", "--json", "--engine", "ast-grep", *args, "load_test.dart"))
+            self.assertEqual([(row["line"], row["rule"]) for row in report["findings"]],
+                             [(line, "skip-no-reason") for line in lines])
+
+        self.commit("with skips")
+        self.write("load_test.dart", source.replace("test('old'", "test('renamed'"))
+        report = json.loads(self.tq("lint", "--json", "--engine", "ast-grep", "--since", "HEAD",
+                                    "load_test.dart"))
+        self.assertEqual([(row["line"], row["rule"]) for row in report["findings"]], [(5, "skip-no-reason")])
 
     @unittest.skipUnless(HAS_AST, "needs ast-grep-py")
     def test_since_selects_individual_jvm_annotation_blocks(self):

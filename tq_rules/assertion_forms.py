@@ -7,6 +7,7 @@ instead of inventing one.
 """
 
 import ast
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from functools import cached_property
 
@@ -148,6 +149,8 @@ def token_checks(items, suffix):
 
 def called(node):
     return dotted_name(node.func) if isinstance(node, ast.Call) else ""
+
+
 def dotted_name(node):
     """Resolve a literal name without recursing through arbitrary expressions."""
     parts = []
@@ -190,16 +193,82 @@ def python_weak_call(node):
             and python_presence(ast.Compare(args[0], [operator()], [args[1]])))
 
 
-def python_checks(function, source):
+def check_name(node):
+    target = node.func
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    return target.id if isinstance(target, ast.Name) else ""
+
+
+def python_checks(function):
     pending = [function]
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Assert):
-            yield Check(tokens(ast.get_source_segment(source, node.test), ".py"), python_presence(node.test))
-        elif isinstance(node, ast.Call) and is_check(called(node).rsplit(".", 1)[-1]):
-            yield Check(tokens(ast.get_source_segment(source, node), ".py"), python_weak_call(node))
+        if isinstance(node, ast.Assert) or isinstance(node, ast.Call) and is_check(check_name(node)):
+            yield node
         else:
             pending.extend(ast.iter_child_nodes(node))
+
+
+def copied_reading(node, readings, results):
+    """AST operands ignore parentheses and omit the optional assertion message."""
+    if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.Is)):
+        left, right = node.left, node.comparators[0]
+    elif (isinstance(node, ast.Call) and check_name(node) in {"assertEqual", "assertEquals", "assertIs"}
+          and len(node.args) >= 2):
+        left, right = node.args[:2]
+    else:
+        return False
+    for supplied, actual in ((left, right), (right, left)):
+        if not isinstance(supplied, ast.Name) or supplied.id not in readings:
+            continue
+        while isinstance(actual, ast.Attribute):
+            actual = actual.value
+        if isinstance(actual, ast.Name) and readings[supplied.id] in results.get(actual.id, ()):
+            return True
+    return False
+
+
+def python_clock(function, checks):
+    """Track the particular reading passed to a call, expiring either name on reassignment."""
+    readings, results = {}, {}
+    writes = {}
+    for node in ast.walk(function):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            writes.setdefault(node, None)
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name) and isinstance(node.value, ast.Call):
+                    writes[target] = node.value
+    for node in sorted([*writes, *checks], key=lambda entry: (entry.lineno, entry.col_offset)):
+        if node in writes:
+            value = writes[node]
+            readings.pop(node.id, None)
+            results.pop(node.id, None)
+            if value is not None:
+                if named(called(value), CLOCKS):
+                    readings[node.id] = value
+                elif readings:
+                    args = [*value.args, *(kw.value for kw in value.keywords)]
+                    results[node.id] = {readings[arg.id] for arg in args
+                                        if isinstance(arg, ast.Name) and arg.id in readings}
+            continue
+        if isinstance(node, ast.Assert):
+            node = node.test
+        elif check_name(node) == "assertTrue" and node.args:
+            node = node.args[0]
+        pending = [node]
+        while pending:
+            part = pending.pop()
+            if isinstance(part, ast.BoolOp) and isinstance(part.op, ast.And):
+                pending.extend(part.values)
+            elif not copied_reading(part, readings, results):
+                for expr in ast.walk(part):
+                    if isinstance(expr, ast.Name) and expr.id in readings:
+                        return True
+                    if isinstance(expr, ast.Call) and named(called(expr), CLOCKS):
+                        return True
+    return False
 
 
 def reads_clock(call, suffix):
@@ -217,32 +286,41 @@ def sleeps(call, suffix):
                for index, token in enumerate(call.args[0] if call.args else ()))
 
 
-def clock_variable(items, call):
-    """The name a clock reading is assigned to, past `new` and a type annotation."""
-    index = call.first - 1
-    if index >= 0 and code(items[index]) == "new":
-        index -= 1
-    if index < 1 or code(items[index]) != "=" or items[index - 1].kind != "word":
-        return None
-    if index >= 3 and code(items[index - 2]) == ":" and items[index - 3].kind == "word":
-        index -= 2
-    return items[index - 1].text
-
-
-def input_results(items):
-    """Associate supplied arguments with the named result of that particular call."""
-    results = {}
-    for call in calls(items):
-        result = clock_variable(items, call)
-        if result is None:
+def token_inputs(items, entries, checks, suffix):
+    """Advance assignments only up to each check, so an earlier or later value cannot excuse it."""
+    by_start = {call.first: call for call in entries}
+    inputs = {}
+    by_token = {check.items[0]: check for check in checks}
+    for index, token in enumerate(items):
+        if token in by_token:
+            yield by_token[token], inputs
+        if not index or code(token) != "=" or items[index - 1].kind != "word":
             continue
+        target = index - 1
+        if target >= 2 and code(items[target - 1]) == ":" and items[target - 2].kind == "word":
+            target -= 2
+        if target and code(items[target - 1]) == ".":
+            continue
+        name = items[target].text
+        inputs.pop(name, None)
+        for results in inputs.values():
+            results.discard(name)
+        start = index + 1
+        if start < len(items) and code(items[start]) == "new":
+            start += 1
+        call = by_start.get(start)
+        if call is None:
+            continue
+        if reads_clock(call, suffix):
+            inputs[name] = set()
         for arg in call.args:
             if len(arg) == 3 and code(arg[1]) in {":", "="}:
                 arg = arg[2:]
-            if len(arg) == 1 and arg[0].kind == "word":
-                results.setdefault(arg[0].text, set()).add(result)
-    return results
-def exact_input_check(items, variable, results):
+            if len(arg) == 1 and code(arg[0]) in inputs:
+                inputs[arg[0].text].add(name)
+
+
+def exact_input_check(items, variable, results, suffix):
     """Exempt only exact comparisons between a supplied reading and that call's result."""
     if any(code(token) in {"<", ">", "<=", ">=", "and", "or", "&&", "||"} for token in items):
         return False
@@ -252,7 +330,13 @@ def exact_input_check(items, variable, results):
     for call in entries:
         if call.method in {"expect", "assertEqual", "assertEquals", "assert_eq", "EXPECT_EQ", "ASSERT_EQ"}:
             if len(call.args) == 2:
-                comparisons.append(call.args)
+                left, right = call.args
+                if suffix == ".dart" and call.method == "expect":
+                    matcher = next(calls(right), None)
+                    if (matcher and matcher.name == "equals" and matcher.first == 0
+                            and matcher.end == len(right) - 1 and len(matcher.args) == 1):
+                        right = matcher.args[0]
+                comparisons.append((left, right))
             elif call.method == "expect" and len(call.args) == 1:
                 comparisons.extend([call.args[0], matcher.args[0]] for matcher in entries
                                    if matcher.method in {"toBe", "toEqual", "toStrictEqual"}
@@ -283,25 +367,25 @@ def fakes(items):
     return found
 
 
-def real_time(items, checks, suffix, faked):
+def real_time(items, checks, suffix, faked, *, function=None, tokio_sleeps=()):
     entries = list(calls(items))
     for call in entries:
-        async_timer = (suffix == ".rs" and named(call.name, {"time::sleep"})
+        async_timer = (suffix == ".rs" and (named(call.name, {"time::sleep"}) or items[call.first] in tokio_sleeps)
                        or suffix in {".kt", ".kts"} and call.name == "delay")
         if sleeps(call, suffix) and not ("timer" in faked or async_timer and "async-timer" in faked):
             return True
     if "clock" in faked:
         return False
-    variables = {clock_variable(items, call) for call in entries if reads_clock(call, suffix)} - {None}
-    inputs = input_results(items)
-    for check in checks:
+    if function is not None:
+        return python_clock(function, checks)
+    for check, inputs in token_inputs(items, entries, checks, suffix):
         if any(reads_clock(call, suffix) for call in calls(check.items)):
             return True
         for index, token in enumerate(check.items):
             member = index and code(check.items[index - 1]) == "."
             label = index + 1 < len(check.items) and code(check.items[index + 1]) == ":"
-            if (token.kind == "word" and token.text in variables and not member and not label
-                    and not exact_input_check(check.items, token.text, inputs.get(token.text, set()))):
+            if (token.kind == "word" and token.text in inputs and not member and not label
+                    and not exact_input_check(check.items, token.text, inputs[token.text], suffix)):
                 return True
     return False
 
@@ -325,6 +409,13 @@ def python_skips(tree):
                and any(isinstance(target, ast.Name) and target.id == "pytestmark"
                        for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))
                for value in ast.walk(node.value)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and called(node) == "pytest.param":
+            for keyword in node.keywords:
+                if keyword.arg == "marks":
+                    value = keyword.value
+                    marks_list = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+                    applied.update(map(id, marks_list))
     raised = {id(node.exc) for node in ast.walk(tree) if isinstance(node, ast.Raise)}
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Name, ast.Attribute, ast.Call)) or id(node) in functions:
@@ -392,9 +483,10 @@ def ecmascript_skips(items):
 
 def dart_skips(items, registrations=None):
     for call in calls(items):
-        if (call.method in TESTS | SUITES and registers(call)
-                and (registrations is None or (call.first, call.end) in registrations)
-                and (option := blank_option(call.args))):
+        start = items[call.first]
+        declared = ((start.line, start.column) in registrations if registrations is not None
+                    else call.name in TESTS | SUITES and registers(call))
+        if declared and (option := blank_option(call.args)):
             yield option.line
         if call.name == "Skip" and call.first and code(items[call.first - 1]) == "@" and (
                 not call.args or blank(call.args[0][0])):
@@ -470,8 +562,7 @@ class AssertionForms:
             return []
         names = TESTS | DISABLED_TESTS
         return [(call.first, call.end) for call in calls(self.items)
-                if (call.method in names or call.name.split(".")[0] in names)
-                and (self.suffix != ".dart" or registers(call))]
+                if call.method in names or call.name.split(".")[0] in names]
 
     def span(self, test):
         """Inclusive token range of a test: its registration when it has one, else its own source."""
@@ -530,38 +621,61 @@ class AssertionForms:
             block = next((index for index in opened if code(items[index]) == "{"), None)
             yield found, block or 0, len(items) if block is None else closing(items, block) or len(items)
 
+    @cached_property
+    def token_lines(self):
+        return [token.line for token in self.items]
+
+    @cached_property
+    def tokio_sleeps(self):
+        """Resolve explicit sleep imports in the block that owns each bare call."""
+        if self.suffix != ".rs":
+            return set()
+        imports, bare = {}, {}
+        blocks = [None]
+        for index, token in enumerate(self.items):
+            if code(token) == "{":
+                blocks.append(index)
+            elif code(token) == "}" and len(blocks) > 1:
+                blocks.pop()
+            elif code(token) == "use":
+                path = joined(self.items[index + 1:index + 7])
+                if path in {"tokio::time::sleep;", "std::thread::sleep;"}:
+                    imports[blocks[-1]] = path == "tokio::time::sleep;"
+            elif code(token) == "sleep" and (not index or code(self.items[index - 1]) != "::"):
+                bare[token] = tuple(reversed(blocks))
+        return {token for token, scopes in bare.items()
+                if next((imports[block] for block in scopes if block in imports), False)}
+
     def python_items(self, node):
         first = min([node.lineno, *(entry.lineno for entry in getattr(node, "decorator_list", ()))])
-        return [token for token in self.items if first <= token.line <= node.end_lineno]
+        return self.items[bisect_left(self.token_lines, first):bisect_right(self.token_lines, node.end_lineno)]
+
     def hits(self, tests):
         """Yield `(line, rule)` for each finding in the file."""
         for test in tests:
+            function = None
             if self.suffix == ".py":
                 function = self.functions.get(test.line)
                 if function is None:
                     continue
                 items = self.python_items(function)
-                checks = list(python_checks(function, self.text))
+                checks = list(python_checks(function))
+                weak = all(python_presence(node.test) if isinstance(node, ast.Assert) else python_weak_call(node)
+                           for node in checks)
                 start = test.line
             else:
                 start, end = self.span(test)
                 items = self.items[start:end + 1]
                 checks = token_checks(items, self.suffix)
-            if checks and all(check.weak for check in checks):
+                weak = all(check.weak for check in checks)
+            if checks and weak:
                 yield test.line, "type-only-assert"
             faked = fakes(items).union(*(kinds for kinds, first, last in self.shared_fakes if first <= start <= last))
-            if real_time(items, checks, self.suffix, faked):
+            if real_time(items, checks, self.suffix, faked, function=function, tokio_sleeps=self.tokio_sleeps):
                 yield test.line, "real-time"
         if tests:
             if self.suffix == ".dart":
-                registrations = {self.span(test) for test in tests}
-                lines = {line for test in tests for line in test.ancestor_group_lines}
-                # Groups own registrations too, but never a similarly named method in a test body.
-                registrations.update((call.first, call.end) for call in calls(self.items)
-                                     if call.method in SUITES and registers(call)
-                                     and self.items[call.first].line in lines
-                                     and any(call.first <= start <= end <= call.end
-                                             for start, end in registrations))
+                registrations = {site for test in tests for site in test.registration_sites}
                 skipped = dart_skips(self.items, registrations)
             else:
                 skipped = python_skips(self.tree) if self.suffix == ".py" else skips(self.items, self.suffix)
@@ -570,6 +684,13 @@ class AssertionForms:
 
     def with_registrations(self, tests):
         """Widen each test to its whole registration, where `skip:` can follow the callback."""
+        if self.suffix == ".dart":
+            # Selecting the gap between a named callback and its call would include unrelated tests.
+            spans = {(self.items[start].line, self.items[start].column): self.items[end].line
+                     for start, end in self.registrations}
+            return [replace(test, start=test.line, end=spans[test.registration_sites[0]])
+                    if test.registration_sites and test.registration_sites[0] in spans else test
+                    for test in tests]
         widened = []
         for test in tests:
             start, end = self.span(test) if self.registrations else (0, -1)

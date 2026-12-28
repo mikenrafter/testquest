@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import unittest
 
 import test_tq as contract
 
@@ -30,6 +31,31 @@ class InstallReview(contract.TqCase):
                                       for row in report["findings"]],
                                      [("a_probe.py", line, rule) for line, rule in wanted]
                                      + [("b_control.py", 2, "const-truth")])
+
+    @unittest.skipUnless(contract.importlib.util.find_spec("ast_grep_py"), "needs ast-grep-py")
+    def test_since_excludes_unselected_advisory_parse_errors(self):
+        # why: a clean Git selection must pass even when the two Python parsers disagree elsewhere.
+        # catches: attaching unselected parse errors or losing errors and sibling findings on full scans.
+        self.git("init", "-q")
+        self.write("test_control.py", "def test_control():\n    assert read() == 4\n")
+        self.commit("base")
+        self.write(".git/info/exclude", "test_stale.py\n")
+        self.write("test_stale.py", "def test_x():\n    a = 01\n    assert a == 1\n")
+
+        def rows(*args, code):
+            report = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", *args, code=(code,)))
+            return [(row["path"], row["line"], row["rule"]) for row in report["findings"]]
+
+        self.assertEqual(rows("--since", "HEAD", code=0), [])
+        self.write("test_control.py", "def test_control():\n    assert True\n")
+        sibling = ("test_control.py", 2, "const-truth")
+        self.assertEqual(rows("--since", "HEAD", code=1), [sibling])
+        both = [sibling, ("test_stale.py", 2, "parse-error")]
+        self.assertEqual(rows(".", code=1), both)
+        self.write(".git/info/exclude", "")
+        self.assertEqual(rows("--since", "HEAD", code=1),
+                         [sibling, ("test_stale.py", 1, "missing-why"), ("test_stale.py", 2, "parse-error")])
+
     def test_deep_sources_are_advisory_and_scan_continues(self):
         # WHY: exceeding a parser's stack limit should preserve lint results from subsequent files.
         # catches: aborting the scan or treating valid deep source as a syntax error.
@@ -278,6 +304,7 @@ import ast
 import json
 from pathlib import Path
 import sys
+import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[1])

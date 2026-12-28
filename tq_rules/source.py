@@ -28,6 +28,8 @@ class Test:
     issue_messages: dict[tuple[int, str], str] | None = None
     disabled: bool = False
     ancestor_group_lines: tuple[int, ...] = ()
+    # Dart declaration, then its enclosing groups. A named callback can live elsewhere.
+    registration_sites: tuple[tuple[int, int], ...] = ()
 
     def owns(self, comment):
         return self.start <= comment.line <= self.end and comment.column >= self.column

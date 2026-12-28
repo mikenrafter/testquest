@@ -836,3 +836,100 @@ def test_case():
 == clean .ts
 test.todo("pending");
 test("case", () => { expect(load()).toEqual(4); });
+== skip-no-reason .py 2
+import pytest
+@pytest.mark.parametrize("x", [pytest.param(1, marks=pytest.mark.skip)])
+def test_case(x):
+    assert read() == x
+== skip-no-reason .py 2
+import pytest
+@pytest.mark.parametrize("x", [pytest.param(1, marks=pytest.mark.xfail())])
+def test_case(x):
+    assert read() == x
+== skip-no-reason .py 3,4
+import pytest
+@pytest.mark.parametrize("x", [
+    pytest.param(1, marks=[pytest.mark.slow, pytest.mark.skip]),
+    pytest.param(2, marks=(pytest.mark.xfail(),)),
+])
+def test_case(x):
+    assert read() == x
+== clean .py
+import pytest
+@pytest.mark.parametrize("x", [pytest.param(1, marks=pytest.mark.skip(reason="needs USB"))])
+def test_case(x):
+    assert read() == x
+== clean .py
+import pytest
+@pytest.mark.parametrize("x", [pytest.param(pytest.mark.skip, marks=pytest.mark.slow)])
+def test_case(x):
+    assert read() == x
+== clean .py
+n = time.time(); row = make(n); assert (row.stamp) == (n)
+== clean .py
+n = time.time(); row = make(n); assert isinstance(row, Record) and row.stamp == n and row.id == 4
+== real-time .py 1
+n = time.time(); row = make(n); assert row.stamp == n and load().stamp <= n
+== real-time .py 1
+n = time.time(); row = make(n); assert row.stamp == n and load().stamp == time.time()
+== clean .py
+import unittest, time
+class TestCopy(unittest.TestCase):
+    def test_case(self):
+        n = time.time()
+        row = make(at=n)
+        self.assertEqual(row.stamp, n, "copied")
+        self.assertEqual(n, row.stamp, msg="copied")
+        self.assertTrue(row.stamp == n, "copied")
+== real-time .py 1
+n = time.time(); row = make(n); row = load(); assert row.stamp == n
+== real-time .py 1
+n = time.time(); row = make(n); n = time.time(); assert row.stamp == n
+== clean .py
+n = time.time(); row = make(n); assert row.stamp == n; row = load()
+== real-time .py 1
+n = time.time(); assert row.stamp == n; row = make(n)
+== clean .py
+n = time.time(); n = 4; assert load().stamp == n
+== real-time .py 2
+import unittest, time
+def test_case():
+    unittest.TestCase().assertLess(time.time(), cutoff)
+== real-time .py 2
+import time
+def test_case():
+    cases[0].assertLess(time.time(), cutoff)
+== clean .py
+cases[0].record(time.time()); assert read() == 4
+== real-time .py 1
+def test_case():
+    label = "é🌲"; assert (time.time()
+                          < cutoff)
+== clean .dart
+final n = DateTime.now(); final row = make(n); expect(row.stamp, equals(n));
+== real-time .dart 2
+final n = DateTime.now(); final row = make(n); expect(load().stamp, equals(n));
+== clean .rs
+use tokio::time::sleep;
+use std::time::Duration;
+#[tokio::test(start_paused = true)]
+async fn case() { sleep(Duration::from_millis(20)).await; assert_eq!(load(), 4); }
+== real-time .rs 4
+use tokio::time::sleep;
+use std::time::Duration;
+#[tokio::test(start_paused = false)]
+async fn case() { sleep(Duration::from_millis(20)).await; assert_eq!(load(), 4); }
+== real-time .rs 4
+use std::thread::sleep;
+use std::time::Duration;
+#[tokio::test(start_paused = true)]
+async fn case() { sleep(Duration::from_millis(20)); assert_eq!(load(), 4); }
+== real-time .rs 4
+mod other { use tokio::time::sleep; }
+use std::thread::sleep;
+#[tokio::test(start_paused = true)]
+async fn case() { sleep(Duration::from_millis(20)); assert_eq!(load(), 4); }
+== real-time .dart 2
+final n = DateTime.now(); var row = make(n); row = load(); expect(row.stamp, equals(n));
+== real-time .ts 1
+let n = Date.now(); const row = make(n); n = Date.now(); expect(row.stamp).toBe(n);
