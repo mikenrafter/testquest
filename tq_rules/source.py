@@ -1,6 +1,7 @@
 from contextvars import ContextVar
 from collections import defaultdict
 from dataclasses import dataclass, field
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -179,6 +180,19 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                     JVM_SCAN_CONTEXT.get()["boundary"] = index_root
                 parsed = parse(source, path, scan_root=root,
                                collection_controls=controls, inventory=inventory)
+                if (parser is not None and path.suffix == ".py" and any("0" + digit in source for digit in "0123456789_")
+                        and importlib.util.find_spec("ast_grep_py") is not None):
+                    # Tree-sitter accepts decimal leading zeroes which Python rejects.
+                    from .ast_grep import Syntax, line, query
+
+                    tree = Syntax.parse(source, "python")
+                    for node in query(tree.root, "integer"):
+                        digits = node.text().replace("_", "")
+                        if (len(digits) > 1 and digits.startswith("0") and digits.isascii()
+                                and digits.isdecimal() and any(digit != "0" for digit in digits)):
+                            errors.append(finding(path, line(node), "parse-error",
+                                                  "Cannot parse: leading zeros in decimal integer literals"))
+                            break
             except (RecursionError, MemoryError):
                 errors.append(finding(path, 1, "too-deep",
                                       "advisory: Scan skipped after exceeding parser limits.", "advisory"))

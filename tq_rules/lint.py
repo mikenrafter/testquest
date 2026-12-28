@@ -454,8 +454,10 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
                                        "advisory: Scan skipped after exceeding parser limits.", "advisory"))
             forms = None
         except (SyntaxError, ValueError, UnicodeDecodeError) as error:
-            scan_errors.append(finding(path, getattr(error, "lineno", None) or 1, "parse-error",
-                                       f"Cannot parse: {error}"))
+            if not any(row["path"] == str(path) and row["rule"] == "parse-error" and row["level"] == "error"
+                       for row in rows + scan_errors):
+                scan_errors.append(finding(path, getattr(error, "lineno", None) or 1, "parse-error",
+                                           f"advisory: Assertion scan skipped: {error}", "advisory"))
             forms = None
         file_rows = []
         for line, name in sorted(issues):
@@ -495,7 +497,8 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
             if owners is not None:
                 owners[row["path"], row["line"]] = owner
 
-    fatal_errors = [row for row in scan_errors if Path(row["path"]).suffix not in {".kt", ".kts", ".java"}]
+    fatal_errors = [row for row in scan_errors if row["level"] != "advisory"
+                    and Path(row["path"]).suffix not in {".kt", ".kts", ".java"}]
     if owners is not None and fatal_errors:
         error = fatal_errors[0]
         raise ValueError(f'{error["path"]}:{error["line"]}: {error["message"]}')
