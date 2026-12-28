@@ -68,6 +68,8 @@ class InstallReview(contract.TqCase):
             'def test_template():  # why: rendering keeps its template value\n    value = t"<article>{load()}</article>"\n    assert value is not None\n',
             'def test_except():  # why: both errors keep the same recovery\n    try:\n        load()\n    except OSError, ValueError:\n'
             '        assert isinstance(load(), str)\n',
+            '# café\ndef test_template():  # why: rendering keeps its template value\n'
+            '    value = t"<article>{load()}</article>"\n    assert value is not None\n',
         )
         for source in sources:
             with self.subTest(source=source):
@@ -102,7 +104,14 @@ class InstallReview(contract.TqCase):
             with self.subTest(value=value):
                 self.write("test_mode.py", f"def test_mode():\n    mode = {value}\n    assert get_mode() == mode\n")
                 rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", "test_mode.py", code=(1,)))["findings"]
-                self.assertTrue(any(row["rule"] == "parse-error" and row["level"] == "error" for row in rows))
+                errors = [row for row in rows if row["rule"] == "parse-error" and row["level"] == "error"]
+                self.assertTrue(errors)
+                if value.startswith("t"):
+                    self.assertIn("leading zeros", errors[0]["message"])
+        for newer in ('value = t"{load()}"', 'try:\n        load()\n    except OSError, ValueError:\n        pass'):
+            self.write("test_mode.py", "def test_mode():\n    " + newer + "\n    bad = 1_\n    assert get_mode() == bad\n")
+            rows = json.loads(self.tq("lint", "--engine", "ast-grep", "--json", "test_mode.py", code=(1,)))["findings"]
+            self.assertTrue(any(row["rule"] == "parse-error" and row["level"] == "error" for row in rows))
         self.write("test_mode.py", "def test_mode():\n    mode = 01j\n    assert get_mode() == mode\n")
         self.tq("lint", "--engine", "ast-grep", "test_mode.py")
 

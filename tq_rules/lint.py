@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import ast
 from itertools import groupby
 import re
 
@@ -386,6 +387,42 @@ def apply_suppressions(rows, allows):
                 break
 
 
+def newer_python_syntax(path, original):
+    """Validate supported newer syntax after translating it for the host reader."""
+    if Path(path).suffix != ".py" or not isinstance(original, SyntaxError):
+        return False, original
+    try:
+        from .ast_grep import Syntax, query
+        text = Path(path).read_text(encoding="utf-8")
+        data = text
+        tree = Syntax.parse(text, "python")
+        edits = []
+        for node in query(tree.root, "string_start"):
+            prefix = node.text()
+            quote = min((i for i, char in enumerate(prefix) if char in "\"'"), default=len(prefix))
+            head = prefix[:quote]
+            if "t" in head.lower():
+                replacement = ''.join('f' if c == 't' else 'F' if c == 'T' else c for c in head) + prefix[quote:]
+                edits.append((node.range().start.index, node.range().end.index, replacement))
+        for node in query(tree.root, "except_clause"):
+            header = node.text().split(":", 1)[0]
+            if header.startswith("except ") and "," in header and " as " not in header:
+                value = header[len("except "):].strip()
+                if not value.startswith("("):
+                    start = node.range().start.index
+                    edits.append((start, start + len(header), "except (" + value + ")"))
+        if not edits:
+            return False, original
+        for start, end, replacement in sorted(edits, reverse=True):
+            data = data[:start] + replacement + data[end:]
+        ast.parse(data)
+        return True, original
+    except SyntaxError as error:
+        return False, error
+    except (ImportError, OSError, UnicodeError, ValueError, RecursionError, MemoryError):
+        return False, original
+
+
 def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
     """Scan with one parser and keep suppressed matches alongside visible findings.
 
@@ -456,8 +493,11 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
         except (SyntaxError, ValueError, UnicodeDecodeError) as error:
             if not any(row["path"] == str(path) and row["rule"] == "parse-error" and row["level"] == "error"
                        for row in rows + scan_errors):
-                scan_errors.append(finding(path, getattr(error, "lineno", None) or 1, "parse-error",
-                                           f"advisory: Assertion scan skipped: {error}", "advisory"))
+                advisory, diagnostic = newer_python_syntax(path, error)
+                message = (f"advisory: Assertion scan skipped: {diagnostic}" if advisory
+                           else f"Cannot parse: {diagnostic}")
+                scan_errors.append(finding(path, getattr(diagnostic, "lineno", None) or 1, "parse-error",
+                                           message, "advisory" if advisory else "error"))
             forms = None
         file_rows = []
         for line, name in sorted(issues):
