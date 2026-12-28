@@ -15,11 +15,20 @@
         version = "0.51.4";
         src = ast-grep;
         cargoHash = "sha256-O97jE3GbRtG6tLRp1TAn+mc3KFfGsYu1C5l93iUPrOI=";
-        cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
-          name = "ast-grep-${version}";
-          inherit src;
-          hash = cargoHash;
-        };
+        # The 0.3.0 Dart crate contains a misspelled generated symbol. Both the CLI
+        # and Python binding inherit this vendor tree, so repair it once here.
+        cargoDeps = pkgs.runCommand "ast-grep-${version}-vendor-dart-fix" {
+          vendor = pkgs.rustPlatform.fetchCargoVendor {
+            name = "ast-grep-${version}";
+            inherit src;
+            hash = cargoHash;
+          };
+        } ''
+          cp -R "$vendor" "$out"
+          chmod -R u+w "$out"
+          substituteInPlace "$out/source-registry-0/tree-sitter-dart-0.3.0/src/parser.c" \
+            --replace-fail sym_postfix_expressIon sym_postfix_expression
+        '';
         meta = old.meta // {
           changelog = "https://github.com/ast-grep/ast-grep/releases/tag/0.51.4";
         };
