@@ -234,6 +234,27 @@ void main() {
         self.assertEqual([(row["line"], row["rule"]) for row in report["findings"]], [(5, "skip-no-reason")])
 
     @unittest.skipUnless(HAS_AST, "needs ast-grep-py")
+    def test_jvm_body_spans_preserve_positive_controls_and_assertion_checks(self):
+        # why: declaration annotations must not replace the body span used by other checks.
+        # catches: losing a positive control or counting a Java method name as an assertion.
+        self.write("CaseTest.kt", "import kotlin.test.*\nclass CaseTest {\n"
+                   "    private fun openSession() = Session()\n    @Test\n"
+                   "    // why: Positive control. The default session is valid.\n"
+                   "    fun valid() { openSession().close() }\n    @Test\n"
+                   "    fun invalid() { assertFailsWith<IllegalArgumentException> { openSession() } }\n}\n")
+        self.write("ChecksTest.java", JUNIT + "class ChecksTest {\n"
+                   "  @Test void checkPort() { assertNotNull(load()); }\n"
+                   "  @Test void port() { assertNotNull(load()); }\n}\n")
+        for engine in ("legacy", "ast-grep"):
+            with self.subTest(engine=engine, language="kotlin"):
+                rows = json.loads(self.tq("lint", "--engine", engine, "--json", "CaseTest.kt"))["findings"]
+                self.assertEqual([(row["line"], row["rule"]) for row in rows], [(4, "no-crash")])
+            with self.subTest(engine=engine, language="java"):
+                rows = json.loads(self.tq("lint", "--engine", engine, "--json", "ChecksTest.java"))["findings"]
+                self.assertEqual([(row["line"], row["rule"]) for row in rows],
+                                 [(4, "type-only-assert"), (5, "type-only-assert")])
+
+    @unittest.skipUnless(HAS_AST, "needs ast-grep-py")
     def test_jvm_notes_above_the_annotation_block_stay_owned(self):
         # why: a method's evidence belongs above its whole annotation block.
         # catches: starting at @Test and losing notes above @Deprecated or @Suppress.
