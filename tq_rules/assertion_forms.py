@@ -64,10 +64,26 @@ def ends_with(items, *texts):
     return len(items) > len(texts) and [code(token) for token in items[-len(texts):]] == list(texts)
 
 
-def presence(items):
-    """Whether a condition holds for every non-empty or non-null value."""
+def ungroup(items):
     while items and code(items[0]) == "(" and closing(items, 0) == len(items) - 1:
         items = items[1:-1]
+    return items
+
+
+def typeof_check(items, expected):
+    items, expected = ungroup(items), ungroup(expected)
+    operators = {"&&", "||", "??", "===", "!==", "==", "!=", ">=", "<=", ">", "<",
+                 "instanceof", "in", "?", "+", "-", "*", "/", "%", "**", "&", "|", "^",
+                 "<<", ">>", ">>>", "=", ","}
+    types = {"undefined", "object", "boolean", "number", "bigint", "string", "symbol", "function"}
+    return (len(items) > 1 and code(items[0]) == "typeof" and len(split(items, operators)) == 1
+            and len(expected) == 1 and expected[0].kind == "string"
+            and expected[0].text[1:-1] in types)
+
+
+def presence(items):
+    """Whether a condition holds for every non-empty or non-null value."""
+    items = ungroup(items)
     conjuncts = split(items, {"&&"})
     if len(conjuncts) > 1:
         return all(map(presence, conjuncts))
@@ -79,7 +95,7 @@ def presence(items):
             continue
         left, right = sides
         if operator in {"===", "=="}:
-            return code(left[0]) == "typeof"
+            return typeof_check(left, right)
         if operator in {"!==", "!="}:
             return joined(left) in NULLS or joined(right) in NULLS
         if operator == "<":
@@ -108,9 +124,15 @@ def weak_call(call, tail):
     if method in {"expect", "assertThat"} and len(args) == 1:
         matcher = joined(tail)
         single = len(split(tail, {"."})) == 2
-        return (matcher in WEAK_TAILS or matcher in TRUE_TAILS and presence(args[0])
+        actual = ungroup(args[0])
+        predicates = {"&&", "||", "===", "!==", "==", "!=", ">=", "<=", ">", "<",
+                      "instanceof", "is", "in", "?"}
+        if matcher in TRUE_TAILS or matcher == ".toBeTruthy()" and (
+                len(split(actual, predicates)) > 1 or actual and code(actual[0]) == "!"):
+            return presence(actual)
+        return (matcher in WEAK_TAILS
                 or single and matcher.startswith((".toBeInstanceOf(", ".isInstanceOf("))
-                or single and matcher.startswith(".toBe(") and code(args[0][0]) == "typeof")
+                or len(tail) == 5 and matcher.startswith(".toBe(") and typeof_check(actual, tail[3:4]))
     return False
 
 

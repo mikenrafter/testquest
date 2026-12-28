@@ -103,6 +103,23 @@ class AssertionForms(TqCase):
                 checked += 1
         self.assertGreater(checked, 100)
 
+    def test_type_only_assert_warns_without_failing(self):
+        # why: keeping this rule advisory lets a type contract warn without failing the run.
+        # catches: restoring the rule at error level or counting advisory rows in the CLI exit.
+        self.write("test_type.py", """
+            def test_type():
+                # why: the loader returns a typed record.
+                # catches: the loader drops its record entirely.
+                assert isinstance(load(), dict)
+        """)
+        for engine in (["legacy", "ast-grep"] if HAS_AST else ["legacy"]):
+            with self.subTest(engine=engine):
+                output = self.tq("lint", "--engine", engine, "test_type.py")
+                self.assertIn("type-only-assert advisory:", output)
+                report = json.loads(self.tq("lint", "--json", "--engine", engine, "test_type.py"))
+                self.assertEqual([(row["rule"], row["level"]) for row in report["findings"]],
+                                 [("type-only-assert", "advisory")])
+
     def test_python_scan_indexes_tokens_once(self):
         # why: doubling independent tests must not double the number of whole-file scans.
         # catches: filtering all tokens per test or asking ast for a source prefix per assertion.

@@ -102,6 +102,24 @@ expect(load()).toBeGreaterThan(5);
 expect(typeof load()).toBe('string');
 == clean .ts
 expect(load()).toBe('string');
+== clean .ts
+expect(typeof load() === 'string' && load() === 'ok').toBe(true);
+== clean .ts
+expect(typeof load() === 'string' && load() === 'ok').toBeTruthy();
+== clean .ts
+expect(load() === 'ok').toBeTruthy();
+== clean .ts
+expect((typeof load() === 'string' && load() === 'ok')).toBeTruthy();
+== clean .ts
+expect(typeof load() === 'string' && load() === 'ok').toBe('string');
+== clean .ts
+expect(typeof load()).toBe(loadType());
+== clean .ts
+expect(typeof load()).toBe('ok');
+== type-only-assert .ts 1
+expect(typeof load() === 'string' && load() !== null).toBeTruthy();
+== type-only-assert .ts 1
+expect((typeof load())).toBe('string');
 == type-only-assert .ts 1
 expect(load() !== null).toBe(true);
 == clean .ts
