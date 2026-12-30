@@ -26,8 +26,12 @@
         } ''
           cp -R "$vendor" "$out"
           chmod -R u+w "$out"
-          substituteInPlace "$out/source-registry-0/tree-sitter-dart-0.3.0/src/parser.c" \
-            --replace-fail sym_postfix_expressIon sym_postfix_expression
+          parser="$out/source-registry-0/tree-sitter-dart-0.3.0/src/parser.c"
+          # Some nixpkgs vendor trees already carry the corrected symbol.
+          if grep -q sym_postfix_expressIon "$parser"; then
+            substituteInPlace "$parser" --replace-fail sym_postfix_expressIon sym_postfix_expression
+          fi
+          ! grep -q sym_postfix_expressIon "$parser"
         '';
         meta = old.meta // {
           changelog = "https://github.com/ast-grep/ast-grep/releases/tag/0.51.4";
