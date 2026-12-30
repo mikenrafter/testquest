@@ -288,6 +288,8 @@ class Registration:
     conditional: bool
     context_call: bool
     runs_effect: bool
+    line: int
+    each: bool
 
 
 class File:
@@ -912,7 +914,7 @@ class File:
         if title is None or callback is None and not ignored:
             return None
         return Registration(kind, title, callback, ignored, bool({"runIf", "skipIf"}.intersection(modifiers)),
-                            context_call, runs_effect)
+                            context_call, runs_effect, line(node), "each" in modifiers)
 
     def inventory(self):
         for node in query(self.syntax.root, "call_expression"):
@@ -936,11 +938,13 @@ class File:
             callback = registration.callback
             body = callback.field("body") if callback is not None else None
             span = (body or node).range()
-            sites = tuple(parent.title for parent in reversed(parents))
-            qualified = "::".join((*sites, registration.title))
+            sites = (*reversed(parents), registration)
+            qualified = "::".join(site.title for site in sites)
             test = Test(registration.title, registration.title, line(node), span.start.line + 1,
                         span.end.line + 1, span.start.column, qualified=qualified,
-                        span_columns=(span.start.column, span.end.column))
+                        span_columns=(span.start.column, span.end.column),
+                        ancestor_group_lines=tuple(parent.line for parent in parents if parent.kind in SUITES),
+                        title_parts=tuple((site.title, site.each) for site in sites))
             test.conditional = registration.conditional or any(parent.conditional for parent in parents)
             ignored = registration.ignored or any(parent.ignored for parent in parents)
             yield test, callback, ignored
@@ -1169,11 +1173,11 @@ def comments(syntax):
         start = syntax.source.rfind("\n", 0, loc.index) + 1
         standalone = not syntax.source[start:loc.index].strip()
         content = raw[2:-2] if raw.startswith("/*") else raw[2:]
-        for index, entry in enumerate(content.splitlines()):
+        # Keep block delimiters in the contiguous comment above a declaration.
+        for index, entry in enumerate(content.split("\n")):
             text = entry.strip().removeprefix("*").strip().removeprefix("#").strip()
-            if text:
-                yield Comment(loc.line + index + 1, loc.column if not index else len(entry) - len(entry.lstrip()),
-                              text, standalone or index > 0)
+            yield Comment(loc.line + index + 1, loc.column if not index else len(entry) - len(entry.lstrip()),
+                          text, standalone)
 
 
 def string_needle(node):

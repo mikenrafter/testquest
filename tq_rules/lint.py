@@ -443,7 +443,7 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
     includes_path = getattr(select, "includes_path", None)
     files = list(scan_paths(paths, rows, refine_guards=True, collection_controls=controls,
                             inventory=select is not None, parser=parser,
-                            include_dart=includes_path))
+                            include_dart=includes_path, include_ecmascript=quality is not None))
     if select is not None:
         # Selected rows need an owning test, and scan rows have none. Keep each error in a selected file.
         scan_errors.extend(row for row in rows

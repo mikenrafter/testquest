@@ -11,6 +11,7 @@ import tokenize
 
 from . import repo
 from .ast_grep_languages import EXTENDED_LANGUAGES, JVM_LANGUAGES
+from .quality_notes import annotations, notes_by_test
 from .removed_absence import RemovedNames
 from .source import scan_paths
 
@@ -143,7 +144,8 @@ def scan_blobs(repository, files, *, require_parse=True, parser=None, parse_erro
                 roots[output] = root
             errors = []
             for path, tests, comments in scan_paths(list(roots), errors, inventory=True, parser=parser,
-                                                    jvm_root=jvm_base, jvm_specifications=kotest_context):
+                                                    include_ecmascript=True, jvm_root=jvm_base,
+                                                    jvm_specifications=kotest_context):
                 if tests:
                     yield path.relative_to(roots[path]), tests, comments, read_source(path).splitlines()
             for row in errors:
@@ -257,11 +259,9 @@ def inventory(repository, files, *, require_parse=True, parse_errors=None, jvm_c
     versions = {}
     for path, tests, comments, lines in scan_blobs(repository, files, require_parse=require_parse,
                                                  parse_errors=parse_errors, jvm_context=jvm_context, kotest_context=kotest_context):
-        for test in tests:
+        for test, notes in notes_by_test(path, lines, tests, comments):
             name = f"{path}::{test.qualified}"
-            from .quality_notes import annotations
-
-            why, catches = annotations(lines, test, comments, path.suffix)
+            why, catches = annotations(notes)
             claim = next((match.group(1) for comment in comments if test.owns_inventory_comment(comment)
                           and (match := CLAIM.search(comment.text))), None)
             span = lines[test.start - 1:test.end]

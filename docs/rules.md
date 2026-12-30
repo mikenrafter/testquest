@@ -223,7 +223,7 @@ def test_parse_port():
 
 ### `missing-why`
 
-Flags a test born after the base supplied to `tq lint --since BASE` when it has no nonempty `why:` annotation. Applies to Python, Rust, Dart, Kotlin and Java, including untracked tests. Editing an older test does not make it new.
+Flags a test born after the base supplied to `tq lint --since BASE` when it has no nonempty `why:` annotation. Applies to Python, Rust, Dart, Kotlin, Java, TypeScript and JavaScript, including untracked tests. Editing an older test does not make it new.
 
 **Why it can pass on broken code.** A test with no stated contract can keep passing after its original purpose disappears.
 
@@ -242,11 +242,11 @@ def test_saved_revision():
     assert save_draft().revision == 37
 ```
 
-**Exemptions.** Place the rationale in the comment block directly above the definition or decorators, a Python docstring, or the first body lines. Dart group annotations cover descendant tests. Suppress at the test definition with `tq: allow missing-why REASON` when a reviewer can verify the exception.
+**Exemptions.** Place the rationale in the comment block directly above the definition or decorators, a Python docstring, or the first body lines. Notes above a Dart `group` or a TypeScript or JavaScript `describe` cover the tests inside it. Put notes for `test.each` above the table. Suppress at the test definition with `tq: allow missing-why REASON` when a reviewer can verify the exception.
 
 ### `missing-catches`
 
-Flags a surviving Python, Rust, Dart, Kotlin or Java test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
+Flags a surviving Python, Rust, Dart, Kotlin, Java, TypeScript or JavaScript test born in a commit whose last `Test-Phase:` trailer is `red` when its current annotations contain no nonempty `catches:` fault description.
 
 Annotations begin with case-sensitive `catches:` at the start of a comment's text or a Python docstring line. Mid-sentence mentions do not count. `tq catches` reads the same annotations.
 
@@ -305,7 +305,7 @@ def test_saved_revision():
 
 ### `launch-budget`
 
-Flags each unexplained Python, Rust, Dart, Kotlin or Java red-phase test after the twelfth surviving birth since the base. This is a count of test declarations across the selected history, not test executions or individual parameter values. Set a different positive cap with `--launch-budget N`. Births are ordered by first-parent commit order, then path and definition line. Parametrized tests and test declarations inside loops count once.
+Flags each unexplained Python, Rust, Dart, Kotlin, Java, TypeScript or JavaScript red-phase test after the twelfth surviving birth since the base. This is a count of test declarations across the selected history, not test executions or individual parameter values. Set a different positive cap with `--launch-budget N`. Births are ordered by first-parent commit order, then path and definition line. Parametrized tests and test declarations inside loops count once.
 
 **Why it can pass on broken code.** Many similar tests can exhaust review time while leaving the hardest failure paths untested.
 

@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 
 from . import catches, repo
@@ -83,6 +84,8 @@ class Runner:
         if path.suffix == ".py" and self.is_pytest:
             return f"{path}::{test.qualified}"
         if path.suffix in ECMASCRIPT_LANGUAGES:
+            if test.title_parts:
+                return " ".join(title for title, _ in test.title_parts)
             return test.qualified.replace("::", " ")
         return test.identifier
 
@@ -119,3 +122,52 @@ class Runner:
                 and re.search(assertion, output, re.MULTILINE)):
             return Run(classifier, "assertion", detail)
         return Run(classifier, "error", f"Exit {result.returncode}. {detail}".strip())
+
+
+def vitest_pattern(test):
+    """Match the entire title in both Vitest 3 (space) and 5 ( > )."""
+    parts = []
+    for title, each in test.title_parts:
+        if not each:
+            parts.append(re.escape(title))
+            continue
+        chunks = re.split(r"(%[%sdifjoO#$]|\$\w+(?:\.\w+)*)", title)
+        for index, chunk in enumerate(chunks):
+            if index % 2 == 0:
+                chunks[index] = re.escape(chunk)
+            elif chunk == "%%":
+                chunks[index] = "%"
+            elif chunk in {"%i", "%#", "%$"}:
+                chunks[index] = r"-?\d+"
+            else:
+                chunks[index] = ".*?"
+        parts.append("".join(chunks))
+    return "^" + r"(?: > | )".join(parts) + "$"
+
+
+def copy_node_modules(repository, directory):
+    """Keep the project's binary links local and give each run its own writable caches."""
+    packages = repository / "node_modules"
+    if not packages.is_dir():
+        return
+
+    copied = directory / "node_modules"
+    shutil.copytree(packages, copied, symlinks=True, ignore=shutil.ignore_patterns(".vite", ".vite-temp", ".cache"))
+    for link in copied.rglob("*"):
+        if link.is_symlink() and not link.resolve().is_relative_to(directory):
+            raise ValueError(f"Package link leaves the replay copy: {link.relative_to(directory)}")
+
+
+def run_ecmascript(directory, *, repository, command, path, test):
+    try:
+        if command is None:
+            # Vitest treats file filters as substrings. Anchor the path at this copy's root.
+            runner = Runner(shlex.join(["node_modules/.bin/vitest", "run", str(directory / path), "-t", "{test}"]))
+            selector = vitest_pattern(test)
+        else:
+            runner = Runner(command)
+            selector = runner.selector(path, test)
+        copy_node_modules(repository, directory)
+    except (ValueError, OSError) as error:
+        return Run("javascript", "error", str(error))
+    return runner.run(directory, path, selector)

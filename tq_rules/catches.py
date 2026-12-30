@@ -14,9 +14,9 @@ from time import monotonic
 from pathlib import Path
 
 from . import repo
-from .ast_grep_languages import C_LANGUAGES
+from .ast_grep_languages import C_LANGUAGES, ECMASCRIPT_LANGUAGES
 from .source import note_owners, scan_paths
-from .quality_notes import catches_notes, fault_note
+from .quality_notes import catches_notes, fault_note, notes_by_test
 
 
 TIMEOUT = 60
@@ -299,17 +299,18 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             notes = []
             jvm_files, jvm_tests = [], []
             for path, tests, comments in scan_paths([Path("."), *jvm_sources], errors, inventory=inventory, parser=parser,
-                                                    include_dart=may_hold_notes, kotest_root=base):
+                                                    include_dart=may_hold_notes, include_ecmascript=not inventory,
+                                                    kotest_root=base):
                 if path.suffix in {'.kt', '.kts', '.java'}:
                     jvm_files.append(path)
                     jvm_tests.extend((path, test) for test in tests)
-                if path.suffix in {'.py', '.dart', '.kt', '.kts', '.java'}:
+                if path.suffix in ECMASCRIPT_LANGUAGES or path.suffix in {'.py', '.dart', '.kt', '.kts', '.java'}:
                     lines = path.read_text(encoding="utf-8").splitlines()
-                    notes.extend((path, line, test.identifier, description, patch, test.qualified, test.body_hash)
-                                 for test in tests
-                                 for line, description, patch in catches_notes(lines, test, comments, path.suffix))
+                    notes.extend((path, line, test.identifier, description, patch, test)
+                                 for test, owned in notes_by_test(path, lines, tests, comments)
+                                 for line, description, patch in catches_notes(owned))
                 else:
-                    notes.extend((path, comment.line, test.identifier, *fault, test.qualified, test.body_hash)
+                    notes.extend((path, comment.line, test.identifier, *fault, test)
                                  for comment in comments if (fault := fault_note(comment.text)) is not None
                                  for test in note_owners(path, tests, comment, inventory=inventory))
         # Keep a named result for each unreadable replay dependency and continue with readable notes.
@@ -334,13 +335,20 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         derived_results = {}
         derived_base = None
         source_tree = tree_hash(base) if any(path.suffix == ".kt" and not patch
-                                             for path, _, _, _, patch, _, _ in notes) else None
-        for path, line, test, description, patch, qualified, body_hash in sorted(notes, key=lambda note: note[:4]):
+                                             for path, _, _, _, patch, _ in notes) else None
+        for path, line, test, description, patch, declaration in sorted(notes, key=lambda note: note[:4]):
+            qualified, body_hash = declaration.qualified, declaration.body_hash
             derived = None
             if patch:
                 is_c = path.suffix in C_LANGUAGES
                 if is_c and (build_template is None or command is None):
                     status, detail = "error", "C fault replay requires --build-cmd and a test executable in --cmd."
+                elif path.suffix in ECMASCRIPT_LANGUAGES:
+                    from .test_runner import run_ecmascript
+
+                    run_js = partial(run_ecmascript, repository=repository, command=command,
+                                     path=path, test=declaration)
+                    status, detail = replay(base, patch.strip(), [], temp, environment, run_test=run_js)
                 elif path.suffix in {".kt", ".kts", ".java"}:
                     from .test_runner import Runner
 

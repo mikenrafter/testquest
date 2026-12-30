@@ -1,6 +1,6 @@
 # testquest
 
-`tq` finds weak tests, replays the fault each test says it catches, and keeps a ledger of what the suite catches over time. History quality checks cover Python, Rust, Dart, Kotlin and Java.
+`tq` finds weak tests, replays the fault each test says it catches, and keeps a ledger of what the suite catches over time. History quality checks cover Python, Rust, Dart, Kotlin, Java, TypeScript and JavaScript.
 
 > Early. The rules were tuned on one corpus of 13 repositories. `tq log` does not yet record test runs, escaped bugs, or cost. Python fault replay defaults to `python3 -m unittest`; JVM pins and derived Kotlin notes use Gradle.
 
@@ -61,7 +61,7 @@ Without `ast-grep-py`, Python-only repositories still work under the default eng
 | `tq lint [--since REF] [paths ...]` | Scan supported tests for weak checks and fixtures |
 | `tq witness paths ...` | Find conditional checks without a witness test or coverage check |
 | `tq rules` | Print every rule, its level, and when suppression is allowed |
-| `tq catches [--repo PATH] [--worktree] [--cmd CMD]` | Apply each `# catches:` fault patch to a temporary copy of `HEAD` (`--worktree`: working tree) and run its test |
+| `tq catches [--repo PATH] [--worktree] [--cmd CMD]` | Apply each `# catches:` or `// catches:` fault patch to a temporary copy of `HEAD` (`--worktree`: working tree) and run its test. TypeScript and JavaScript tests run with the project's vitest unless `--cmd` names another runner |
 | `tq mutants check [--since BASE] [--cmd CMD]` | Replay pinned faults and record whether their named tests catch them |
 | `tq slice check N [--feature NAME] --base BASE --cmd CMD [--after-green]` | Gate changed tests on lint, test notes, and assertion failures or mutant kills |
 | `tq revert-check TEST (--mutant ID \| --revert COMMIT) --cmd CMD` | Verify one test fails with a fault and passes with HEAD restored |
@@ -72,6 +72,19 @@ Without `ast-grep-py`, Python-only repositories still work under the default eng
 `lint`, `witness`, `catches`, `risk`, `props`, `log lint`, and `log report` accept `--json`.
 
 The slice commands require `ast-grep-py`. [Slice checks and pinned mutants](docs/slices.md)
+
+### TypeScript and JavaScript tests
+
+Both lint engines read `why:` and `catches:` with `--since`. Put notes just
+above `test`, `it` or `test.each`, or inside the callback. Notes above
+`describe` apply to all tests in that group.
+
+For replay, add `[patch: PATH]` to the end of a `// catches:` note. Install
+Vitest in the project first. `tq catches` copies the repository's
+`node_modules` into each temporary test directory and runs the named test
+in its file. With another runner, include `{test}` in `--cmd`. It receives
+the full title, including group names, separated by spaces. A run that skips
+every test gives no verdict.
 
 ### C tests
 

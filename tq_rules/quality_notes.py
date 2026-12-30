@@ -1,7 +1,11 @@
-"""Rationale and fault annotations owned by Python, Dart and Rust test declarations."""
+"""Rationale and fault annotations owned by tests and their enclosing groups."""
 
 import ast
+from collections import defaultdict
 import textwrap
+
+from .ast_grep_languages import ECMASCRIPT_LANGUAGES, JVM_LANGUAGES
+from .source import note_owners
 
 
 def words(text):
@@ -18,16 +22,40 @@ def rationale(note):
     return None
 
 
-def owned_notes(lines, test, comments, suffix):
+def notes_by_test(path, lines, tests, comments):
+    """Attach declaration notes before assigning remaining comments to callbacks."""
+    suffix = path.suffix
+    preceding = {comment.line: comment for comment in comments if comment.standalone}
+    owned = defaultdict(list)
+    claimed = set()
+    for test in tests:
+        declaration = test.line if suffix in ECMASCRIPT_LANGUAGES or suffix in JVM_LANGUAGES else test.start
+        for site in dict.fromkeys((declaration, *test.ancestor_group_lines)):
+            previous = site - 1
+            while previous in preceding:
+                comment = preceding[previous]
+                owned[id(test)].append((comment.line, comment.text))
+                claimed.add(comment)
+                previous -= 1
+
+    if suffix in ECMASCRIPT_LANGUAGES:
+        # A test can register another test. Only the innermost callback owns a body note.
+        for comment in comments:
+            if comment not in claimed:
+                for test in note_owners(path, tests, comment):
+                    owned[id(test)].append((comment.line, comment.text))
+        for test in tests:
+            yield test, owned[id(test)]
+    else:
+        for test in tests:
+            yield test, owned_notes(lines, test, comments, suffix, owned[id(test)])
+
+
+def owned_notes(lines, test, comments, suffix, preceding):
     owned = [(comment.line, comment.text) for comment in comments
              if test.owns_inventory_comment(comment)
-             or suffix in {'.kt', '.kts', '.java'} and test.line <= comment.line < test.start]
-    preceding = {comment.line: comment for comment in comments if comment.standalone}
-    previous = (test.line if suffix in {'.kt', '.kts', '.java'} else test.start) - 1
-    while previous in preceding:
-        comment = preceding[previous]
-        owned.append((comment.line, comment.text))
-        previous -= 1
+             or suffix in JVM_LANGUAGES and test.line <= comment.line < test.start]
+    owned.extend(preceding)
     if suffix == '.py':
         try:
             tree = ast.parse(textwrap.dedent('\n'.join(lines[test.start - 1:test.end])))
@@ -39,13 +67,6 @@ def owned_notes(lines, test, comments, suffix):
                              for offset, line in enumerate(node.value.splitlines()))
         except (SyntaxError, StopIteration):
             pass
-    elif suffix == '.dart':
-        for group_line in test.ancestor_group_lines:
-            previous = group_line - 2
-            while previous + 1 in preceding:
-                comment = preceding[previous + 1]
-                owned.append((comment.line, comment.text))
-                previous -= 1
     return owned
 
 
@@ -65,14 +86,13 @@ def fault_note(note):
     return " ".join(description.split()), patch
 
 
-def catches_notes(lines, test, comments, suffix):
-    return [(line, *fault) for line, note in owned_notes(lines, test, comments, suffix)
+def catches_notes(owned):
+    return [(line, *fault) for line, note in owned
             if (fault := fault_note(note)) is not None]
 
 
-def annotations(lines, test, comments, suffix):
-    owned = owned_notes(lines, test, comments, suffix)
+def annotations(owned):
     why = tuple(reason for _, note in owned if (reason := rationale(note)) is not None)
     catches = tuple(description + (f" [patch: {patch}]" if patch else "")
-                    for _, description, patch in catches_notes(lines, test, comments, suffix))
+                    for _, description, patch in catches_notes(owned))
     return why, catches

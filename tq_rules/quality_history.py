@@ -3,11 +3,12 @@
 from pathlib import Path
 
 from . import history, repo
-from .quality_notes import annotations, words
+from .ast_grep_languages import ECMASCRIPT_LANGUAGES
+from .quality_notes import annotations, notes_by_test, words
 from .rules import RULES
 from .source import finding
 
-QUALITY_SUFFIXES = frozenset({'.py', '.dart', '.rs', '.kt', '.kts', '.java'})
+QUALITY_SUFFIXES = frozenset({'.py', '.dart', '.rs', '.kt', '.kts', '.java', *ECMASCRIPT_LANGUAGES})
 
 RULE_NAMES = ('missing-why', 'missing-catches', 'launch-budget')
 
@@ -101,9 +102,9 @@ class QualityHistory:
                                 for rule in RULE_NAMES)
         lines = history.read_source(path).splitlines()
         rows = []
-        for test in tests:
+        for test, notes in notes_by_test(path, lines, tests, comments):
             identity = f'{relative}::{test.qualified}'
-            why, catches = annotations(lines, test, comments, relative.suffix)
+            why, catches = annotations(notes)
             birth = self.births.get(identity)
             if birth is None and relative in self.selection.supported_replacements:
                 birth = (0, "red")

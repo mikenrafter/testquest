@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tokenize
 
-from .ast_grep_languages import EXTENDED_LANGUAGES, ECMASCRIPT_OUTPUT
+from .ast_grep_languages import ECMASCRIPT_LANGUAGES, ECMASCRIPT_OUTPUT, EXTENDED_LANGUAGES
 from .source_types import Comment
 
 
@@ -35,6 +35,8 @@ class Test:
     ancestor_group_lines: tuple[int, ...] = ()
     # Dart declaration, then its enclosing groups. A named callback can live elsewhere.
     registration_sites: tuple[tuple[int, int], ...] = ()
+    # Full ECMAScript title and whether each component came from an .each table.
+    title_parts: tuple[tuple[str, bool], ...] = ()
 
     def owns(self, comment):
         return self.start <= comment.line <= self.end and comment.column >= self.column
@@ -96,7 +98,7 @@ RUST_PARSER_UNAVAILABLE = "Rust analysis, including source-reading and removed-a
 
 
 def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None, inventory=False, parser=None,
-               include_dart=None, jvm_root=None, kotest_root=None, jvm_specifications=None):
+               include_dart=None, include_ecmascript=False, jvm_root=None, kotest_root=None, jvm_specifications=None):
     """Yield parsed files and append a diagnostic for each skipped file."""
     if parser is None:
         from . import python
@@ -106,6 +108,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
     legacy_suffixes = {".py", ".rs"}
     suffixes = (legacy_suffixes | EXTENDED_LANGUAGES.keys() if parser
                 else legacy_suffixes | {".dart", ".kt", ".kts", ".java"})
+    if include_ecmascript:
+        suffixes |= ECMASCRIPT_LANGUAGES.keys()
     for item in inputs:
         path = Path(item)
         if not path.exists():
@@ -171,7 +175,8 @@ def scan_paths(inputs, errors, *, refine_guards=False, collection_controls=None,
                                 ("Dart analysis requires ast-grep-py and TQ_DART_GRAMMAR."
                                  if path.suffix == ".dart" else
                                  "JVM analysis requires ast-grep-py." if path.suffix in {".kt", ".kts", ".java"}
-                                 else RUST_PARSER_UNAVAILABLE),
+                                 else "TypeScript and JavaScript analysis requires ast-grep-py."
+                                 if path.suffix in ECMASCRIPT_LANGUAGES else RUST_PARSER_UNAVAILABLE),
                             ))
                             continue
                     source = path.read_text(encoding="utf-8")
