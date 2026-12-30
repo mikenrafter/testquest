@@ -15,8 +15,8 @@
         version = "0.51.4";
         src = ast-grep;
         cargoHash = "sha256-O97jE3GbRtG6tLRp1TAn+mc3KFfGsYu1C5l93iUPrOI=";
-        # The 0.3.0 Dart crate contains a misspelled generated symbol. Both the CLI
-        # and Python binding inherit this vendor tree, so repair it once here.
+        # The 0.3.0 Dart crate contains a misspelled generated symbol. The CLI
+        # compiles it; tq's Python binding leaves Dart out and uses the plain vendor tree.
         cargoDeps = pkgs.runCommand "ast-grep-${version}-vendor-dart-fix" {
           vendor = pkgs.rustPlatform.fetchCargoVendor {
             name = "ast-grep-${version}";
@@ -27,6 +27,7 @@
           cp -R "$vendor" "$out"
           chmod -R u+w "$out"
           parser="$out/source-registry-0/tree-sitter-dart-0.3.0/src/parser.c"
+          test -f "$parser"
           # Some nixpkgs vendor trees already carry the corrected symbol.
           if grep -q sym_postfix_expressIon "$parser"; then
             substituteInPlace "$parser" --replace-fail sym_postfix_expressIon sym_postfix_expression
@@ -37,8 +38,55 @@
           changelog = "https://github.com/ast-grep/ast-grep/releases/tag/0.51.4";
         };
       });
+      # Grammars tq asks ast-grep for by name. A language missing here panics when tq
+      # parses it. Dart is absent because tq only loads its own grammar for it.
+      bundledGrammars = [ "c" "go" "java" "javascript" "kotlin" "python" "rust" "typescript" ];
+      # Crates on tq's hot path. Fat LTO used to inline their small functions into the binding.
+      inlinedCrates = [ "ast-grep-core" "ast-grep-dynamic" "ast-grep-language" "pyo3" "tree-sitter" ];
+      # Other dependencies worth optimizing. The rest build at opt-level 0, which adds under
+      # 0.5% to the instructions of a large lint.
+      optimizedCrates = [
+        "anyhow" "bit-set" "bit-vec" "dashmap" "hashbrown" "memchr" "pyo3-ffi" "pythonize" "serde"
+        "tree-sitter-c" "tree-sitter-go" "tree-sitter-java" "tree-sitter-javascript"
+        "tree-sitter-python" "tree-sitter-typescript"
+      ];
+      # Upstream compiles 28 grammars and links with fat LTO, which is most of a clean build.
+      quickBuild = pkgs: old:
+        let
+          inherit (pkgs) lib;
+          languageCrate = ''path = "crates/language", version = "0.51.4"'';
+          features = lib.concatMapStringsSep ", " (name: ''"tree-sitter-${name}"'') bundledGrammars;
+          crates = inlinedCrates ++ optimizedCrates ++ [ "ast-grep-config" ];
+          profile = settings: crate: "\n[profile.release.package.${crate}]\n${settings}\n";
+          inline = ''rustflags = ["-Zcross-crate-inline-threshold=always"]'';
+          profiles = pkgs.writeText "ast-grep-py-profiles.toml" (lib.concatStrings (
+            [ (profile "opt-level = 0" "\"*\"") (profile "opt-level = 0" "ast-grep-config") ]
+            ++ map (profile "opt-level = 3\n${inline}") inlinedCrates
+            ++ map (profile "opt-level = 3") optimizedCrates));
+        in {
+          cargoDeps = old.cargoDeps.vendor;
+          postPatch = (old.postPatch or "") + ''
+            substituteInPlace Cargo.toml --replace-fail \
+              '${languageCrate}' '${languageCrate}, default-features = false, features = [${features}]'
+            sed -i '1i cargo-features = ["profile-rustflags"]' Cargo.toml
+            # Cargo only warns about a profile for a crate that no longer exists.
+            for crate in ${toString crates}; do
+              grep -qxF "name = \"$crate\"" Cargo.lock || { echo "Cargo.lock has no crate $crate"; exit 1; }
+            done
+            cat ${profiles} >> Cargo.toml
+          '';
+          env = (old.env or { }) // {
+            CARGO_PROFILE_RELEASE_LTO = "false";
+            # Per-crate rustflags and the inlining flag are unstable.
+            RUSTC_BOOTSTRAP = "1";
+          } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+          };
+          nativeBuildInputs = old.nativeBuildInputs
+            ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.mold;
+        };
       pythonFor = pkgs: pkgs.python3.withPackages (ps: [
-        (ps.ast-grep-py.override { ast-grep = astGrep pkgs; })
+        ((ps.ast-grep-py.override { ast-grep = astGrep pkgs; }).overrideAttrs (quickBuild pkgs))
       ]);
       # Preserve the Dart tree shape consumed by the existing adapter.
       dartGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
