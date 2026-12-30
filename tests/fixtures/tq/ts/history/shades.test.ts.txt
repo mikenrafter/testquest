@@ -1,0 +1,37 @@
+import { expect, test } from 'vitest';
+import { shadeNotes, type Hsl } from '../../src/render/shades';
+
+const BLUE: Hsl = { h: 215, s: 0.6, l: 0.6 };
+/** 18 degrees below red's hue passes 0, and 15 points above its saturation passes 1. */
+const RED: Hsl = { h: 4, s: 0.95, l: 0.5 };
+const notes = Array.from({ length: 48 }, (_, i) => ({ id: `Notes/${i * 31}.md`, base: i < 40 ? BLUE : RED, degree: (i * i) % 13 }));
+
+/** Signed difference between two hues, the short way round. */
+const hueGap = (a: number, b: number) => ((a - b + 540) % 360) - 180;
+const offsets = (shades: Map<string, Hsl>, of: typeof notes) => of.map((n) => {
+  const c = shades.get(n.id) ?? { h: NaN, s: NaN, l: NaN };
+  return { h: hueGap(c.h, n.base.h), s: c.s - n.base.s, l: c.l - n.base.l };
+});
+const widest = (list: { h: number }[]) => Math.max(...list.map((o) => o.h)) - Math.min(...list.map((o) => o.h));
+
+// why: spec 8 and owner v3 note 1: shades of one colour become distinct up close, merge again far out, and never leave the capped range.
+// catches: the cap applied to the total spread instead of each side, hue 358 read as far from hue 4, or offsets not stretched to the notes on screen
+test('shades spread with zoom, stay in range and use the whole range for whatever is on screen', () => {
+  const far = offsets(shadeNotes(notes, 0.3), notes), middle = offsets(shadeNotes(notes, 0.7), notes), full = offsets(shadeNotes(notes, 1.6), notes);
+
+  expect(far).toEqual(notes.map(() => ({ h: 0, s: 0, l: 0 })));
+  for (const o of [...middle, ...full, ...offsets(shadeNotes(notes, 6), notes)]) {
+    expect(Math.abs(o.h)).toBeLessThanOrEqual(18 + 1e-9);
+    expect(Math.abs(o.s)).toBeLessThanOrEqual(0.15 + 1e-9);
+    expect(Math.abs(o.l)).toBeLessThanOrEqual(0.15 + 1e-9);
+  }
+  expect(Math.max(...[...shadeNotes(notes, 1.6).values()].map((c) => c.s))).toBeLessThanOrEqual(1);
+  expect(widest(full.slice(0, 40))).toBeGreaterThan(30);
+  expect(widest(middle.slice(0, 40))).toBeGreaterThan(5);
+  expect(widest(middle.slice(0, 40))).toBeLessThan(widest(full.slice(0, 40)) - 5);
+  expect(new Set(full.slice(0, 40).map((o) => `${o.h.toFixed(1)} ${o.s.toFixed(3)} ${o.l.toFixed(3)}`)).size).toBeGreaterThan(35);
+
+  const fewer = notes.slice(10, 16);
+  expect(widest(offsets(shadeNotes(fewer, 1.6), fewer))).toBeGreaterThan(30);
+  expect(shadeNotes([...notes].reverse(), 1.6)).toEqual(shadeNotes(notes, 1.6));
+});

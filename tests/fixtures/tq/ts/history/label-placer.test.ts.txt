@@ -1,0 +1,41 @@
+import { expect, test } from 'vitest';
+import { LabelPlacer, type LabelItem } from '../../src/render/label-placer';
+
+const SCREEN = { width: 1200, height: 800 };
+const label = (key: string, x: number, y: number, priority: number, width = 100): LabelItem => ({ key, x, y, width, height: 14, priority });
+const shifted = (items: LabelItem[], dx: number) => items.map((i) => ({ ...i, x: i.x + dx }));
+
+// why: spec 11 and owner v3 note 5: "flickering ... as I pan". Labels change only on an 8% zoom, a new set of nodes, or 600 ms of rest.
+// catches: placement run again every frame, so a label that scrolls in or outranks its neighbour replaces one already shown
+// reaches: when a rival and a newcomer appear or scroll in, then shown labels stay; `free` and `entering` show that placement does run
+test('panning never changes the labels, and a label already shown beats a more important newcomer', () => {
+  const placer = new LabelPlacer(SCREEN);
+  const old = label('old', 300, 200, 1), offScreen = label('entering', -300, 500, 9);
+  expect(placer.place({ items: [old, offScreen], zoom: 1, structure: 1, now: 0, lastMotion: 0 })).toEqual(['old']);
+
+  // A note appears on top of `old`, and one appears in free space.
+  const items = [old, offScreen, label('rival', 320, 202, 9), label('free', 600, 200, 1)];
+  expect(placer.place({ items, zoom: 1, structure: 2, now: 16, lastMotion: 16 }).sort()).toEqual(['free', 'old']);
+
+  for (let frame = 1; frame <= 60; frame++) {
+    const now = 16 + frame * 16;
+    expect(placer.place({ items: shifted(items, frame * 8), zoom: 1, structure: 2, now, lastMotion: now }).sort(), `pan frame ${frame}`).toEqual(['free', 'old']);
+  }
+  const stopped = 16 + 60 * 16, rested = shifted(items, 480);
+  expect(placer.place({ items: rested, zoom: 1, structure: 2, now: stopped + 590, lastMotion: stopped }).sort()).toEqual(['free', 'old']);
+  expect(placer.place({ items: rested, zoom: 1, structure: 2, now: stopped + 610, lastMotion: stopped }).sort()).toEqual(['entering', 'free', 'old']);
+});
+
+// why: spec 11: a slow pinch changes zoom by 1% a frame. Outside the budget of 12 because the zoom rule has its own reference point.
+// catches: zoom compared with the previous frame instead of the last placement, so a slow pinch never places anything new
+// reaches: when zoom has moved 8% since the last placement, then the second label is placed
+test('a slow zoom places labels again once it has moved 8% in total', () => {
+  const placer = new LabelPlacer(SCREEN);
+  const at = (zoom: number, now: number) =>
+    placer.place({ items: [label('left', 200 * zoom, 200, 2, 400), label('right', 580 * zoom, 200, 1, 400)], zoom, structure: 1, now, lastMotion: now }).sort();
+
+  // 380 apart and 400 wide: they overlap at first, and are 407 apart at 7 steps and 411 at 8.
+  expect(at(1, 0)).toEqual(['left']);
+  for (let step = 1; step <= 7; step++) expect(at(1.01 ** step, step * 16), `step ${step}`).toEqual(['left']);
+  expect(at(1.01 ** 8, 8 * 16)).toEqual(['left', 'right']);
+});

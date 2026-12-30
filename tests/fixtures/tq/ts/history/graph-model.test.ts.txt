@@ -1,0 +1,71 @@
+import type { App } from 'obsidian';
+import { expect, test } from 'vitest';
+import { FakeApp } from '../../harness/fake-app';
+import { GraphModel, type ModelChange } from '../../src/model/graph-model';
+
+const modelOf = (app: FakeApp, ghosts = false) => new GraphModel(app as unknown as App, { ghosts });
+
+/** The graph by path, so that two models with different ids compare equal. */
+function picture(model: GraphModel) {
+  const path = (id: string) => model.notes.get(id)?.path ?? `no note ${id}`;
+  return {
+    notes: [...model.notes.values()].map((n) => `${n.path} [${[...n.tags].sort()}]`).sort(),
+    links: model.links.map((l) => `${path(l.source)} ${l.kind} ${path(l.target)} x${l.weight}`).sort(),
+  };
+}
+
+// why: spec 2. `resolvedLinks` counts links, embeds and frontmatter links together and lists attachments too.
+// catches: the whole count given to `link` while embeds and properties are added on top, or an image drawn as a note
+test('links are weighted from the resolved counts and split by kind', () => {
+  const app = new FakeApp([
+    { path: 'Notes/A.md', links: ['B', 'B#Heading', 'C|see C', 'A#Top', 'Not written yet'], embeds: ['B#^block', 'photo.png'], tags: ['#x'], frontTags: ['y/z'] },
+    { path: 'Notes/B.md' },
+    { path: 'C.md', props: { up: 'B' }, embeds: ['B'] },
+    { path: 'Files/photo.png' },
+  ]);
+
+  expect(picture(modelOf(app))).toEqual({
+    notes: ['C.md []', 'Notes/A.md [#x,#y/z]', 'Notes/B.md []'],
+    links: ['C.md embed Notes/B.md x1', 'C.md prop Notes/B.md x1', 'Notes/A.md embed Notes/B.md x1', 'Notes/A.md link C.md x1', 'Notes/A.md link Notes/B.md x2'],
+  });
+  const withGhosts = picture(modelOf(app, true));
+  expect(withGhosts.notes).toContain('Not written yet []');
+  expect(withGhosts.links).toContain('Notes/A.md link Not written yet x1');
+});
+
+// why: spec 2, "updates incrementally ... without restarting the layout": the layout keys positions on note ids.
+// catches: a rename handled as delete plus create, or links left behind on a deleted or rewritten note
+// reaches: when notes are renamed, deleted, written and created in any order, then the model equals a fresh one; the test counts each edit
+test('after any run of vault edits the model equals a fresh one and surviving notes keep their ids', () => {
+  let state = 41;
+  const random = (n: number) => { state = (state * 48271) % 2147483647; return state % n; };
+  const names = Array.from({ length: 24 }, (_, i) => `N${i}`);
+  const app = new FakeApp(names.slice(0, 16).map((name, i) => ({ path: `F${i % 3}/${name}.md`, links: [names[(i * 5 + 1) % 16]!] })));
+  const model = modelOf(app);
+  const reported: ModelChange[] = [];
+  model.listen(() => {}, (change) => reported.push(change));
+  const idByPath = () => new Map([...model.notes.values()].map((n) => [n.path, n.id]));
+  const done = { rename: 0, remove: 0, write: 0, create: 0 };
+
+  for (let i = 0; i < 160; i++) {
+    const paths = app.vault.getMarkdownFiles().map((f) => f.path), path = paths[random(paths.length)]!;
+    const expected = idByPath();
+    const someLinks = () => [names[random(24)]!, names[random(24)]!];
+    const spare = names.find((n) => !paths.some((p) => p.endsWith(`/${n}.md`)));
+    const op = (['rename', 'remove', 'write', 'create'] as const)[random(4)]!;
+    if (op === 'rename' && spare) { const to = `F${random(3)}/${spare}.md`; app.rename(path, to); expected.set(to, expected.get(path)!); expected.delete(path); }
+    else if (op === 'remove' && paths.length > 8) { app.remove(path); expected.delete(path); }
+    else if (op === 'write') app.write(path, { links: someLinks(), embeds: someLinks().slice(1), tags: [`#t${random(4)}`] });
+    else if (op === 'create' && spare) app.create({ path: `F0/${spare}.md`, links: someLinks() });
+    else continue;
+    done[op]++;
+
+    expect(picture(model), `after ${op} of ${path}`).toEqual(picture(modelOf(app)));
+    const ids = idByPath();
+    expect([...expected].filter(([p, id]) => ids.get(p) !== id), `ids changed by ${op} of ${path}`).toEqual([]);
+  }
+
+  expect(Math.min(...Object.values(done))).toBeGreaterThan(10);
+  expect(reported.flatMap((c) => c.added)).toHaveLength(done.create);
+  expect(reported.flatMap((c) => c.removed)).toHaveLength(done.remove);
+});

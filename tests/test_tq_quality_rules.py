@@ -26,10 +26,15 @@ class QualityRuleTests(TqCase):
         return [r for r in self.lint(*args)["findings"] if r["rule"] == rule]
 
     def path(self, lang):
-        return {"py": "test_quality.py", "dart": "test/quality_test.dart", "rs": "src/lib.rs"}[lang]
+        return {"py": "test_quality.py", "dart": "test/quality_test.dart", "rs": "src/lib.rs",
+                "ts": "tests/quality.test.ts"}[lang]
 
     def body(self, lang):
-        return {"py": "assert actual() == 37", "dart": "expect(actual(), 37);", "rs": "assert_eq!(actual(), 37);"}[lang]
+        return {"py": "assert actual() == 37", "dart": "expect(actual(), 37);", "rs": "assert_eq!(actual(), 37);",
+                "ts": "expect(actual()).toBe(37);"}[lang]
+
+    def opening(self, lang, name):
+        return {"py": f"def test_{name}():", "dart": f"test('{name}', () {{", "ts": f"test('{name}', () => {{"}[lang]
 
     def notes(self, lang, why="contract", catches=True):
         prefix = "#" if lang == "py" else "//"
@@ -41,9 +46,11 @@ class QualityRuleTests(TqCase):
         if lang == "py":
             return "\n\n".join(f"def test_{name}():\n" + "\n".join("    " + s for s in (notes + body).splitlines())
                                  for name, notes, body in cases) + "\n"
-        return "import 'package:test/test.dart';\nvoid main() {\n" + "\n".join(
-            f"  test('{name}', () {{\n" + "\n".join("    " + s for s in (notes + body).splitlines()) + "\n  });"
-            for name, notes, body in cases) + "\n}\n"
+        header, footer = (("import { expect, test } from 'vitest';\n", "") if lang == "ts" else
+                          ("import 'package:test/test.dart';\nvoid main() {\n", "}\n"))
+        return header + "\n".join(
+            f"  {self.opening(lang, name)}\n" + "\n".join("    " + s for s in (notes + body).splitlines()) + "\n  });"
+            for name, notes, body in cases) + "\n" + footer
 
     def save(self, lang, cases):
         self.write(self.path(lang), self.source(lang, cases))
@@ -51,7 +58,7 @@ class QualityRuleTests(TqCase):
     def test_missing_why_ownership_and_old_tests(self):
         # why: new-test lint must neither flag old tests nor borrow neighboring rationale.
         # catches: scanning old tests or borrowing the preceding test's why
-        for lang in ("py", "dart"):
+        for lang in ("py", "dart", "ts"):
             with self.subTest(lang=lang):
                 old = [("old", "", self.body(lang))]
                 self.save(lang, old)
@@ -67,7 +74,7 @@ class QualityRuleTests(TqCase):
     def test_missing_catches_birth_phase(self):
         # why: green births edited in red stay exempt while red births require fault names.
         # catches: using last edit phase instead of birth phase
-        for lang in ("py", "dart"):
+        for lang in ("py", "dart", "ts"):
             with self.subTest(lang=lang):
                 cases = [("green_birth", self.notes(lang, catches=False), self.body(lang))]
                 self.save(lang, cases)
@@ -78,7 +85,7 @@ class QualityRuleTests(TqCase):
                 current = (self.repo / self.path(lang)).read_text()
                 prefix = "#" if lang == "py" else "//"
                 current = current.replace(self.body(lang), self.body(lang).replace("37", "41"))
-                marker = "def test_repaired():" if lang == "py" else "test('repaired', () {"
+                marker = self.opening(lang, "repaired")
                 current = current.replace(marker, marker + "\n    " + prefix + " catches: lost updates")
                 self.write(self.path(lang), current)
                 self.phase("green")
@@ -90,7 +97,7 @@ class QualityRuleTests(TqCase):
     def test_budget_default_boundary_and_reason(self):
         # why: twelve red births are allowed; only overflow with budget rationale is exempt.
         # catches: resetting counts per commit or accepting any overflow why
-        for lang in ("py", "dart", "rs"):
+        for lang in ("py", "dart", "rs", "ts"):
             with self.subTest(lang=lang):
                 cases = [(f"case_{n:02}", self.notes(lang), self.body(lang)) for n in range(1, 13)]
                 self.save(lang, cases)
@@ -103,7 +110,8 @@ class QualityRuleTests(TqCase):
                 if lang == "py":
                     source = source.replace("def test_case_15():\n    # why: contract", 'def test_case_15():\n    """why: contract\n    budget: must not leak from a second line\n    """')
                 else:
-                    source = source.replace("test('case_15', () {\n    // why: contract", "test('case_15', () {\n    /* why: contract\n       budget: must not leak from a second line */")
+                    opening = self.opening("ts" if lang == "ts" else "dart", "case_15")
+                    source = source.replace(opening + "\n    // why: contract", opening + "\n    /* why: contract\n       budget: must not leak from a second line */")
                 self.write(self.path(lang), source)
                 self.phase("red")
                 rows = self.rows("launch-budget")
@@ -170,7 +178,7 @@ class QualityRuleTests(TqCase):
         python_only = self.lint()
         self.assertEqual([r for r in python_only.get("skipped", []) if r["rule"] in QUALITY], [])
         self.assertEqual(len([r for r in python_only["findings"] if r["rule"] == "missing-why"]), 1)
-        self.write("quality.test.ts", "import {test, expect} from 'vitest';\ntest('state', () => { expect(actual()).toBe(37); });\n")
+        self.write("quality_test.c", "#include <assert.h>\nvoid test_state(void) { assert(actual() == 37); }\n")
         self.phase("red")
         result = self.lint()
         self.assertEqual(len([r for r in result["findings"] if r["rule"] == "missing-why"]), 1)
@@ -179,13 +187,13 @@ class QualityRuleTests(TqCase):
         self.assertEqual({r["rule"] for r in skips}, QUALITY)
         for row in skips:
             self.assertEqual(set(row), {"rule", "path", "reason"})
-            self.assertEqual(row["path"], "quality.test.ts")
+            self.assertEqual(row["path"], "quality_test.c")
             self.assertTrue(row["reason"].strip())
 
     def test_legacy_red_edits_are_not_births(self):
         # why: exceeds launch budget because ratcheting legacy edits has separate history semantics.
         # catches: treating the first in-range red touch as a birth (W2)
-        for lang in ("py", "dart"):
+        for lang in ("py", "dart", "ts"):
             with self.subTest(lang=lang):
                 cases = [(f"legacy_{n:02}", self.notes(lang, catches=False), self.body(lang)) for n in range(14)]
                 self.save(lang, cases)
@@ -246,7 +254,7 @@ class QualityRuleTests(TqCase):
         self.phase("red")
         self.assertEqual(self.tq("lint", "--since", self.base), "")
         self.base = self.git("rev-parse", "HEAD").strip()
-        self.write("quality.test.ts", "import {test, expect} from 'vitest';\ntest('state', () => { expect(actual()).toBe(37); });\n")
+        self.write("quality_test.c", "#include <assert.h>\nvoid test_state(void) { assert(actual() == 37); }\n")
         self.phase("red")
         self.assertEqual(self.tq("lint", "--since", self.base),
                          "inconclusive: 1 test file: unsupported language\n")
