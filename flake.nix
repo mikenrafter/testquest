@@ -11,8 +11,45 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # Set by the `ast-grep` input; the binding and the prebuilt CLI follow it.
+      astGrepVersion = (builtins.fromTOML (builtins.readFile "${ast-grep}/Cargo.toml")).workspace.package.version;
+      # Upstream's release binary for the dev shell, which compiling would delay by minutes.
+      # When the input moves, replace all four hashes; an old one fails the fetch.
+      astGrepCli = pkgs:
+        let
+          release = {
+            x86_64-linux = { target = "x86_64-unknown-linux-gnu"; hash = "sha256-1F4+CYaP5/7ahKjT6lB1KcZRtaJR5KObYopAMBgLAuE="; };
+            aarch64-linux = { target = "aarch64-unknown-linux-gnu"; hash = "sha256-9p93iG4vrK8e+VNWby3FDL3Ipu4PSR13u7ITRD/HETs="; };
+            x86_64-darwin = { target = "x86_64-apple-darwin"; hash = "sha256-rFhgdzklj4S8+jyh2sXP/5HyZBNamt5wiT9NK66Cb/M="; };
+            aarch64-darwin = { target = "aarch64-apple-darwin"; hash = "sha256-hPQOzxcy1MOt9ioaXktNAvgl8Fz4Ks381xqF5xAP6iw="; };
+          }.${pkgs.stdenv.hostPlatform.system};
+        in pkgs.stdenvNoCC.mkDerivation {
+          pname = "ast-grep-prebuilt";
+          version = astGrepVersion;
+          src = pkgs.fetchurl {
+            # The file name has no version, and Nix would reuse an old download of the same name.
+            name = "ast-grep-${astGrepVersion}-${release.target}.zip";
+            url = "https://github.com/ast-grep/ast-grep/releases/download/${astGrepVersion}/app-${release.target}.zip";
+            inherit (release) hash;
+          };
+          nativeBuildInputs = [ pkgs.unzip ]
+            ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.autoPatchelfHook;
+          buildInputs = pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.stdenv.cc.cc.lib;
+          sourceRoot = ".";
+          installPhase = "install -Dm755 -t $out/bin ast-grep sg";
+          # Stripping would break the signature on the macOS binaries.
+          dontStrip = true;
+          doInstallCheck = true;
+          installCheckPhase = ''
+            # `sg` is a deprecated launcher that looks for `ast-grep` on PATH.
+            export PATH=$out/bin:$PATH
+            for tool in ast-grep sg; do
+              $tool --version | grep -F ${astGrepVersion}
+            done
+          '';
+        };
       astGrep = pkgs: pkgs.ast-grep.overrideAttrs (old: rec {
-        version = "0.51.4";
+        version = astGrepVersion;
         src = ast-grep;
         cargoHash = "sha256-O97jE3GbRtG6tLRp1TAn+mc3KFfGsYu1C5l93iUPrOI=";
         # The 0.3.0 Dart crate contains a misspelled generated symbol. The CLI
@@ -35,7 +72,7 @@
           ! grep -q sym_postfix_expressIon "$parser"
         '';
         meta = old.meta // {
-          changelog = "https://github.com/ast-grep/ast-grep/releases/tag/0.51.4";
+          changelog = "https://github.com/ast-grep/ast-grep/releases/tag/${astGrepVersion}";
         };
       });
       # Grammars tq asks ast-grep for by name. A language missing here panics when tq
@@ -54,7 +91,7 @@
       quickBuild = pkgs: old:
         let
           inherit (pkgs) lib;
-          languageCrate = ''path = "crates/language", version = "0.51.4"'';
+          languageCrate = ''path = "crates/language", version = "${astGrepVersion}"'';
           features = lib.concatMapStringsSep ", " (name: ''"tree-sitter-${name}"'') bundledGrammars;
           crates = inlinedCrates ++ optimizedCrates ++ [ "ast-grep-config" ];
           profile = settings: crate: "\n[profile.release.package.${crate}]\n${settings}\n";
@@ -241,7 +278,7 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (devPythonFor pkgs) (astGrep pkgs) pkgs.git ];
+          packages = [ (devPythonFor pkgs) (astGrepCli pkgs) pkgs.git ];
           TQ_PYTHON314 = "${pkgs.python314}/bin/python3.14";
           TQ_DART_GRAMMAR = "${dartGrammar pkgs}/parser";
           TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";
