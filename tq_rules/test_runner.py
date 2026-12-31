@@ -157,7 +157,8 @@ def run_ecmascript(directory, *, runner, path, test, repository=None):
                  (file.relative_to(directory) for file in directory.rglob("*") if file.is_symlink() or file.is_file()))
         scoped = runner is not None and any("{file}" in part for part in runner.template)
         if reason := refusal(directory, path, test, paths, scoped=scoped, default=runner is None):
-            return Run("javascript", "refused", reason)
+            # Only fault replay needs to distinguish refusal from a failed baseline. Slices log errors.
+            return Run("javascript", "error" if repository is None else "refused", reason)
         if repository is not None:
             copy_node_modules(repository, directory)
         selector = vitest_pattern(test.title_parts)
