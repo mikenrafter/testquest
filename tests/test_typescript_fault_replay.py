@@ -359,6 +359,8 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
                     (path, "tax dropped, which this test cannot see", "green"),
                     (path, "tax dropped", "red")]
         self.assertEqual(self.replay("--cmd", command, code=1), expected)
+        refused = [(path, description, "error") for _, description, _ in expected]
+        self.assertEqual(self.replay("--cmd", "node_modules/.bin/vitest run {file}", code=2), refused)
         twin = "test('cart total', () => {});"
         self.write("link-source.txt", twin)
         (self.repo / "linked.test.js").symlink_to("link-source.txt")
@@ -375,7 +377,6 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
                 other.unlink()
         broken = self.write("dist/bad.js", "test('missing body', () => ;")
         self.git("add", "-f", str(broken))
-        refused = [(path, description, "error") for _, description, _ in expected]
         self.assertEqual(self.replay("--worktree", "--cmd", command, code=2), refused)
         broken.write_bytes(b"\xff")
         self.assertEqual(self.replay("--worktree", "--cmd", scoped, code=2), refused)
