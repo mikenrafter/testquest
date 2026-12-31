@@ -7,6 +7,7 @@ import hashlib
 from . import ast_grep_micro as micro, lint
 from .ast_grep import Syntax, children, line, location, offset, opposite, query, shape, split_operands, syntax_errors, text, unwrap
 from .ast_grep_languages import ECMASCRIPT_LANGUAGES
+from .ecmascript_titles import literal_pieces
 from .source import Comment, Test
 
 
@@ -283,6 +284,7 @@ def member(node, property_name):
 class Registration:
     kind: str
     title: str
+    pieces: tuple
     callback: object
     ignored: bool
     conditional: bool
@@ -891,7 +893,7 @@ class File:
                 or factory != bool(FACTORIES.intersection(modifiers))):
             return None
         args = arguments(node)
-        title = next((title for arg in args if (title := text_literal(arg)) is not None), None)
+        label = next((arg for arg in args if text_literal(arg) is not None), None)
         callback = next((arg for arg in reversed(args) if arg.kind() in FUNCTIONS), None)
         if callback is None and args and "todo" not in modifiers and "skip" not in modifiers:
             candidate = self.binding(args[-1])
@@ -911,9 +913,10 @@ class File:
             if arg.kind() == "object":
                 ignored |= any(child.kind() == "pair" and name(child.field("key")) in {"skip", "todo"}
                                and truth(child.field("value")) is True for child in children(arg))
-        if title is None or callback is None and not ignored:
+        if label is None or callback is None and not ignored:
             return None
-        return Registration(kind, title, callback, ignored, bool({"runIf", "skipIf"}.intersection(modifiers)),
+        return Registration(kind, text_literal(label), literal_pieces(label), callback, ignored,
+                            bool({"runIf", "skipIf"}.intersection(modifiers)),
                             context_call, runs_effect, line(node), "each" in modifiers)
 
     def inventory(self):
@@ -937,14 +940,14 @@ class File:
                 continue
             callback = registration.callback
             body = callback.field("body") if callback is not None else None
-            span = (body or node).range()
+            extent = (body or node).range()
             sites = (*reversed(parents), registration)
             qualified = "::".join(site.title for site in sites)
-            test = Test(registration.title, registration.title, line(node), span.start.line + 1,
-                        span.end.line + 1, span.start.column, qualified=qualified,
-                        span_columns=(span.start.column, span.end.column),
+            test = Test(registration.title, registration.title, line(node), extent.start.line + 1,
+                        extent.end.line + 1, extent.start.column, qualified=qualified,
+                        span_columns=(extent.start.column, extent.end.column),
                         ancestor_group_lines=tuple(parent.line for parent in parents if parent.kind in SUITES),
-                        title_parts=tuple((site.title, site.each) for site in sites))
+                        title_parts=tuple((site.pieces, site.each) for site in sites), registration_span=span(node))
             test.conditional = registration.conditional or any(parent.conditional for parent in parents)
             ignored = registration.ignored or any(parent.ignored for parent in parents)
             yield test, callback, ignored

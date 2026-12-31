@@ -344,11 +344,14 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 if is_c and (build_template is None or command is None):
                     status, detail = "error", "C fault replay requires --build-cmd and a test executable in --cmd."
                 elif path.suffix in ECMASCRIPT_LANGUAGES:
+                    from .ast_grep_ts_registrations import refusal
                     from .test_runner import run_ecmascript
 
                     run_js = partial(run_ecmascript, repository=repository, command=command,
                                      path=path, test=declaration)
-                    status, detail = replay(base, patch.strip(), [], temp, environment, run_test=run_js)
+                    status, detail = "error", refusal(base / path, declaration)
+                    if detail is None:
+                        status, detail = replay(base, patch.strip(), [], temp, environment, run_test=run_js)
                 elif path.suffix in {".kt", ".kts", ".java"}:
                     from .test_runner import Runner
 

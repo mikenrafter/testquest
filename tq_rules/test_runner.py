@@ -9,6 +9,7 @@ import sys
 
 from . import catches, repo
 from .ast_grep_languages import C_LANGUAGES, ECMASCRIPT_LANGUAGES, JVM_LANGUAGES
+from .ecmascript_titles import full_title, vitest_pattern
 
 
 DEFAULT = shlex.join([sys.executable, "-m", "unittest", "{test}"])
@@ -84,9 +85,8 @@ class Runner:
         if path.suffix == ".py" and self.is_pytest:
             return f"{path}::{test.qualified}"
         if path.suffix in ECMASCRIPT_LANGUAGES:
-            if test.title_parts:
-                return " ".join(title for title, _ in test.title_parts)
-            return test.qualified.replace("::", " ")
+            title = full_title(test.title_parts) if test.title_parts else None
+            return test.qualified.replace("::", " ") if title is None else title
         return test.identifier
 
     def run(self, directory, path, selector, *, compiled=False, baseline=False, report=None):
@@ -124,27 +124,6 @@ class Runner:
         return Run(classifier, "error", f"Exit {result.returncode}. {detail}".strip())
 
 
-def vitest_pattern(test):
-    """Match the entire title in both Vitest 3 (space) and 5 ( > )."""
-    parts = []
-    for title, each in test.title_parts:
-        if not each:
-            parts.append(re.escape(title))
-            continue
-        chunks = re.split(r"(%[%sdifjoO#$]|\$\w+(?:\.\w+)*)", title)
-        for index, chunk in enumerate(chunks):
-            if index % 2 == 0:
-                chunks[index] = re.escape(chunk)
-            elif chunk == "%%":
-                chunks[index] = "%"
-            elif chunk in {"%i", "%#", "%$"}:
-                chunks[index] = r"-?\d+"
-            else:
-                chunks[index] = ".*?"
-        parts.append("".join(chunks))
-    return "^" + r"(?: > | )".join(parts) + "$"
-
-
 def copy_node_modules(repository, directory):
     """Keep the project's binary links local and give each run its own writable caches."""
     packages = repository / "node_modules"
@@ -163,7 +142,7 @@ def run_ecmascript(directory, *, repository, command, path, test):
         if command is None:
             # Vitest treats file filters as substrings. Anchor the path at this copy's root.
             runner = Runner(shlex.join(["node_modules/.bin/vitest", "run", str(directory / path), "-t", "{test}"]))
-            selector = vitest_pattern(test)
+            selector = vitest_pattern(test.title_parts)
         else:
             runner = Runner(command)
             selector = runner.selector(path, test)

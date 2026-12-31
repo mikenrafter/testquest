@@ -35,8 +35,9 @@ class Test:
     ancestor_group_lines: tuple[int, ...] = ()
     # Dart declaration, then its enclosing groups. A named callback can live elsewhere.
     registration_sites: tuple[tuple[int, int], ...] = ()
-    # Full ECMAScript title and whether each component came from an .each table.
-    title_parts: tuple[tuple[str, bool], ...] = ()
+    # Full ECMAScript title, evaluated as `ecmascript_titles` describes, and the offsets of the call it is in.
+    title_parts: tuple[tuple[tuple[str | None, ...], bool], ...] = ()
+    registration_span: tuple[int, int] = (0, 0)
 
     def owns(self, comment):
         return self.start <= comment.line <= self.end and comment.column >= self.column

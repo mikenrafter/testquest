@@ -84,7 +84,9 @@ Vitest in the project first. `tq catches` copies the repository's
 `node_modules` into each temporary test directory and runs the named test
 in its file. With another runner, include `{test}` in `--cmd`. It receives
 the full title, including group names, separated by spaces. A run that skips
-every test gives no verdict.
+every test gives no verdict. Neither does a title with a `${...}` substitution,
+or one that could also select another test in the file: `total %s` matches
+`total with tax`, so give one of them a different title.
 
 ### C tests
 
