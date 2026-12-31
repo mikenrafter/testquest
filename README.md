@@ -83,18 +83,21 @@ Notes above `describe` apply to all tests in that group.
 For replay, add `[patch: PATH]` to the end of a `// catches:` note. Install
 Vitest in the project first. `tq catches` copies the repository's
 `node_modules` into each temporary test directory and runs the named test
-in its file.
+in its file. tq checks Vitest's JSON report on both copies. At least one
+case must run, and every case that ran must point to the test that owns the
+note. A missing location or a second matching test means no verdict.
 
 With `--cmd`, pass `{test}` to the runner's regular expression filter.
 It matches the entire title, including group names. tq escapes literal
 characters and expands table placeholders. Use `{file}` for the test's
 repository-relative path, as in `--cmd 'node_modules/.bin/vitest run {file} -t {test}'`.
-Without `{file}`, tq checks for matching titles across the repository.
-For example, `total %s` can also match `total with tax`.
+tq checks for other matching titles in every file the command can select.
+For example, `total %s` can also match `total with tax`. If tq cannot read
+or parse another selected TypeScript or JavaScript file, it gives no verdict.
+Without `{file}`, that check covers the whole repository.
 
-tq gives no verdict if another test could match, the title depends on a
-`${...}` substitution, or the runner skips every test. An unreadable or
-unparseable tracked TypeScript or JavaScript file also blocks `--cmd` replay.
+Both modes need a literal title. A `${...}` substitution or a run that
+skips every test gives no verdict.
 
 ### C tests
 

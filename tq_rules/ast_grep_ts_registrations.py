@@ -127,29 +127,33 @@ def registrations(file):
 
 
 def refusal(directory, path, test, paths, *, scoped, default):
-    """Check all registrations the runner can select, including those outside lint's inventory."""
+    """Return a reason to refuse replay, or None. Default Vitest verifies selection in its run report."""
     if not test.title_parts or full_title(test.title_parts) is None:
         return "This test's title is known only at run time, or no command line can carry it. Replay needs a literal title."
+    if default:
+        return None
+
+    # With {file}, a substring filter can also match longer paths. Without it, check the whole snapshot.
+    hint = "" if scoped else " Add {file} to --cmd to limit the search."
     first, last = test.registration_span
     for other in paths:
-        if other.suffix not in ECMASCRIPT_LANGUAGES:
-            continue
-        # Even an absolute Vitest file filter matches a longer name, e.g. .ts beside .tsx.
-        matches = str(other).startswith(str(path)) if default else not scoped or str(path) in str(other)
-        if default and not matches:
+        if other.suffix not in ECMASCRIPT_LANGUAGES or (scoped and str(path) not in str(other)):
             continue
         source = directory / other
-        if source.is_symlink() and not source.resolve().is_relative_to(directory.resolve()):
-            return f"Test link leaves the replay copy: {other}"
-        syntax = Syntax.parse(source.read_text(encoding="utf-8"), ECMASCRIPT_LANGUAGES[other.suffix])
-        if syntax.errors():
-            return f"Cannot verify test titles in {other} because it has a syntax error."
-        if not matches:
-            continue
+        if other != path and source.is_symlink() and not source.resolve().is_relative_to(directory.resolve()):
+            return f"Test link leaves the replay copy: {other}." + hint
+        try:
+            syntax = Syntax.parse(source.read_text(encoding="utf-8"), ECMASCRIPT_LANGUAGES[other.suffix])
+        except (OSError, UnicodeError) as error:
+            return f"Cannot read {other}: {error}." + (hint if other != path else "")
+        # The noted registration came from this same recovered tree. Valid TypeScript can have error nodes.
+        if other != path and syntax.errors():
+            return f"Cannot verify test titles in {other}." + hint
         for call, titles in registrations(File(syntax, other, None)):
             if other == path and first <= offset(call) < last:
                 continue
             if may_select(test.title_parts, titles):
                 return (f"This test's title may also select the test registered at {other}:{line(call)}, "
-                        "whose failure would count as this test's. Give them titles that cannot match each other.")
+                        "whose failure would count as this test's. Give them titles that cannot match each other."
+                        + (hint if other != path else ""))
     return None

@@ -97,9 +97,7 @@ class Runner:
                        for part in self.template]
         else:
             command = [part.replace("{test}", selector) for part in self.template]
-        environment = repo.git_environment()
-        environment["GIT_CEILING_DIRECTORIES"] = str(directory.parent)
-        environment["NO_COLOR"] = "1"
+        environment = runner_environment(directory)
         explicit_cargo = command[:2] == ["env", "TQ_RUST_CARGO_JSON=1"]
         if classifier == "rust-libtest" and (explicit_cargo or environment.get("TQ_RUST_CARGO_JSON") == "1"):
             from . import rust_cargo_adapter
@@ -129,6 +127,13 @@ class Runner:
         return Run(classifier, "error", f"Exit {result.returncode}. {detail}".strip())
 
 
+def runner_environment(directory):
+    environment = repo.git_environment()
+    environment["GIT_CEILING_DIRECTORIES"] = str(directory.parent)
+    environment["NO_COLOR"] = "1"
+    return environment
+
+
 def copy_node_modules(repository, directory):
     """Keep the project's binary links local and give each run its own writable caches."""
     packages = repository / "node_modules"
@@ -152,11 +157,16 @@ def run_ecmascript(directory, *, runner, path, test, repository=None):
                  (file.relative_to(directory) for file in directory.rglob("*") if file.is_symlink() or file.is_file()))
         scoped = runner is not None and any("{file}" in part for part in runner.template)
         if reason := refusal(directory, path, test, paths, scoped=scoped, default=runner is None):
-            return Run("javascript", "error", reason)
-        if runner is None:
-            runner = Runner(shlex.join(["node_modules/.bin/vitest", "run", str(directory.resolve() / path), "-t", "{test}"]))
+            return Run("javascript", "refused", reason)
         if repository is not None:
             copy_node_modules(repository, directory)
+        selector = vitest_pattern(test.title_parts)
+        if runner is None:
+            from . import vitest_adapter
+
+            outcome, detail = vitest_adapter.run(directory, path, selector, test.registration_span,
+                                                  runner_environment(directory))
+            return Run("javascript", outcome, detail)
     except (ValueError, OSError, RecursionError) as error:
         return Run("javascript", "error", str(error))
-    return runner.run(directory, path, vitest_pattern(test.title_parts))
+    return runner.run(directory, path, selector)

@@ -56,9 +56,9 @@ FAULTS = {
     "unparsable": ("src/cart.ts", "=> price * count;", "=> ;"),
 }
 CART_CASES = {
-    "tests/cart.test.ts": [(["cart", "total"], "src/cart.ts", "price * count"),
-                           (["cart", "total with tax"], "src/cart.ts", "net + 3")],
-    "tests/refund.test.ts": [(["cart", "total"], "src/refund.ts", "paid - kept")],
+    "tests/cart.test.ts": [(["cart", "total"], "src/cart.ts", "price * count", "test('total'"),
+                           (["cart", "total with tax"], "src/cart.ts", "net + 3", "test('total with tax'")],
+    "tests/refund.test.ts": [(["cart", "total"], "src/refund.ts", "paid - kept", "test('total'")],
 }
 
 
@@ -146,8 +146,12 @@ class SelectionCases:
         """)
         self.commit("Add titled tests")
         product = ("src/cart.ts", "price * count")
-        cases = {"tests/cart.test.ts": [(names, *product) for names in (
-            ["total (3 for 2)"], ["cart", "total of 7 by 3"], ["cart", "total of 5 by 2"], ["cart", "price 7"])]}
+        cases = {"tests/cart.test.ts": [
+            (["total (3 for 2)"], *product, "test('total"),
+            (["cart", "total of 7 by 3"], *product, "test.each([\n"),
+            (["cart", "total of 5 by 2"], *product, "test.each([\n"),
+            (["cart", "price 7"], *product, "test.each([{"),
+        ]}
         runners = list(self.runners())
         self.assertNotEqual(runners, [])
         for label, install in runners:
@@ -211,7 +215,7 @@ class SelectionCases:
         names["table"] = ["total net due"], ["total with tax due"]
         names["twin"] = ["total"], ["total"]
         names["separator"] = ["cart", "total"], ["cart > total"]
-        cases = {name: [(own, *noted), (foreign, *other)] for name, (own, foreign) in names.items()}
+        cases = {name: [(own, *noted, passes), (foreign, *other, fails)] for name, (own, foreign) in names.items()}
         self.assert_verdicts(sources, cases, "error")
 
     def test_a_table_beside_names_it_cannot_match_keeps_its_verdict(self):
@@ -234,7 +238,7 @@ class SelectionCases:
             "loop": note % "loop" + f"test.each(['due'])('total %s', {due});\n"
                     f"for (const kind of ['a']) test(`sum of ${{kind}}`, {plain});",
         }
-        noted, other = ("src/cart.ts", "price * count"), ("src/cart.ts", "")
+        noted, other = ("src/cart.ts", "price * count", due), ("src/cart.ts", "", plain)
         cases = {
             "groups": [(["net", "total due"], *noted), (["gross", "total due"], *other)],
             "number": [(["total of 3"], *noted), (["total of three"], *other)],
@@ -266,7 +270,8 @@ class SelectionCases:
         sources = {"titles": "\n".join(note % name + f"test({source}, {due});" for name, (source, _) in titles.items())
                    + "\n" + note % "table" + rf"test.each([3])('it\'s \x25i', {due});"}
         product = ("src/cart.ts", "price * count")
-        cases = {"titles": [([name], *product) for _, name in titles.values()] + [(["it's 3"], *product)]}
+        cases = {"titles": [([name], *product, f"test({source}") for source, name in titles.values()]
+                 + [(["it's 3"], *product, "test.each")]}
         self.assert_verdicts(sources, cases, "red")
 
     def test_a_title_known_only_at_run_time_gets_no_verdict(self):
@@ -283,9 +288,9 @@ class SelectionCases:
             "nul": note % "nul" + rf"test('a\0b', {passes});",
             "surrogate": note % "surrogate" + rf"test('a\uD83Db', {passes});",
         }
-        product = ("src/cart.ts", "price * count")
+        product = ("src/cart.ts", "price * count", passes)
         cases = {
-            "substitution": [(["total net"], *product), (["total ${kind}"], "src/cart.ts", "net + 3")],
+            "substitution": [(["total net"], *product), (["total ${kind}"], "src/cart.ts", "net + 3", "withTax(20)")],
             "group": [(["cart net", "total"], *product)],
             "nul": [(["a\0b"], *product)],
             "surrogate": [(["a\ud83db"], *product)],
@@ -312,7 +317,7 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
         self.assertEqual(self.replay(code=0), [("tests/cart.test.ts", "count added to the price", "red")])
 
         with self.subTest(run="no test matches"):
-            self.install({"tests/cart.test.ts": [(["renamed when it runs"], "src/cart.ts", "price * count")]})
+            self.install({"tests/cart.test.ts": [(["renamed when it runs"], "src/cart.ts", "price * count", "test(")]})
             self.assertEqual(self.replay(code=2), [("tests/cart.test.ts", "count added to the price", "error")])
         with self.subTest(run="fault does not parse"):
             self.install(CART_CASES)
@@ -392,7 +397,7 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
         self.write(path, CART_TESTS)
         self.write(path + "x", "test('cart total', () => {});")
         self.commit("Add overlapping test paths")
-        self.install({**CART_CASES, path + "x": [(["cart", "total"], "src/cart.ts", "net + 3")]}, " ")
+        self.install({**CART_CASES, path + "x": [(["cart", "total"], "src/cart.ts", "net + 3", "test(")]}, " ")
         self.assertEqual(self.replay(code=2), [
             (path, "count added to the price", "error"),
             (path, "tax dropped, which this test cannot see", "error"),
@@ -523,7 +528,9 @@ const check = () => { expect(withTax(20)).toBe(23); };
 test.each([3])('total %i', n => expect(total(7, n)).toBe(21)); test(extra, check);
 """)
         self.commit("Change a neighbouring title under the fault")
-        for label, install in self.runners():
+        runners = list(self.runners())
+        self.assertNotEqual(runners, [])
+        for label, install in runners:
             with self.subTest(vitest=label):
                 install({})
                 self.assertEqual(self.replay(code=2), [
@@ -550,7 +557,9 @@ test('total with tax', () => { expect(withTax(20)).toBe(23); });
 """)
         self.write("types.ts", "export type Plan = import('./src/cart').Plan['methods'];")
         self.commit("Add a partial mock and an unrelated import type")
-        for label, install in self.runners():
+        runners = list(self.runners())
+        self.assertNotEqual(runners, [])
+        for label, install in runners:
             with self.subTest(vitest=label):
                 install({})
                 expected = [(path, "price", "red"), (path, "tax", "green")]

@@ -118,6 +118,8 @@ def replay(base, patch, command, temp, environment, *, build=None, run_test=None
             return "error", f"Baseline build failed. {failure}"
         if run_test:
             clean = run_test(baseline)
+            if clean.outcome == "refused":
+                return "error", clean.detail
             if clean.outcome != "pass":
                 return "error", f"Baseline did not pass. {clean.detail}"
         else:
@@ -130,7 +132,7 @@ def replay(base, patch, command, temp, environment, *, build=None, run_test=None
             return "error", f"Mutant build failed. {failure}"
         if run_test:
             result = run_test(mutant)
-            return {"assertion": "red", "pass": "green", "error": "error"}[result.outcome], result.detail
+            return {"assertion": "red", "pass": "green", "error": "error", "refused": "error"}[result.outcome], result.detail
         result, error = invoke(command, mutant, environment)
         if not result:
             return "error", error

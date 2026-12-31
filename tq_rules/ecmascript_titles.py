@@ -137,13 +137,16 @@ def title_tokens(parts, *, possible):
             tokens.append(SEPARATOR)
         previous = True
         pieces, each = part
-        for piece in pieces:
-            if piece is None:
+        # A placeholder can straddle a concatenation, as in 'total %' + 's'.
+        start = 0
+        for end, piece in enumerate((*pieces, None)):
+            if piece is not None:
+                continue
+            literal = "".join(pieces[start:end])
+            tokens.extend(table_tokens(literal, possible=possible) if each else [literal])
+            if end < len(pieces):
                 tokens.append(TEXT)
-            elif each:
-                tokens.extend(table_tokens(piece, possible=possible))
-            else:
-                tokens.append(piece)
+            start = end + 1
     return tokens
 
 
