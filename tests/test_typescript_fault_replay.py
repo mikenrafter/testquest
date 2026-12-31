@@ -320,6 +320,10 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
             self.assertEqual(self.replay("--worktree", code=2),
                              [("tests/cart.test.ts", "count added to the price", "error")])
             self.write("tests/cart.test.ts", source)
+        with self.subTest(run="missing report"):
+            program = self.repo / "node_modules" / ".bin" / "vitest"
+            program.write_text(f"#!{sys.executable}\nprint('Tests  1 passed')\n")
+            self.assertEqual(self.replay(code=2), [("tests/cart.test.ts", "count added to the price", "error")])
         with self.subTest(run="vitest is not installed"):
             shutil.rmtree(self.repo / "node_modules")
             self.assertEqual(self.replay(code=2), [("tests/cart.test.ts", "count added to the price", "error")])
@@ -379,7 +383,7 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
         self.git("add", "-f", str(broken))
         self.assertEqual(self.replay("--worktree", "--cmd", command, code=2), refused)
         broken.write_bytes(b"\xff")
-        self.assertEqual(self.replay("--worktree", "--cmd", scoped, code=2), refused)
+        self.assertEqual(self.replay("--worktree", "--cmd", scoped, code=1), expected)
 
     def test_a_file_filter_that_also_selects_a_longer_path_gets_no_credit(self):
         # why: vitest treats even an absolute path as a substring.
@@ -434,6 +438,7 @@ else:
         note = "// why: the due amount scales\n// catches: %s [patch: faults/sum.patch]\n"
         self.write("tests/cart.test.ts", IMPORTS + note % "escaped" + rf"test('doesn\'t \u{{41}}dd (x.y|z)', {due});" + "\n"
                    + note % "twin" + f"test('total', {due});\ntest('total', {due});\n"
+                   + note % "joined" + f"test('total tax', {due});\ntest.each(['tax'])('total %' + 's', {due});\n"
                    + "test('parent', async (t) => {\n" + note % "subtest"
                    + f"await t.test('part', {due});\nawait t.test('part', {due});\n}});")
         self.commit("Add cart tests")
@@ -453,6 +458,7 @@ else:
         self.assertEqual(self.replay("--cmd", f"{sys.executable} {runner} {{test}}", code=2), [
             ("tests/cart.test.ts", "escaped", "red"),
             ("tests/cart.test.ts", "twin", "error"),
+            ("tests/cart.test.ts", "joined", "error"),
             ("tests/cart.test.ts", "subtest", "error"),
         ])
         self.assertEqual(received.read_text().splitlines(), [repr([r"^doesn't Add \(x\.y\|z\)$"])] * 2)
@@ -503,6 +509,58 @@ class InstalledVitestReplay(SelectionCases, ReplayCase):
                 shutil.rmtree(self.repo / "node_modules", ignore_errors=True)
                 shutil.copytree(packages, self.repo / "node_modules", symlinks=True)
             yield str(packages), install
+
+    def test_only_rows_from_the_noted_registration_can_decide_the_verdict(self):
+        # why: the faulty product can change which cases run, even on the same line as the noted table.
+        # catches: checking just the baseline, accepting any column on that line, or refusing every dynamic neighbour
+        self.write("tests/cart.test.ts", IMPORTS + """
+const extra = withTax(20) === 23 ? 'other' : 'total 4';
+const check = () => { expect(withTax(20)).toBe(23); };
+// why: the count scales the total
+// catches: tax [patch: faults/tax.patch]
+// catches: price [patch: faults/sum.patch]
+// catches: broken [patch: faults/unparsable.patch]
+test.each([3])('total %i', n => expect(total(7, n)).toBe(21)); test(extra, check);
+""")
+        self.commit("Change a neighbouring title under the fault")
+        for label, install in self.runners():
+            with self.subTest(vitest=label):
+                install({})
+                self.assertEqual(self.replay(code=2), [
+                    ("tests/cart.test.ts", "tax", "error"),
+                    ("tests/cart.test.ts", "price", "red"),
+                    ("tests/cart.test.ts", "broken", "error"),
+                ])
+
+    def test_a_partial_mock_and_a_longer_title_leave_the_named_test_in_charge(self):
+        # why: Vitest accepts importOriginal with a type argument even when the syntax tree has an error.
+        # catches: rejecting a recovered tree, or sending a substring that credits the other test's failure
+        path = "tests/cart.test.ts"
+        self.write(path, IMPORTS + """
+import { vi } from 'vitest';
+vi.mock('../src/refund', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/refund')>();
+  return { ...real };
+});
+// why: the amount due scales with the count
+// catches: price [patch: faults/sum.patch]
+// catches: tax [patch: faults/tax.patch]
+test('total', () => { expect(total(7, 3)).toBe(21); });
+test('total with tax', () => { expect(withTax(20)).toBe(23); });
+""")
+        self.write("types.ts", "export type Plan = import('./src/cart').Plan['methods'];")
+        self.commit("Add a partial mock and an unrelated import type")
+        for label, install in self.runners():
+            with self.subTest(vitest=label):
+                install({})
+                expected = [(path, "price", "red"), (path, "tax", "green")]
+                self.assertEqual(self.replay(code=1), expected)
+                self.assertEqual(self.replay("--cmd", "node_modules/.bin/vitest run {file} -t {test}", code=1), expected)
+                rows = json.loads(self.tq("catches", "--repo", self.repo, "--json", "--cmd",
+                                          "node_modules/.bin/vitest run -t {test}", code=(2,)))
+                self.assertEqual([(row["status"], row["detail"]) for row in rows], [
+                    ("error", "Cannot verify test titles in types.ts. Add {file} to --cmd to limit the search.")
+                ] * 2)
 
 
 if __name__ == "__main__":
