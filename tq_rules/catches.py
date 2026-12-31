@@ -346,10 +346,14 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 elif path.suffix in ECMASCRIPT_LANGUAGES:
                     from .test_runner import Runner, run_ecmascript
 
-                    runner = Runner(command) if command is not None else None
-                    run_js = partial(run_ecmascript, repository=repository, runner=runner,
-                                     path=path, test=declaration)
-                    status, detail = replay(base, patch.strip(), [], temp, environment, run_test=run_js)
+                    try:
+                        runner = Runner(command) if command is not None else None
+                    except ValueError as error:
+                        status, detail = "error", str(error)
+                    else:
+                        run_js = partial(run_ecmascript, repository=repository, runner=runner,
+                                         path=path, test=declaration)
+                        status, detail = replay(base, patch.strip(), [], temp, environment, run_test=run_js)
                 elif path.suffix in {".kt", ".kts", ".java"}:
                     from .test_runner import Runner
 
