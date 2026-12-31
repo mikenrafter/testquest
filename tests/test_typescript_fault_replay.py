@@ -622,18 +622,27 @@ test('tax is available', () => {
 });
 """}, {}, "error")
 
-    def test_node_assert_and_rejects_are_assertion_failures(self):
+    def test_node_assert_and_promise_mismatches_are_assertion_failures(self):
         # why: Vitest's JSON stacks omit the matcher hint and vary in how they name assertions.
-        # catches: treating a failed node assertion or an unexpectedly resolved promise as a runner error
+        # catches: treating a failed node assertion or a promise mismatch as a runner error
         self.assert_verdicts({"tax": """
 import assert from 'node:assert';
+import strict from 'node:assert/strict';
 // why: tax is a fixed charge
 // catches: amount [patch: faults/tax.patch]
 test('tax is added', () => { assert.strictEqual(withTax(20), 23); });
+// why: strict equality must also include the tax
+// catches: strict [patch: faults/tax.patch]
+test('total with tax', () => { strict.equal(withTax(20), 23); });
 // why: a taxable purchase must fail the exemption check
 // catches: exemption [patch: faults/tax.patch]
 test('no exemption', async () => {
   await expect(withTax(20) === 23 ? Promise.reject(new Error('tax')) : Promise.resolve(1)).rejects.toThrow();
+});
+// why: a correctly taxed purchase must go through
+// catches: purchase [patch: faults/tax.patch]
+test('purchase succeeds', async () => {
+  await expect(withTax(20) === 23 ? Promise.resolve(1) : Promise.reject(new Error('tax'))).resolves.toBe(1);
 });
 """}, {}, "red")
 
