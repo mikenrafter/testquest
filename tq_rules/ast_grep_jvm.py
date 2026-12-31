@@ -18,9 +18,10 @@ CLASSES = {"class_declaration", "object_declaration", "record_declaration", "enu
 LAMBDAS = {"lambda_literal", "lambda_expression", "anonymous_function"}
 CALLS = {"call_expression", "method_invocation"}
 IDENTIFIERS = {"identifier", "simple_identifier", "type_identifier"}
-TEST_ANNOTATIONS = {"Test", "ParameterizedTest", "RepeatedTest", "TestTemplate", "TestFactory", "Theory"}
+JQWIK_TESTS = {"net.jqwik.api.Property", "net.jqwik.api.Example"}
+TEST_ANNOTATIONS = {"Test", "ParameterizedTest", "RepeatedTest", "TestTemplate", "TestFactory", "Theory"} | JQWIK_TESTS
 DISABLED_ANNOTATIONS = {"Ignore", "Disabled"}
-TEST_NAMESPACES = ("org.junit.", "kotlin.test.", "androidx.test.", "android.test.")
+TEST_NAMESPACES = ("org.junit.", "kotlin.test.", "androidx.test.", "android.test.", "net.jqwik.api.")
 MODULE_MARKERS = {"build.gradle", "build.gradle.kts", "pom.xml", ".git"}
 
 STYLES = {
@@ -646,10 +647,19 @@ class File:
                     name_node = child(constructor or entry, "user_type", "scoped_identifier", "identifier")
                     if name_node is not None:
                         resolved.update(origin.annotation_targets(name_node.text(), active | {key}))
+        elif not resolved and "net.jqwik.api" in self.wildcard_imports:
+            candidate = f"net.jqwik.api.{qualified}"
+            if candidate in JQWIK_TESTS:
+                resolved.add(candidate)
         result = resolved or {qualified}
         if not active:
             self.resolved_annotations[identifier] = result
         return result
+
+    @staticmethod
+    def annotation_key(qualified):
+        # Only a resolved jqwik name identifies a property or example.
+        return qualified if qualified in JQWIK_TESTS else qualified.rsplit(".", 1)[-1]
 
     def annotations(self, node):
         modifiers = child(node, "modifiers")
@@ -662,7 +672,7 @@ class File:
                 continue
             for qualified in self.annotation_targets(target.text()):
                 if "." not in qualified or qualified.startswith(TEST_NAMESPACES):
-                    yield qualified.rsplit(".", 1)[-1], annotation
+                    yield self.annotation_key(qualified), annotation
 
     def ignored(self, node):
         return any(annotation in DISABLED_ANNOTATIONS for annotation, _ in self.annotations(node))
@@ -1560,7 +1570,7 @@ class File:
         while changed:
             changed = False
             for qualified, declaration in annotations:
-                if (qualified.rsplit(".", 1)[-1] in test_annotations
+                if (self.annotation_key(qualified) in test_annotations
                         and declaration.kind() in {"class_declaration", "annotation_type_declaration"}
                         and ("annotation" in declaration.text().split("{", 1)[0]
                              or declaration.kind() == "annotation_type_declaration")):
@@ -1569,10 +1579,10 @@ class File:
                         test_annotations.add(title)
                         changed = True
         for qualified, declaration in annotations:
-            if (qualified.rsplit(".", 1)[-1] in test_annotations
+            if (self.annotation_key(qualified) in test_annotations
                     and node_key(declaration) not in self.test_declarations
                     and ("." not in qualified or qualified.startswith(
-                        TEST_NAMESPACES + ("org.testng.",)) or qualified.rsplit(".", 1)[-1] not in TEST_ANNOTATIONS)):
+                        TEST_NAMESPACES + ("org.testng.",)) or self.annotation_key(qualified) not in TEST_ANNOTATIONS)):
                 yield declaration, declaration_name(declaration) or qualified
 
         call_kinds = ("call_expression", "additive_expression") if kotlin else ("method_invocation",)
@@ -1878,7 +1888,7 @@ def parse(source, path, language, *, scan_root=None, collection_controls=None, i
     errors = syntax_errors(syntax.root, missing=True)
     if errors:
         test_imports = any(entry.lstrip().startswith(("import org.junit.", "import kotlin.test.",
-                                                     "import io.kotest.", "import org.testng."))
+                                                     "import io.kotest.", "import org.testng.", "import net.jqwik.api."))
                            for entry in source.splitlines())
         boundary = next((parent for parent in project_ancestors(path.resolve().parent)
                          if has_project_marker(parent, {".git"})), (scan_root or Path.cwd()).resolve())
