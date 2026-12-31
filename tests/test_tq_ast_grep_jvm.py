@@ -44,6 +44,64 @@ class AstGrepJvm(TqCase):
             (30, "skip-no-reason"),
         ])
 
+    def test_jqwik_properties_and_examples(self):
+        # why: both jqwik entry points run on the JUnit Platform, providers only supply data.
+        # catches: missing imported, aliased or qualified tests and counting generators as tests
+        self.write("Numbers.kt", """
+            import net.jqwik.api.ForAll
+            import net.jqwik.api.Property as Check
+            import net.jqwik.api.Provide
+            class Numbers {
+                @Provide fun numbers() = arbitrary()
+                @Check(tries = 10) fun positive(@ForAll("numbers") n: Int) {
+                    if (n > 0) assertTrue(valid(n))
+                }
+                @net.jqwik.api.Example fun empty() {}
+                @net.jqwik.api.Disabled @Check fun later() {}
+            }
+        """)
+        self.write("Values.java", """
+            import net.jqwik.api.*;
+            class Values {
+                @Provide Arbitrary<Integer> numbers() { return Arbitraries.integers(); }
+                @Property void positive(@ForAll("numbers") int n) {
+                    if (n > 0) assertTrue(valid(n));
+                }
+                @Example void empty() {}
+                @Disabled @net.jqwik.api.Property void later() {}
+            }
+        """)
+        for path, start in (("Numbers.kt", 6), ("Values.java", 4)):
+            with self.subTest(path=path):
+                self.assertEqual(self.locations(path), [(start, "guarded-assert"),
+                                                       (start + 3, "no-assert"),
+                                                       (start + 4, "skip-no-reason")])
+                rows = json.loads(self.tq("witness", "--json", path, code=(1,)))
+                self.assertEqual([(row["line"], row["rule"]) for row in rows], [(start, "missing-witness")])
+
+    def test_property_and_example_need_jqwik_resolution(self):
+        # why: Property and Example can belong to unrelated libraries.
+        # catches: short-name matches even in files importing other jqwik annotations
+        self.write("Other.kt", """
+            import net.jqwik.api.ForAll
+            import org.junit.Test
+            class Other {
+                @Property fun helper() {}
+                @Example fun sample() {}
+                @Test fun control() {}
+            }
+        """)
+        self.write("Other.java", """
+            import net.jqwik.api.*;
+            import other.Property;
+            class Other {
+                @Property void helper() {}
+                @other.Example void sample() {}
+            }
+        """)
+        self.assertEqual(self.locations("Other.kt"), [(6, "no-assert")])
+        self.assertEqual(self.locations("Other.java"), [])
+
     def test_java_fluent_and_loop_boundaries(self):
         # WHY: a fluent transformation is only setup, while a one-entry loop runs its check.
         # catches: treating builder options as checks or ignoring the first Java iteration

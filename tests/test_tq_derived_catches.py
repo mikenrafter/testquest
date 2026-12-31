@@ -1,6 +1,7 @@
 """Compile-gated Kotlin replay contracts, exercised through catches and fresh XML."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -10,6 +11,59 @@ from test_tq import TqCase
 from tq_rules import catches
 if importlib.util.find_spec("ast_grep_py"):
     from tq_rules.ast_grep_lint import parse
+
+
+@unittest.skipUnless(os.environ.get("TQ_JQWIK_GRADLE"), "set TQ_JQWIK_GRADLE=1 with Gradle and a JDK on PATH")
+class JqwikGradleTests(TqCase):
+    def test_gradle_runs_only_the_selected_property(self):
+        # why: a jqwik property has parameters but its Gradle selector is still Class.method.
+        # catches: running the failing sibling or losing the property assertion in the XML report
+        self.git("init", "-q")
+        self.write("settings.gradle", "rootProject.name = 'numbers'")
+        self.write("build.gradle", """
+            plugins { id 'java' }
+            repositories { mavenCentral() }
+            dependencies {
+                testImplementation platform('org.junit:junit-bom:5.11.4')
+                testImplementation 'org.junit.jupiter:junit-jupiter-api'
+                testImplementation 'net.jqwik:jqwik:1.9.2'
+                testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+            }
+            test { useJUnitPlatform() }
+        """)
+        self.write("src/main/java/example/Number.java", """
+            package example;
+            class Number {
+                static int identity(int n) { return n; }
+            }
+        """)
+        self.write("fault.patch", """
+            --- a/src/main/java/example/Number.java
+            +++ b/src/main/java/example/Number.java
+            @@ -1,4 +1,4 @@
+             package example;
+             class Number {
+            -    static int identity(int n) { return n; }
+            +    static int identity(int n) { return n + 1; }
+             }
+        """)
+        self.write("src/test/java/example/NumberTest.java", """
+            package example;
+            import net.jqwik.api.*;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            class NumberTest {
+                @Example void sibling() { throw new AssertionError(); }
+                // catches: off by one [patch: fault.patch]
+                @Property(tries = 5) void identity(@ForAll int n) {
+                    assertEquals(n, Number.identity(n));
+                }
+            }
+        """)
+        self.commit("Add jqwik property and fault")
+        selector = "example.NumberTest.identity"
+        rows = catches.run(self.repo, False, "gradle :test --max-workers=1 --tests {test}",
+                           parser=parse, selectors=[selector])
+        self.assertEqual([(row["test"], row["status"]) for row in rows], [(selector, "red")], rows)
 
 
 @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
@@ -105,6 +159,27 @@ class ValueTest {
         self.assertEqual(len(rows), 1)
         self.assertEqual((self.repo / self.product).read_bytes(), self.original)
         return rows[0]
+
+    def test_jqwik_property_replays_its_own_fault(self):
+        # why: a provider next to the property must not receive its note or selector.
+        # catches: dropping jqwik notes or running the whole test class
+        self.write(str(self.test_path), """
+            package example
+            import net.jqwik.api.Property
+            import net.jqwik.api.Provide
+            import net.jqwik.api.ForAll
+            import org.junit.Assert.assertEquals
+            class ValueTest {
+                @Provide fun numbers() = arbitrary()
+                // catches: incorrect product value
+                @Property fun value(@ForAll("numbers") n: Int) {
+                    assertEquals(37, product())
+                }
+            }
+        """)
+        row = self.replay()
+        self.assertEqual((row["test"], row["status"]), ("example.ValueTest.value", "red"))
+        self.assertGreater(row["derived"]["assertion_kills"], 0)
 
     def test_no_patch_note_catches_a_compiled_source_fault(self):
         # why: a written fault note can provide sensitivity evidence without a maintained patch.
