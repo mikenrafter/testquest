@@ -178,6 +178,61 @@ class SelectionCases:
                 self.assertEqual(sorted((description, verdict) for _, description, verdict in result),
                                  [(name, status) for name in noted])
 
+    def test_tagged_tables_have_no_reliable_location_for_default_replay(self):
+        # why: Vitest 5 can report a tagged table inside the next test, or outside its own registration.
+        # catches: crediting that table's failure to the next test, or dropping the scoped command escape
+        above = """const due = () => { return 21; };
+test.each`
+  kind
+  ${'with tax'}
+`('total $kind', () => { expect(withTax(20)).toBe(23); });
+// why: the count scales the total
+// catches: neighbour [patch: faults/tax.patch]
+test.each([['net']])('total %s', () => {
+  expect(total(7, 3)).toBe(due());
+});
+"""
+        cases = {}
+        for method in ("each", "for"):
+            path = f"tests/{method}.test.ts"
+            self.write(path, IMPORTS + above.replace("test.each`", f"test.{method}`"))
+            cases[path] = [
+                (["total with tax"], "src/cart.ts", "net + 3", f"test.{method}`"),
+                (["total net"], "src/cart.ts", "price * count", "test.each(["),
+            ]
+        self.write("tests/noted.test.ts", IMPORTS + """
+// why: tax is a fixed charge
+// catches: tagged [patch: faults/tax.patch]
+test.each`
+  count
+  ${3}
+`('tax is added $count', () => { expect(withTax(20)).toBe(23); });
+// why: the count scales the total
+// catches: unrelated [patch: faults/sum.patch]
+test('total', () => { expect(total(7, 3)).toBe(21); });
+""")
+        cases["tests/noted.test.ts"] = [
+            (["tax is added 3"], "src/cart.ts", "net + 3", "test.each`"),
+            (["total"], "src/cart.ts", "price * count", "test('total'"),
+        ]
+        self.commit("Exercise overlapping and unrelated table titles")
+        runners = list(self.runners())
+        self.assertNotEqual(runners, [])
+        for label, install in runners:
+            with self.subTest(vitest=label):
+                install(cases)
+                rows = json.loads(self.tq("catches", "--repo", self.repo, "--json", code=(0, 1, 2)))
+                self.assertEqual([(row["description"], row["status"]) for row in rows], [
+                    ("neighbour", "error"), ("neighbour", "error"), ("tagged", "error"), ("unrelated", "red"),
+                ])
+                for row in rows:
+                    if row["status"] == "error":
+                        self.assertIn("tagged", row["detail"])
+                        self.assertIn("--cmd", row["detail"])
+                        self.assertIn("{file}", row["detail"])
+                scoped = self.replay("--cmd", "node_modules/.bin/vitest run {file} -t {test}", code=2)
+                self.assertEqual([status for _, _, status in scoped], ["error", "error", "red", "red"])
+
     def test_a_table_that_may_run_another_declaration_gets_no_verdict(self):
         # why: the noted rows pass with this fault. Only the other declaration fails, so "red" credits the wrong test.
         # catches: a verdict from a wildcard that also matches the name of another test, group, table or loop
@@ -329,6 +384,17 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
             program = self.repo / "node_modules" / ".bin" / "vitest"
             program.write_text(f"#!{sys.executable}\nprint('Tests  1 passed')\n")
             self.assertEqual(self.replay(code=2), [("tests/cart.test.ts", "count added to the price", "error")])
+        with self.subTest(run="malformed report"):
+            program = self.repo / "node_modules" / ".bin" / "vitest"
+            program.write_text(f"#!{sys.executable}\n" + """
+from pathlib import Path
+import sys
+report = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--outputFile="))
+Path(report).write_text('{"testResults": [null]}')
+""")
+            rows = json.loads(self.tq("catches", "--repo", self.repo, "--json", code=(2,)))
+            self.assertEqual([row["status"] for row in rows], ["error"])
+            self.assertIn("Cannot verify Vitest report", rows[0]["detail"])
         with self.subTest(run="vitest is not installed"):
             shutil.rmtree(self.repo / "node_modules")
             self.assertEqual(self.replay(code=2), [("tests/cart.test.ts", "count added to the price", "error")])
@@ -514,6 +580,21 @@ class InstalledVitestReplay(SelectionCases, ReplayCase):
                 shutil.rmtree(self.repo / "node_modules", ignore_errors=True)
                 shutil.copytree(packages, self.repo / "node_modules", symlinks=True)
             yield str(packages), install
+
+    def test_node_assert_and_rejects_are_assertion_failures(self):
+        # why: Vitest's JSON stacks omit the matcher hint and vary in how they name assertions.
+        # catches: treating a failed node assertion or an unexpectedly resolved promise as a runner error
+        self.assert_verdicts({"tax": """
+import assert from 'node:assert';
+// why: tax is a fixed charge
+// catches: amount [patch: faults/tax.patch]
+test('tax is added', () => { assert.strictEqual(withTax(20), 23); });
+// why: a taxable purchase must fail the exemption check
+// catches: exemption [patch: faults/tax.patch]
+test('no exemption', async () => {
+  await expect(withTax(20) === 23 ? Promise.reject(new Error('tax')) : Promise.resolve(1)).rejects.toThrow();
+});
+"""}, {}, "red")
 
     def test_only_rows_from_the_noted_registration_can_decide_the_verdict(self):
         # why: the faulty product can change which cases run, even on the same line as the noted table.
