@@ -195,6 +195,8 @@ class SelectionCases:
             "variable": note % "variable" + table + f"const title = 'total with tax';\ntest(title, {fails});",
             "for": note % "for" + table + f"test.for(['with tax'])('total %s', {fails});",
             "alias": note % "alias" + table + f"const rows = test.each(['with tax']);\nrows('total %s', {fails});",
+            "choice": note % "choice" + table + "const maybe = process.env.NEVER ? test.skip : test;\n"
+                      f"maybe('total with tax', {fails});",
             "helper": f"function register() {{ test('is due', {fails}); }}\n"
                       f"describe.each(['net'])('total %s', () => {{\n{note % 'helper'}test('is due', {passes});\n}});\n"
                       "describe('total with tax', register);",
@@ -371,7 +373,9 @@ else:
         due = "() => { expect(total(7, 3)).toBe(21); }"
         note = "// why: the due amount scales\n// catches: %s [patch: faults/sum.patch]\n"
         self.write("tests/cart.test.ts", IMPORTS + note % "escaped" + rf"test('doesn\'t \u{{41}}dd', {due});" + "\n"
-                   + note % "twin" + f"test('total', {due});\ntest('total', {due});")
+                   + note % "twin" + f"test('total', {due});\ntest('total', {due});\n"
+                   + "test('parent', async (t) => {\n" + note % "subtest"
+                   + f"await t.test('part', {due});\nawait t.test('part', {due});\n}});")
         self.commit("Add cart tests")
         received = self.scratch / "received.txt"
         runner = self.scratch / "runner.py"
@@ -389,6 +393,7 @@ else:
         self.assertEqual(self.replay("--cmd", f"{sys.executable} {runner} {{test}}", code=2), [
             ("tests/cart.test.ts", "escaped", "red"),
             ("tests/cart.test.ts", "twin", "error"),
+            ("tests/cart.test.ts", "subtest", "error"),
         ])
         self.assertEqual(received.read_text().splitlines(), [repr(["doesn't Add"])] * 2)
 
