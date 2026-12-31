@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import unittest
@@ -45,6 +46,9 @@ describe('cart', () => {
   test('total', () => { expect(refund(21, 5)).toBe(16); });
 });
 """
+IMPORTS = """import { describe, expect, test } from 'vitest';
+import { total, withTax } from '../src/cart';
+"""
 FAULTS = {
     "sum": ("src/cart.ts", "price * count", "price + count"),
     "tax": ("src/cart.ts", "net + 3", "net"),
@@ -59,6 +63,8 @@ CART_CASES = {
 
 
 class ReplayCase(TqCase):
+    maxDiff = None
+
     def setUp(self):
         super().setUp()
         self.log = self.scratch / "runs.jsonl"
@@ -83,7 +89,8 @@ class ReplayCase(TqCase):
         program.chmod(0o755)
 
     def replay(self, *args, code):
-        rows = json.loads(self.tq("catches", "--repo", self.repo, "--json", *args, code=(code,)))
+        codes = code if isinstance(code, tuple) else (code,)
+        rows = json.loads(self.tq("catches", "--repo", self.repo, "--json", *args, code=codes))
         return [(row["path"], row["description"], row["status"]) for row in rows]
 
     def runs(self):
@@ -151,6 +158,131 @@ class SelectionCases:
                     ("tests/cart.test.ts", "printf placeholders", "red"),
                     ("tests/cart.test.ts", "field placeholders", "red"),
                 ])
+
+    def assert_verdicts(self, sources, cases, status):
+        """Commit one test file for each source. Every note must get `status` on every vitest."""
+        for name, body in sources.items():
+            self.write(f"tests/{name}.test.ts", IMPORTS + body)
+        self.commit("Add test files")
+        noted = sorted(re.findall(r"// catches: (\w+)", "".join(sources.values())))
+        runners = list(self.runners())
+        self.assertNotEqual(runners, [])
+        for label, install in runners:
+            with self.subTest(vitest=label):
+                install({f"tests/{name}.test.ts": entries for name, entries in cases.items()})
+                result = self.replay(code=(0, 1, 2))
+                self.assertEqual(sorted((description, verdict) for _, description, verdict in result),
+                                 [(name, status) for name in noted])
+
+    def test_a_table_that_may_run_another_declaration_gets_no_verdict(self):
+        # why: the noted rows pass with this fault. Only the other declaration fails, so "red" credits the wrong test.
+        # catches: a verdict from a wildcard that also matches the name of another test, group, table or loop
+        # catches: comparing the declarations tq lists, which leaves out loops and test.for
+        note = "// why: the due amount ignores tax\n// catches: %s [patch: faults/tax.patch]\n"
+        passes = "() => { expect(total(7, 3)).toBe(21); }"
+        fails = "() => { expect(withTax(20)).toBe(23); }"
+        table = f"test.each(['net'])('total %s', {passes});\n"
+        sources = {
+            "test": note % "test" + table + f"test('total with tax', {fails});",
+            "nested": note % "nested" + table + f"describe('total with', () => {{ test('tax', {fails}); }});",
+            "group": f"describe.each(['net'])('total %s', () => {{\n{note % 'group'}test('is due', {passes});\n}});\n"
+                     f"describe('total with tax', () => {{ test('is due', {fails}); }});",
+            "table": note % "table" + f"test.each(['net'])('total %s due', {passes});\n"
+                     f"test.each(['total with'])('%s tax due', {fails});",
+            "skipped": note % "skipped" + f"test.each(['net'])('total %s', {passes});\n"
+                       f"test.skip('total skipped', {passes});\ntest('total with tax', {fails});",
+            "loop": note % "loop" + table + f"for (const kind of ['with tax']) test(`total ${{kind}}`, {fails});",
+            "variable": note % "variable" + table + f"const title = 'total with tax';\ntest(title, {fails});",
+            "for": note % "for" + table + f"test.for(['with tax'])('total %s', {fails});",
+            "alias": note % "alias" + table + f"const rows = test.each(['with tax']);\nrows('total %s', {fails});",
+            "helper": f"function register() {{ test('is due', {fails}); }}\n"
+                      f"describe.each(['net'])('total %s', () => {{\n{note % 'helper'}test('is due', {passes});\n}});\n"
+                      "describe('total with tax', register);",
+            "twin": note % "twin" + f"test('total', {passes});\ntest('total', {fails});",
+        }
+        noted, other = ("src/cart.ts", "price * count"), ("src/cart.ts", "net + 3")
+        names = {name: (["total net"], ["total with tax"]) for name in sources}
+        names["nested"] = ["total net"], ["total with", "tax"]
+        names["group"] = names["helper"] = ["total net", "is due"], ["total with tax", "is due"]
+        names["table"] = ["total net due"], ["total with tax due"]
+        names["twin"] = ["total"], ["total"]
+        cases = {name: [(own, *noted), (foreign, *other)] for name, (own, foreign) in names.items()}
+        self.assert_verdicts(sources, cases, "error")
+
+    def test_a_table_beside_names_it_cannot_match_keeps_its_verdict(self):
+        # why: refusing every table with a neighbour would hide faults that the noted rows do catch.
+        # catches: comparing titles without their groups, or reading %i as any text
+        # catches: refusing a table because of the calls inside its own callback
+        note = "// why: the due amount scales\n// catches: %s [patch: faults/sum.patch]\n"
+        due = "() => { expect(total(7, 3)).toBe(21); }"
+        plain = "() => { expect(1 + 1).toBe(2); }"
+        sources = {
+            "groups": f"describe('net', () => {{\n{note % 'groups'}test.each(['due'])('total %s', {due});\n}});\n"
+                      f"describe('gross', () => {{ test.each(['due'])('total %s', {plain}); }});",
+            "number": note % "number" + f"test.each([3])('total of %i', {due});\ntest('total of three', {plain});",
+            "longer": note % "longer" + f"test.each(['due'])('%s total', {due});\ntest('due total with tax', {plain});",
+            "inner": note % "inner" + "test.each(['due'])('total %s', () => {\n"
+                     "  ['total a'].forEach(() => { expect(total(7, 3)).toBe(21); });\n});\n"
+                     f"test('other', {plain});",
+            "loop": note % "loop" + f"test.each(['due'])('total %s', {due});\n"
+                    f"for (const kind of ['a']) test(`sum of ${{kind}}`, {plain});",
+        }
+        noted, other = ("src/cart.ts", "price * count"), ("src/cart.ts", "")
+        cases = {
+            "groups": [(["net", "total due"], *noted), (["gross", "total due"], *other)],
+            "number": [(["total of 3"], *noted), (["total of three"], *other)],
+            "longer": [(["due total"], *noted), (["due total with tax"], *other)],
+            "inner": [(["total due"], *noted), (["other"], *other)],
+            "loop": [(["total due"], *noted), (["sum of a"], *other)],
+        }
+        self.assert_verdicts(sources, cases, "red")
+
+    def test_a_title_written_with_escapes_selects_the_name_it_evaluates_to(self):
+        # why: vitest compares the evaluated title. The source spelling of these titles matches no test.
+        # catches: a title sent as spelled, or decoded by Python's rules, which differ for \\/, \\a, \\N and \\u{...}
+        titles = {
+            "quote": (r"'doesn\'t ignore the count'", "doesn't ignore the count"),
+            "double": (r'"the \"due\" amount"', 'the "due" amount'),
+            "backtick": (r"`the \`due\` amount`", "the `due` amount"),
+            "backslash": (r"'cart\\new'", "cart\\new"),
+            "control": (r"'a\tb\nc\vd'", "a\tb\nc\vd"),
+            "identity": (r"'a\/b \a \N \d'", "a/b a N d"),
+            "hex": (r"'\x41\u0042\u{43}\u{0000044}'", "ABCD"),
+            "pair": (r"'\uD83D\uDED2 and \u{1F6D2}'", "\U0001F6D2 and \U0001F6D2"),
+            "continued": ("'one \\\ntitle'", "one title"),
+            "lines": ("`two\nlines`", "two\nlines"),
+            "dollar": (r"`costs \${price}`", "costs ${price}"),
+        }
+        due = "() => { expect(total(7, 3)).toBe(21); }"
+        note = "// why: the due amount scales\n// catches: %s [patch: faults/sum.patch]\n"
+        sources = {"titles": "\n".join(note % name + f"test({source}, {due});" for name, (source, _) in titles.items())
+                   + "\n" + note % "table" + rf"test.each([3])('it\'s \x25i', {due});"}
+        product = ("src/cart.ts", "price * count")
+        cases = {"titles": [([name], *product) for _, name in titles.values()] + [(["it's 3"], *product)]}
+        self.assert_verdicts(sources, cases, "red")
+
+    def test_a_title_known_only_at_run_time_gets_no_verdict(self):
+        # why: the source spelling of a substitution can be the real name of a different test.
+        # catches: reading ${kind} as text, which selects the escaped title below it and reports its failure
+        # catches: a NUL or half a surrogate pair, which no command line can carry, stopping the whole command
+        note = "// why: the due amount ignores tax\n// catches: %s [patch: faults/tax.patch]\n"
+        passes = "() => { expect(total(7, 3)).toBe(21); }"
+        sources = {
+            "substitution": "const kind = 'net';\n" + note % "substitution" + f"test(`total ${{kind}}`, {passes});\n"
+                            r"test(`total \${kind}`, () => { expect(withTax(20)).toBe(23); });",
+            "group": "const kind = 'net';\ndescribe(`cart ${kind}`, () => {\n" + note % "group"
+                     + f"test('total', {passes});\n}});",
+            "nul": note % "nul" + rf"test('a\0b', {passes});",
+            "surrogate": note % "surrogate" + rf"test('a\uD83Db', {passes});",
+        }
+        product = ("src/cart.ts", "price * count")
+        cases = {
+            "substitution": [(["total net"], *product), (["total ${kind}"], "src/cart.ts", "net + 3")],
+            "group": [(["cart net", "total"], *product)],
+            "nul": [(["a\0b"], *product)],
+            "surrogate": [(["a\ud83db"], *product)],
+        }
+        self.assert_verdicts(sources, cases, "error")
 
 
 @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
@@ -232,6 +364,33 @@ else:
         self.assertEqual(received.read_text().splitlines(),
                          ["['cart total']"] * 4 + ["['cart total with tax']"] * 2)
         self.assertEqual(self.runs(), [])
+
+    def test_a_given_command_receives_the_evaluated_title_and_no_ambiguous_one(self):
+        # why: a named runner selects by the same titles, so it can credit the wrong test in the same way.
+        # catches: decoding titles, or refusing ambiguous ones, only for vitest
+        due = "() => { expect(total(7, 3)).toBe(21); }"
+        note = "// why: the due amount scales\n// catches: %s [patch: faults/sum.patch]\n"
+        self.write("tests/cart.test.ts", IMPORTS + note % "escaped" + rf"test('doesn\'t \u{{41}}dd', {due});" + "\n"
+                   + note % "twin" + f"test('total', {due});\ntest('total', {due});")
+        self.commit("Add cart tests")
+        received = self.scratch / "received.txt"
+        runner = self.scratch / "runner.py"
+        runner.write_text(f"""
+from pathlib import Path
+import sys
+with open({str(received)!r}, "a") as log:
+    log.write(repr(sys.argv[1:]) + "\\n")
+if "price * count" in Path("src/cart.ts").read_text():
+    print("# pass 1")
+else:
+    print("AssertionError [ERR_ASSERTION]: 10 !== 21")
+    sys.exit(1)
+""", encoding="utf-8")
+        self.assertEqual(self.replay("--cmd", f"{sys.executable} {runner} {{test}}", code=2), [
+            ("tests/cart.test.ts", "escaped", "red"),
+            ("tests/cart.test.ts", "twin", "error"),
+        ])
+        self.assertEqual(received.read_text().splitlines(), [repr(["doesn't Add"])] * 2)
 
     def test_python_and_typescript_notes_each_use_their_own_default_runner(self):
         # why: one repository can hold both, and Python replay must keep its unittest default.
