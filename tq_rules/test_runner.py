@@ -115,16 +115,20 @@ class Runner:
         result, error = catches.invoke(command, directory, environment)
         if result is None:
             return Run(classifier, "error", error)
-        output = ANSI.sub("", result.stdout + "\n" + result.stderr).replace("\r", "\n")
-        detail = output.strip()
-        invalid, assertion, passed = RUNNERS[classifier]
-        if (result.returncode == 0 and not re.search(invalid, output, re.MULTILINE)
-                and re.search(passed, output, re.MULTILINE)):
-            return Run(classifier, "pass", "")
-        if (result.returncode in {1, 101} and not re.search(invalid, output, re.MULTILINE)
-                and re.search(assertion, output, re.MULTILINE)):
-            return Run(classifier, "assertion", detail)
-        return Run(classifier, "error", f"Exit {result.returncode}. {detail}".strip())
+        return classify_output(classifier, result)
+
+
+def classify_output(classifier, result):
+    output = ANSI.sub("", result.stdout + "\n" + result.stderr).replace("\r", "\n")
+    detail = output.strip()
+    invalid, assertion, passed = RUNNERS[classifier]
+    if (result.returncode == 0 and not re.search(invalid, output, re.MULTILINE)
+            and re.search(passed, output, re.MULTILINE)):
+        return Run(classifier, "pass", "")
+    if (result.returncode in {1, 101} and not re.search(invalid, output, re.MULTILINE)
+            and re.search(assertion, output, re.MULTILINE)):
+        return Run(classifier, "assertion", detail)
+    return Run(classifier, "error", f"Exit {result.returncode}. {detail}".strip())
 
 
 def runner_environment(directory):

@@ -131,7 +131,9 @@ def refusal(directory, path, test, paths, *, scoped, default):
     if not test.title_parts or full_title(test.title_parts) is None:
         return "This test's title is known only at run time, or no command line can carry it. Replay needs a literal title."
     if default:
-        return None
+        # Vitest 5 can report a tagged table at its transformed position, even inside another test.
+        # Other files still have a distinct path in the report.
+        paths = (path,)
 
     # With {file}, a substring filter can also match longer paths. Without it, check the whole snapshot.
     hint = "" if scoped else " Add {file} to --cmd to limit the search."
@@ -143,13 +145,24 @@ def refusal(directory, path, test, paths, *, scoped, default):
         if other != path and source.is_symlink() and not source.resolve().is_relative_to(directory.resolve()):
             return f"Test link leaves the replay copy: {other}." + hint
         try:
-            syntax = Syntax.parse(source.read_text(encoding="utf-8"), ECMASCRIPT_LANGUAGES[other.suffix])
+            text = source.read_text(encoding="utf-8")
+            if default and "`" not in text:
+                return None
+            syntax = Syntax.parse(text, ECMASCRIPT_LANGUAGES[other.suffix])
         except (OSError, UnicodeError) as error:
             return f"Cannot read {other}: {error}." + (hint if other != path else "")
         # The noted registration came from this same recovered tree. Valid TypeScript can have error nodes.
         if other != path and syntax.errors():
             return f"Cannot verify test titles in {other}." + hint
         for call, titles in registrations(File(syntax, other, None)):
+            if default:
+                callee = expression(call.field("function"))
+                table = callee.field("arguments") if callee.kind() == "call_expression" else None
+                if (table is not None and table.kind() == "template_string"
+                        and (offset(call) == first or may_select(test.title_parts, titles))):
+                    return (f"Vitest can misreport the location of the tagged table at {path}:{line(call)}. "
+                            "Use --cmd with {file} and {test} to select a unique title.")
+                continue
             if other == path and first <= offset(call) < last:
                 continue
             if may_select(test.title_parts, titles):
