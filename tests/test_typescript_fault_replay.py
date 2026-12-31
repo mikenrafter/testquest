@@ -335,16 +335,67 @@ class TypeScriptFaultReplay(SelectionCases, ReplayCase):
             return {str(path.relative_to(self.repo)): path.read_bytes() for path in self.repo.rglob("*")
                     if path.is_file() and ".git" not in path.relative_to(self.repo).parts}
 
+        (self.repo / "node_modules" / "package-link").symlink_to(".bin/vitest")
+        temp = self.scratch / "tmp-link"
+        temp.symlink_to(self.scratch, target_is_directory=True)
         before = contents()
-        self.replay(code=1)
+        self.tq("catches", "--repo", self.repo, code=(1,), env=dict(os.environ, TMPDIR=str(temp)))
         runs = self.runs()
         # Three notes, each run on the clean copy and on the faulty one, and each run wrote a cache somewhere.
         self.assertEqual(len(runs), 6)
         self.assertEqual([run["cwd"] for run in runs if Path(run["cwd"]).is_relative_to(self.repo.resolve())], [])
         self.assertEqual(contents(), before)
 
-    def test_a_given_command_replaces_vitest_and_receives_the_full_title(self):
-        # why: Jest and node:test projects name their runner, and docs/slices.md promises them the full test title.
+    def test_a_given_command_can_only_credit_a_unique_match(self):
+        # why: a project-wide name filter can run an unrelated test in a directory lint skips.
+        # catches: scanning just the files with notes, ignoring links, or overlooking a broken test file
+        path = "tests/cart.test.ts"
+        self.write(path, CART_TESTS)
+        self.commit("Add cart tests")
+        self.install(CART_CASES, " ")
+        command = "node_modules/.bin/vitest run -t {test}"
+        scoped = command + " {file}"
+        expected = [(path, "count added to the price", "red"),
+                    (path, "tax dropped, which this test cannot see", "green"),
+                    (path, "tax dropped", "red")]
+        self.assertEqual(self.replay("--cmd", command, code=1), expected)
+        twin = "test('cart total', () => {});"
+        self.write("link-source.txt", twin)
+        (self.repo / "linked.test.js").symlink_to("link-source.txt")
+        self.commit("Link a second registration")
+        ambiguous = [(path, expected[0][1], "error"), (path, expected[1][1], "error"), expected[2]]
+        self.assertEqual(self.replay("--cmd", command, code=2), ambiguous)
+        self.assertEqual(self.replay("--cmd", scoped, code=1), expected)
+        (self.repo / "linked.test.js").unlink()
+        for folder in ("dist", "build", "coverage", "target"):
+            with self.subTest(folder=folder):
+                other = self.write(f"{folder}/copy.test.ts", twin)
+                self.git("add", "-f", str(other))
+                self.assertEqual(self.replay("--worktree", "--cmd", command, code=2), ambiguous)
+                other.unlink()
+        broken = self.write("dist/bad.js", "test('missing body', () => ;")
+        self.git("add", "-f", str(broken))
+        refused = [(path, description, "error") for _, description, _ in expected]
+        self.assertEqual(self.replay("--worktree", "--cmd", command, code=2), refused)
+        broken.write_bytes(b"\xff")
+        self.assertEqual(self.replay("--worktree", "--cmd", scoped, code=2), refused)
+
+    def test_a_file_filter_that_also_selects_a_longer_path_gets_no_credit(self):
+        # why: vitest treats even an absolute path as a substring.
+        # catches: a failing .tsx sibling counted against a passing .ts test
+        path = "tests/cart.test.ts"
+        self.write(path, CART_TESTS)
+        self.write(path + "x", "test('cart total', () => {});")
+        self.commit("Add overlapping test paths")
+        self.install({**CART_CASES, path + "x": [(["cart", "total"], "src/cart.ts", "net + 3")]}, " ")
+        self.assertEqual(self.replay(code=2), [
+            (path, "count added to the price", "error"),
+            (path, "tax dropped, which this test cannot see", "error"),
+            (path, "tax dropped", "red"),
+        ])
+
+    def test_a_given_command_replaces_vitest_and_receives_the_full_pattern(self):
+        # why: a runner that searches by pattern can count a longer title's failure against its prefix.
         # catches: running vitest anyway, or sending the inner title without its describe names
         self.write("tests/cart.test.ts", CART_TESTS)
         self.commit("Add cart tests")
@@ -357,8 +408,10 @@ from pathlib import Path
 import sys
 with open({str(received)!r}, "a") as log:
     log.write(repr(sys.argv[1:]) + "\\n")
-needed = "net + 3" if sys.argv[-1].endswith("tax") else "price * count"
-if needed in Path("src/cart.ts").read_text():
+import re
+titles = {{"cart total": "price * count", "cart total with tax": "net + 3"}}
+matches = [needed for title, needed in titles.items() if re.search(sys.argv[-1], title)]
+if matches and all(needed in Path("src/cart.ts").read_text() for needed in matches):
     print("\\u2139 tests 1\\n\\u2139 pass 1\\n\\u2139 fail 0")
 else:
     print("AssertionError [ERR_ASSERTION]: 10 !== 21\\n\\u2139 tests 1\\n\\u2139 pass 0\\n\\u2139 fail 1")
@@ -370,7 +423,7 @@ else:
             ("tests/cart.test.ts", "tax dropped", "red"),
         ])
         self.assertEqual(received.read_text().splitlines(),
-                         ["['cart total']"] * 4 + ["['cart total with tax']"] * 2)
+                         ["['^cart(?: > | )total$']"] * 4 + ["['^cart(?: > | )total with tax$']"] * 2)
         self.assertEqual(self.runs(), [])
 
     def test_a_given_command_receives_the_evaluated_title_and_no_ambiguous_one(self):
@@ -378,7 +431,7 @@ else:
         # catches: decoding titles, or refusing ambiguous ones, only for vitest
         due = "() => { expect(total(7, 3)).toBe(21); }"
         note = "// why: the due amount scales\n// catches: %s [patch: faults/sum.patch]\n"
-        self.write("tests/cart.test.ts", IMPORTS + note % "escaped" + rf"test('doesn\'t \u{{41}}dd', {due});" + "\n"
+        self.write("tests/cart.test.ts", IMPORTS + note % "escaped" + rf"test('doesn\'t \u{{41}}dd (x.y|z)', {due});" + "\n"
                    + note % "twin" + f"test('total', {due});\ntest('total', {due});\n"
                    + "test('parent', async (t) => {\n" + note % "subtest"
                    + f"await t.test('part', {due});\nawait t.test('part', {due});\n}});")
@@ -401,7 +454,7 @@ else:
             ("tests/cart.test.ts", "twin", "error"),
             ("tests/cart.test.ts", "subtest", "error"),
         ])
-        self.assertEqual(received.read_text().splitlines(), [repr(["doesn't Add"])] * 2)
+        self.assertEqual(received.read_text().splitlines(), [repr([r"^doesn't Add \(x\.y\|z\)$"])] * 2)
 
     def test_python_and_typescript_notes_each_use_their_own_default_runner(self):
         # why: one repository can hold both, and Python replay must keep its unittest default.

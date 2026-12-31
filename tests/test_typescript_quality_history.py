@@ -24,6 +24,27 @@ class TypeScriptQualityHistory(TqCase):
                 for row in result["findings"] if row["rule"] in QUALITY | {"parse-error"}]
         return rows, result.get("skipped", [])
 
+    def test_default_engine_reports_history_and_parse_errors_only(self):
+        # why: opting into history should not turn on the full JavaScript lint suite.
+        # catches: emitting no-assert by default, dropping parse errors, or discarding an allowed missing-why
+        self.write("cart.test.ts", """
+            test('total', () => calculate());
+            // tq: allow missing-why The fixture exercises missing notes
+            test('tax', () => tax());
+        """)
+        self.write("bad.test.js", "").write_bytes(b"\xff")
+        self.commit("Add cart tests\n\nTest-Phase: red")
+
+        def findings(*args):
+            report = json.loads(self.tq("lint", "--since", self.base, "--json", *args, code=(1,)))
+            return [(row["path"], row["line"], row["rule"]) for row in report["findings"]]
+
+        history = [("bad.test.js", 1, "parse-error"), ("cart.test.ts", 1, "missing-catches"),
+                   ("cart.test.ts", 1, "missing-why"), ("cart.test.ts", 3, "missing-catches")]
+        self.assertEqual(findings(), history)
+        self.assertEqual(findings("--engine", "ast-grep"),
+                         sorted(history + [("cart.test.ts", line, "no-assert") for line in (1, 3)]))
+
     def test_each_note_belongs_to_the_test_it_describes(self):
         # why: a note credited to a neighbour hides an unexplained test, and a missed one blocks a good test.
         # catches: measuring "above" from the callback body, so notes over a test.each table are lost

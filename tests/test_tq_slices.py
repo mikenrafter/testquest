@@ -455,6 +455,34 @@ class SliceTools(TqCase):
         self.assertEqual(gate["tests"][0]["outcome"], "error")
         self.assertIn("ERR_MODULE_NOT_FOUND", gate["tests"][0]["detail"])
 
+    def test_slice_checks_the_scope_of_a_typescript_name_pattern(self):
+        # why: another file's assertion cannot establish that a changed test fails.
+        # catches: a slice bypassing the replay checks or forwarding a literal title to a regex filter
+        self.write("other.test.js", "test('total (net)', () => {});")
+        self.commit("Add unrelated test")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write("cart.test.ts", """
+            // why: the net total excludes tax
+            test('total (net)', () => {
+                // catches: M-015
+                expect(total(3)).toBe(7);
+            });
+        """)
+        self.commit("Add net test")
+        runner = self.scratch / "check.py"
+        runner.write_text(r"""
+import re, sys
+if re.search(sys.argv[1], "total (net)") and sys.argv[2:] == ["cart.test.ts"]:
+    print("AssertionError [ERR_ASSERTION]: 10 !== 7")
+    sys.exit(1)
+print("# pass 1")
+""")
+        command = f"{sys.executable} {runner} {{test}}"
+        self.run_tq("slice", "check", 1, "--base", base, command=command, code=(1,))
+        self.run_tq("slice", "check", 1, "--base", base, command=command + " {file}")
+        gates = self.events(self.repo / "slices/repo/01.jsonl")
+        self.assertEqual([gate["tests"][0]["outcome"] for gate in gates], ["error", "assertion"])
+
     def test_since_does_not_replay_untouched_pin_in_changed_file(self):
         self.add_test()
         self.fix()
