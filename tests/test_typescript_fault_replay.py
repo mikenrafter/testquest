@@ -191,15 +191,17 @@ class SelectionCases:
                      f"test.each(['total with'])('%s tax due', {fails});",
             "skipped": note % "skipped" + f"test.each(['net'])('total %s', {passes});\n"
                        f"test.skip('total skipped', {passes});\ntest('total with tax', {fails});",
-            "loop": note % "loop" + table + f"for (const kind of ['with tax']) test(`total ${{kind}}`, {fails});",
+            "loop": note % "loop" + table + f"for (const kind of ['total with']) test(`${{kind}} tax`, {fails});",
             "variable": note % "variable" + table + f"const title = 'total with tax';\ntest(title, {fails});",
-            "for": note % "for" + table + f"test.for(['with tax'])('total %s', {fails});",
-            "alias": note % "alias" + table + f"const rows = test.each(['with tax']);\nrows('total %s', {fails});",
+            "for": note % "for" + table + f"test.for(['total with'])('%s tax', {fails});",
+            "alias": note % "alias" + table + f"const title = 'total with tax', check = test;\ncheck(title, {fails});",
             "choice": note % "choice" + table + "const maybe = process.env.NEVER ? test.skip : test;\n"
                       f"maybe('total with tax', {fails});",
             "helper": f"function register() {{ test('is due', {fails}); }}\n"
                       f"describe.each(['net'])('total %s', () => {{\n{note % 'helper'}test('is due', {passes});\n}});\n"
                       "describe('total with tax', register);",
+            "separator": f"describe('cart', () => {{\n{note % 'separator'}test('total', {passes});\n}});\n"
+                         f"test('cart > total', {fails});",
             "twin": note % "twin" + f"test('total', {passes});\ntest('total', {fails});",
         }
         noted, other = ("src/cart.ts", "price * count"), ("src/cart.ts", "net + 3")
@@ -208,13 +210,14 @@ class SelectionCases:
         names["group"] = names["helper"] = ["total net", "is due"], ["total with tax", "is due"]
         names["table"] = ["total net due"], ["total with tax due"]
         names["twin"] = ["total"], ["total"]
+        names["separator"] = ["cart", "total"], ["cart > total"]
         cases = {name: [(own, *noted), (foreign, *other)] for name, (own, foreign) in names.items()}
         self.assert_verdicts(sources, cases, "error")
 
     def test_a_table_beside_names_it_cannot_match_keeps_its_verdict(self):
         # why: refusing every table with a neighbour would hide faults that the noted rows do catch.
         # catches: comparing titles without their groups, or reading %i as any text
-        # catches: refusing a table because of the calls inside its own callback
+        # catches: refusing a table because of a call inside a test, or losing the group around a loop
         note = "// why: the due amount scales\n// catches: %s [patch: faults/sum.patch]\n"
         due = "() => { expect(total(7, 3)).toBe(21); }"
         plain = "() => { expect(1 + 1).toBe(2); }"
@@ -223,9 +226,11 @@ class SelectionCases:
                       f"describe('gross', () => {{ test.each(['due'])('total %s', {plain}); }});",
             "number": note % "number" + f"test.each([3])('total of %i', {due});\ntest('total of three', {plain});",
             "longer": note % "longer" + f"test.each(['due'])('%s total', {due});\ntest('due total with tax', {plain});",
-            "inner": note % "inner" + "test.each(['due'])('total %s', () => {\n"
-                     "  ['total a'].forEach(() => { expect(total(7, 3)).toBe(21); });\n});\n"
-                     f"test('other', {plain});",
+            "inner": "const step = (name: string, body: () => void) => body();\n" + note % "inner"
+                     + f"test.each(['due'])('total %s', {due});\n"
+                     f"test('total', () => {{ step('of both', {plain}); }});",
+            "iterated": f"describe('net', () => {{\n{note % 'iterated'}test.each(['due'])('total %s', {due});\n}});\n"
+                        f"describe('gross', () => {{ ['due'].forEach(() => {{ test('net total due', {plain}); }}); }});",
             "loop": note % "loop" + f"test.each(['due'])('total %s', {due});\n"
                     f"for (const kind of ['a']) test(`sum of ${{kind}}`, {plain});",
         }
@@ -234,7 +239,8 @@ class SelectionCases:
             "groups": [(["net", "total due"], *noted), (["gross", "total due"], *other)],
             "number": [(["total of 3"], *noted), (["total of three"], *other)],
             "longer": [(["due total"], *noted), (["due total with tax"], *other)],
-            "inner": [(["total due"], *noted), (["other"], *other)],
+            "inner": [(["total due"], *noted), (["total"], *other)],
+            "iterated": [(["net", "total due"], *noted), (["gross", "net total due"], *other)],
             "loop": [(["total due"], *noted), (["sum of a"], *other)],
         }
         self.assert_verdicts(sources, cases, "red")
