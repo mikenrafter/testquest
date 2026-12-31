@@ -622,6 +622,18 @@ test('tax is available', () => {
 });
 """}, {}, "error")
 
+    def test_a_thrown_string_is_not_an_assertion(self):
+        # why: Vitest reports a thrown string verbatim and without a stack, so its text proves nothing.
+        # catches: giving a thrown 'AssertionError: ...' string the credit of a failed assertion
+        self.assert_verdicts({"tax": """
+// why: tax must apply before the total
+// catches: thrown [patch: faults/tax.patch]
+test('tax is available', () => {
+  if (withTax(20) !== 23) throw 'AssertionError: tax missing';
+  expect(total(7, 3)).toBe(21);
+});
+"""}, {}, "error")
+
     def test_node_assert_and_promise_mismatches_are_assertion_failures(self):
         # why: Vitest's JSON stacks omit the matcher hint and vary in how they name assertions.
         # catches: treating a failed node assertion or a promise mismatch as a runner error
