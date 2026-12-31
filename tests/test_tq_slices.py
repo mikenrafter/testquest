@@ -159,6 +159,7 @@ class SliceTools(TqCase):
         with source.open("a") as stream:
             stream.write(textwrap.dedent("""
                 test("counts both items", () => {
+                    // why: a slice of a pair still holds two items.
                     // catches: M-012
                     // reaches: counts both items for a pair
                     assert.equal(["a", "b"].slice(1).length, 2);
