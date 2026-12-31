@@ -85,9 +85,40 @@
           nativeBuildInputs = old.nativeBuildInputs
             ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.mold;
         };
-      pythonFor = pkgs: pkgs.python3.withPackages (ps: [
-        ((ps.ast-grep-py.override { ast-grep = astGrep pkgs; }).overrideAttrs (quickBuild pkgs))
+      # astral-experiments/ohm, a Rust fork that trades safety margins for build speed. Its
+      # README warns it may be unsound, so only tq-dev and the dev shell use it.
+      ohm = pkgs: pkgs.stdenv.mkDerivation {
+        pname = "ohm";
+        version = "1.100.0-18";
+        src = pkgs.fetchurl {
+          url = "https://github.com/astral-experiments/ohm/releases/download/ohm-1.100.0-18/ohm-1.100.0-18-x86_64-unknown-linux-gnu.tar.gz";
+          hash = "sha256-YwnFcKqXDO2asoX9QdhHFs7kBPxQVvI9DZM2mdV6zac=";
+        };
+        nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+        buildInputs = [ pkgs.stdenv.cc.cc.lib pkgs.zlib ];
+        dontConfigure = true;
+        dontBuild = true;
+        dontStrip = true;
+        installPhase = ''
+          patchShebangs install.sh
+          ./install.sh --prefix=$out --disable-ldconfig \
+            --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu
+        '';
+      };
+      ohmBuild = pkgs: old: {
+        preConfigure = (old.preConfigure or "") + ''
+          export PATH=${ohm pkgs}/bin:$PATH CARGO=${ohm pkgs}/bin/cargo RUSTC=${ohm pkgs}/bin/rustc
+        '';
+      };
+      # The other systems have no Ohm build tested here, so they iterate on the normal compiler.
+      hasOhm = pkgs: pkgs.stdenv.hostPlatform.system == "x86_64-linux";
+      pythonWith = pkgs: adjust: pkgs.python3.withPackages (ps: [
+        (adjust ((ps.ast-grep-py.override { ast-grep = astGrep pkgs; }).overrideAttrs (quickBuild pkgs)))
       ]);
+      pythonFor = pkgs: pythonWith pkgs (binding: binding);
+      devPythonFor = pkgs:
+        if hasOhm pkgs then pythonWith pkgs (binding: binding.overrideAttrs (ohmBuild pkgs))
+        else pythonFor pkgs;
       # Preserve the Dart tree shape consumed by the existing adapter.
       dartGrammar = pkgs: pkgs.tree-sitter.buildGrammar {
         language = "dart";
@@ -122,10 +153,9 @@
     {
       packages = forAllSystems (pkgs:
         let
-          python = pythonFor pkgs;
           rust-grammar = rustGrammar pkgs;
-          tq = pkgs.stdenvNoCC.mkDerivation {
-            pname = "tq";
+          tqWith = pname: python: pkgs.stdenvNoCC.mkDerivation {
+            inherit pname;
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
@@ -168,16 +198,50 @@
               mainProgram = "tq";
             };
           };
+          tq = tqWith "tq" (pythonFor pkgs);
         in
         {
           inherit tq rust-grammar;
           ast-grep = astGrep pkgs;
           default = tq;
+        } // pkgs.lib.optionalAttrs (hasOhm pkgs) {
+          # For local iteration only; see `ohm` above. Skips the suite, which outlasts the build.
+          tq-dev = (tqWith "tq-dev" (devPythonFor pkgs)).overrideAttrs { doCheck = false; };
+        });
+
+      checks = forAllSystems (pkgs:
+        let
+          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+          recipe = package: builtins.unsafeDiscardOutputDependency package.drvPath;
+        in pkgs.lib.optionalAttrs (hasOhm pkgs) {
+          # Walks the .drv files, so nothing it inspects has to be built. tq-dev is the control:
+          # if Ohm is not found there, its absence from tq proves nothing.
+          installed-without-ohm = pkgs.runCommand "installed-without-ohm" { } ''
+            build_graph() {
+              echo "$1" > new; : > seen
+              while [ -s new ]; do
+                sort -u seen new -o seen
+                xargs grep -ohE '/nix/store/[a-z0-9]{32}-[^"]*\.drv' < new | sort -u | comm -23 - seen > next
+                mv next new
+              done
+              cat seen
+            }
+            build_graph ${recipe packages.tq-dev} | grep -E -- '-ohm-[^/]*\.drv$'
+            for package in ${recipe packages.tq} ${recipe packages.default}; do
+              build_graph "$package" > graph
+              grep -E -- '-ast-grep-py-[^/]*\.drv$' graph
+              if grep -E -- '-ohm-[^/]*\.drv$' graph; then
+                echo "an installed package builds with Ohm"
+                exit 1
+              fi
+            done
+            touch $out
+          '';
         });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (pythonFor pkgs) (astGrep pkgs) pkgs.git ];
+          packages = [ (devPythonFor pkgs) (astGrep pkgs) pkgs.git ];
           TQ_PYTHON314 = "${pkgs.python314}/bin/python3.14";
           TQ_DART_GRAMMAR = "${dartGrammar pkgs}/parser";
           TQ_RUST_GRAMMAR = "${rustGrammar pkgs}/parser";

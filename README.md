@@ -40,6 +40,8 @@ Flake input:
 }
 ```
 
+For quick local builds on x86_64 Linux, `nix develop` and `nix build .#tq-dev` compile the Python binding with [Ohm](https://github.com/astral-experiments/ohm), a Rust fork whose README warns that its optimizations "may be unsound". Install or ship only `tq`, which uses the normal Rust compiler.
+
 Without Nix, use Python 3.11.4 or later, `git`, and `ast-grep-py`.
 
 ```sh
