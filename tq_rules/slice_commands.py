@@ -11,9 +11,10 @@ import unicodedata
 from uuid import uuid4
 
 from . import history, ledger, ledger_config, lint, pinned_mutants, repo, scratch
+from .ast_grep_languages import ECMASCRIPT_LANGUAGES
 from .pinned_mutants import MUTANT_ID
 from .source import Comment, note_owners, scan_paths
-from .test_runner import DEFAULT, Runner
+from .test_runner import DEFAULT, Runner, run_ecmascript
 
 
 PIN_REFERENCE = re.compile(rf"\b{MUTANT_ID}\b")
@@ -161,6 +162,8 @@ def find_test(cases, runner, name):
 
 
 def run_test(directory, runner, case):
+    if case.path.suffix in ECMASCRIPT_LANGUAGES:
+        return run_ecmascript(directory, runner=runner, path=case.path, test=case.test)
     return runner.run(directory, case.path, runner.selector(case.path, case.test))
 
 

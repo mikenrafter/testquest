@@ -480,8 +480,9 @@ print("# pass 1")
         command = f"{sys.executable} {runner} {{test}}"
         self.run_tq("slice", "check", 1, "--base", base, command=command, code=(1,))
         self.run_tq("slice", "check", 1, "--base", base, command=command + " {file}")
-        gates = self.events(self.repo / "slices/repo/01.jsonl")
-        self.assertEqual([gate["tests"][0]["outcome"] for gate in gates], ["error", "assertion"])
+        refused, scoped, accepted = self.events(self.repo / "slices/repo/01.jsonl")
+        self.assertEqual([refused["tests"][0]["outcome"], scoped["tests"][0]["outcome"], accepted["event"]],
+                         ["error", "assertion", "gate-ok"])
 
     def test_since_does_not_replay_untouched_pin_in_changed_file(self):
         self.add_test()

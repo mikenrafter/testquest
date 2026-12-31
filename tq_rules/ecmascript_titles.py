@@ -4,15 +4,11 @@ A title is a tuple of pieces: evaluated text, or None where only a run knows the
 of `(pieces, each)`, outermost group first. `each` marks a title whose placeholders a table fills in.
 """
 
-import re
+from string import hexdigits
 
 
-ESCAPE = re.compile(r"\\(?:(\r\n|[\n\r\u2028\u2029])|x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|u\{([0-9A-Fa-f]+)\}"
-                    r"|(0(?![0-9])|[^xu0-9]))")
 CONTROLS = {"b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r", "0": "\0"}
-# The placeholders vitest documents, and every text that some vitest version may replace.
-PLACEHOLDER = re.compile(r"(%[%sdifjoO#$]|\$\w+(?:\.\w+)*)")
-REPLACEABLE = re.compile(r"%.?|\$[\w$.]+", re.DOTALL)
+REGEX_META = frozenset(r"\^$.*+?()[]{}|")
 
 TEXT, INTEGER, SEPARATOR = object(), object(), object()
 PATTERNS = {TEXT: ".*?", INTEGER: r"-?\d+", SEPARATOR: "(?: > | )"}
@@ -26,20 +22,43 @@ STEPS = {
 
 def evaluate(source):
     """Return the value of the text between a literal's quotes, or None for an escape modules do not allow."""
-    def value(match):
-        continuation, two, four, braced, character = match.groups()
-        if continuation:
-            return ""
-        if digits := two or four or braced:
-            return chr(int(digits, 16))
-        return CONTROLS.get(character, character)
-
-    if "\\" in ESCAPE.sub("", source):
-        return None
-    try:
-        text = ESCAPE.sub(value, source)
-    except (ValueError, OverflowError):
-        return None
+    result = []
+    index = 0
+    while index < len(source):
+        character = source[index]
+        index += 1
+        if character != "\\":
+            result.append(character)
+            continue
+        if index == len(source):
+            return None
+        escape = source[index]
+        index += 1
+        if escape in "\r\n\u2028\u2029":
+            if escape == "\r" and source.startswith("\n", index):
+                index += 1
+        elif escape in "xu":
+            braced = escape == "u" and source.startswith("{", index)
+            if braced:
+                index += 1
+                end = source.find("}", index)
+            else:
+                end = index + (2 if escape == "x" else 4)
+            if not index < end <= len(source):
+                return None
+            digits = source[index:end]
+            if any(digit not in hexdigits for digit in digits):
+                return None
+            value = int(digits, 16)
+            if value > 0x10FFFF:
+                return None
+            result.append(chr(value))
+            index = end + int(braced)
+        elif escape in "0123456789" and (escape != "0" or index < len(source) and source[index] in "0123456789"):
+            return None
+        else:
+            result.append(CONTROLS.get(escape, escape))
+    text = "".join(result)
     # Python keeps two escaped halves of a surrogate pair apart.
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
 
@@ -61,43 +80,68 @@ def full_title(parts):
     if any(piece is None for pieces, _ in parts for piece in pieces):
         return None
     title = " ".join("".join(pieces) for pieces, _ in parts)
-    return None if re.search("[\0\ud800-\udfff]", title) else title
+    return None if any(c == "\0" or "\ud800" <= c <= "\udfff" for c in title) else title
 
 
-def selecting_tokens(parts):
-    """Read a known title as the names its own declaration gets."""
+def table_tokens(text, *, possible):
+    """For our own title, expand documented placeholders. For a sibling, allow any plausible expansion."""
+    start = index = 0
+    while index < len(text):
+        char = text[index]
+        end = index + 1
+        token = TEXT
+        if char == "%":
+            if end < len(text) and (possible or text[end] in "%sdifjoO#$"):
+                if not possible:
+                    if text[end] == "%":
+                        token = "%"
+                    elif text[end] in "i#$":
+                        token = INTEGER
+                end += 1
+            elif not possible:
+                index += 1
+                continue
+        elif char == "$":
+            while end < len(text):
+                if text[end].isalnum() or text[end] == "_" or possible and text[end] in ".$":
+                    end += 1
+                elif (end > index + 1 and text[end] == "." and end + 1 < len(text)
+                      and (text[end + 1].isalnum() or text[end + 1] == "_")):
+                    end += 1
+                else:
+                    break
+            if end == index + 1:
+                index += 1
+                continue
+        else:
+            index += 1
+            continue
+        yield text[start:index]
+        yield token
+        start = index = end
+    yield text[start:]
+    # Vitest 3 may append the row's value when a percent sign is no placeholder.
+    if possible and "%" in text:
+        yield TEXT
+
+
+def title_tokens(parts, *, possible):
+    """A None part stands for any groups, or no group. A None piece stands for any text."""
     tokens = []
-    for pieces, each in parts:
-        tokens.append(SEPARATOR)
-        for index, text in enumerate(PLACEHOLDER.split("".join(pieces)) if each else pieces):
-            if not each or index % 2 == 0:
-                tokens.append(text)
-            elif text == "%%":
-                tokens.append("%")
-            else:
-                tokens.append(INTEGER if text in {"%i", "%#", "%$"} else TEXT)
-    return tokens[1:]
-
-
-def possible_tokens(parts):
-    """Read any title as every name it may get. A None part stands for any groups, or no group."""
-    tokens, previous = [], None
+    previous = False
     for part in parts:
         if part is None:
             tokens.append(TEXT)
             continue
-        if previous is not None:
+        if previous:
             tokens.append(SEPARATOR)
-        pieces, each = previous = part
+        previous = True
+        pieces, each = part
         for piece in pieces:
             if piece is None:
                 tokens.append(TEXT)
             elif each:
-                for text in REPLACEABLE.split(piece):
-                    tokens += [text, TEXT]
-                # Vitest 3 appends the row's value when a percent sign is no placeholder.
-                if "%" not in piece:
-                    tokens.pop()
+                tokens.extend(table_tokens(piece, possible=possible))
             else:
                 tokens.append(piece)
     return tokens
@@ -105,7 +149,12 @@ def possible_tokens(parts):
 
 def vitest_pattern(parts):
     """Match the entire title in both Vitest 3 (space) and 5 ( > )."""
-    return "^" + "".join(PATTERNS.get(token) or re.escape(token) for token in selecting_tokens(parts)) + "$"
+    def pattern(token):
+        if token in PATTERNS:
+            return PATTERNS[token]
+        return "".join("\\" + char if char in REGEX_META else char for char in token)
+
+    return "^" + "".join(map(pattern, title_tokens(parts, possible=False))) + "$"
 
 
 def steps(tokens):
@@ -115,7 +164,7 @@ def steps(tokens):
 
 def may_select(parts, other):
     """Whether the pattern for `parts` can match a name that the declaration titled `other` may get."""
-    left, right = steps(selecting_tokens(parts)), steps(possible_tokens(other))
+    left, right = steps(title_tokens(parts, possible=False)), steps(title_tokens(other, possible=True))
     pending, seen = [(0, 0)], set()
     while pending:
         site = i, j = pending.pop()

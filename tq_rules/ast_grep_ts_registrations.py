@@ -126,14 +126,30 @@ def registrations(file):
         yield call, (*titles, (pieces, each))
 
 
-def refusal(path, test):
-    """Say why no run can be credited to this test alone, or return None."""
-    if full_title(test.title_parts) is None:
+def refusal(directory, path, test, paths, *, scoped, default):
+    """Check all registrations the runner can select, including those outside lint's inventory."""
+    if not test.title_parts or full_title(test.title_parts) is None:
         return "This test's title is known only at run time, or no command line can carry it. Replay needs a literal title."
-    file = File(Syntax.parse(path.read_text(encoding="utf-8"), ECMASCRIPT_LANGUAGES[path.suffix]), path, None)
     first, last = test.registration_span
-    for call, titles in registrations(file):
-        if not first <= offset(call) < last and may_select(test.title_parts, titles):
-            return (f"This test's title may also select the test registered on line {line(call)}, "
-                    "whose failure would count as this test's. Give them titles that cannot match each other.")
+    for other in paths:
+        if other.suffix not in ECMASCRIPT_LANGUAGES:
+            continue
+        # Even an absolute Vitest file filter matches a longer name, e.g. .ts beside .tsx.
+        matches = str(other).startswith(str(path)) if default else not scoped or str(path) in str(other)
+        if default and not matches:
+            continue
+        source = directory / other
+        if source.is_symlink() and not source.resolve().is_relative_to(directory.resolve()):
+            return f"Test link leaves the replay copy: {other}"
+        syntax = Syntax.parse(source.read_text(encoding="utf-8"), ECMASCRIPT_LANGUAGES[other.suffix])
+        if syntax.errors():
+            return f"Cannot verify test titles in {other} because it has a syntax error."
+        if not matches:
+            continue
+        for call, titles in registrations(File(syntax, other, None)):
+            if other == path and first <= offset(call) < last:
+                continue
+            if may_select(test.title_parts, titles):
+                return (f"This test's title may also select the test registered at {other}:{line(call)}, "
+                        "whose failure would count as this test's. Give them titles that cannot match each other.")
     return None

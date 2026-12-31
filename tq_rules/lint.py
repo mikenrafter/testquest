@@ -431,7 +431,8 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
 
     When selecting tests, populate owners for both lists if the caller needs ledger IDs.
     """
-    from .quality_history import QualityHistory
+    from .ast_grep_languages import ECMASCRIPT_LANGUAGES
+    from .quality_history import QualityHistory, RULE_NAMES
 
     quality = QualityHistory(select, launch_budget) if hasattr(select, "ref") else None
     quality_allows = {}
@@ -515,6 +516,8 @@ def find(paths, *, select=None, owners=None, parser=None, launch_budget=12):
         allows = suppression_notes(path, comments, file_rows)
         if quality is not None:
             quality_allows[str(path)] = dict(allows)
+        if quality is not None and parser is None and path.suffix in ECMASCRIPT_LANGUAGES:
+            file_rows = [row for row in file_rows if row["rule"] in RULE_NAMES]
         apply_suppressions(file_rows, allows)
         if select is None:
             rows.extend(file_rows)

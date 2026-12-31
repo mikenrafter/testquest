@@ -98,9 +98,13 @@ detects changes present at a comparison point.
 | unittest | Dotted test name | Failure and error reports, and the run summary |
 | pytest | `path::Class::test` or `path::test` | Assertion and collection, setup, and teardown reports |
 | Rust libtest | `module::test` | Assertion panic and test-result summaries |
-| Node test, Jest, Vitest | Full test title | Assertion diagnostics and test totals |
+| Node test, Jest, Vitest | Anchored regular expression for the full title, with literal characters escaped | Assertion diagnostics and test totals |
 | Dart package:test | Test name | Expected and actual values, load errors, and expanded summary |
 | JUnit | `package.Class.method` for Java and the test or method name for Kotlin | Assertion exceptions, build errors, and test totals |
+
+For TypeScript and JavaScript, add `{file}` to scope the command to the
+test's repository-relative path. Without it, tq checks for matching titles
+across the repository. See [TypeScript and JavaScript tests](../README.md#typescript-and-javascript-tests).
 
 A successful process with zero tests or missing runner evidence fails the check.
 For Java fault patches, put a `// catches: DESCRIPTION [patch: PATH]` comment

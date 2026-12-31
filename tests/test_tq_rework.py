@@ -177,8 +177,10 @@ class ReworkTests(TqCase):
         self.git("remote", "add", "origin", "https://example.test/account/second.git")
         if importlib.util.find_spec("ast_grep_py"):
             self.write("port.test.ts", """
+                // why: invalid rendered output is rejected by the strict parser
                 // tq: allow no-assert A strict parser rejects invalid output
                 test("parses output", () => parse(render()));
+                // why: the matcher fixture exercises suppression recording
                 test("matcher plumbing", () => {
                   assert(true); // tq: allow const-truth Exercises the matcher setup
                 });

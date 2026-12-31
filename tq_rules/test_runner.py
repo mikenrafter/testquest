@@ -91,7 +91,12 @@ class Runner:
 
     def run(self, directory, path, selector, *, compiled=False, baseline=False, report=None):
         classifier = self.classifier(path)
-        command = [part.replace("{test}", selector) for part in self.template]
+        if path.suffix in ECMASCRIPT_LANGUAGES:
+            # Substitute each placeholder once, even when a title contains the text "{file}".
+            command = [selector.join(piece.replace("{file}", str(path)) for piece in part.split("{test}"))
+                       for part in self.template]
+        else:
+            command = [part.replace("{test}", selector) for part in self.template]
         environment = repo.git_environment()
         environment["GIT_CEILING_DIRECTORIES"] = str(directory.parent)
         environment["NO_COLOR"] = "1"
@@ -132,21 +137,26 @@ def copy_node_modules(repository, directory):
 
     copied = directory / "node_modules"
     shutil.copytree(packages, copied, symlinks=True, ignore=shutil.ignore_patterns(".vite", ".vite-temp", ".cache"))
+    root = directory.resolve()
     for link in copied.rglob("*"):
-        if link.is_symlink() and not link.resolve().is_relative_to(directory):
+        if link.is_symlink() and not link.resolve().is_relative_to(root):
             raise ValueError(f"Package link leaves the replay copy: {link.relative_to(directory)}")
 
 
-def run_ecmascript(directory, *, repository, command, path, test):
+def run_ecmascript(directory, *, runner, path, test, repository=None):
+    from .ast_grep_ts_registrations import refusal
+
     try:
-        if command is None:
-            # Vitest treats file filters as substrings. Anchor the path at this copy's root.
-            runner = Runner(shlex.join(["node_modules/.bin/vitest", "run", str(directory / path), "-t", "{test}"]))
-            selector = vitest_pattern(test.title_parts)
-        else:
-            runner = Runner(command)
-            selector = runner.selector(path, test)
-        copy_node_modules(repository, directory)
-    except (ValueError, OSError) as error:
+        # Fault copies contain the tracked snapshot only. Slice worktrees have an index and may have build output.
+        paths = (repo.tracked(directory) if repository is None else
+                 (file.relative_to(directory) for file in directory.rglob("*") if file.is_symlink() or file.is_file()))
+        scoped = runner is not None and any("{file}" in part for part in runner.template)
+        if reason := refusal(directory, path, test, paths, scoped=scoped, default=runner is None):
+            return Run("javascript", "error", reason)
+        if runner is None:
+            runner = Runner(shlex.join(["node_modules/.bin/vitest", "run", str(directory.resolve() / path), "-t", "{test}"]))
+        if repository is not None:
+            copy_node_modules(repository, directory)
+    except (ValueError, OSError, RecursionError) as error:
         return Run("javascript", "error", str(error))
-    return runner.run(directory, path, selector)
+    return runner.run(directory, path, vitest_pattern(test.title_parts))

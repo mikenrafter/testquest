@@ -75,18 +75,26 @@ The slice commands require `ast-grep-py`. [Slice checks and pinned mutants](docs
 
 ### TypeScript and JavaScript tests
 
-Both lint engines read `why:` and `catches:` with `--since`. Put notes just
-above `test`, `it` or `test.each`, or inside the callback. Notes above
-`describe` apply to all tests in that group.
+For TypeScript and JavaScript, `tq lint --since` checks `why:`, `catches:`
+and the launch budget. Add `--engine ast-grep` for the full set of rules.
+Put notes just above `test`, `it` or `test.each`, or inside the callback.
+Notes above `describe` apply to all tests in that group.
 
 For replay, add `[patch: PATH]` to the end of a `// catches:` note. Install
 Vitest in the project first. `tq catches` copies the repository's
 `node_modules` into each temporary test directory and runs the named test
-in its file. With another runner, include `{test}` in `--cmd`. It receives
-the full title, including group names, separated by spaces. A run that skips
-every test gives no verdict. Neither does a title with a `${...}` substitution,
-or one that could also select another test in the file: `total %s` matches
-`total with tax`, so give one of them a different title.
+in its file.
+
+With `--cmd`, pass `{test}` to the runner's regular expression filter.
+It matches the entire title, including group names. tq escapes literal
+characters and expands table placeholders. Use `{file}` for the test's
+repository-relative path, as in `--cmd 'node_modules/.bin/vitest run {file} -t {test}'`.
+Without `{file}`, tq checks for matching titles across the repository.
+For example, `total %s` can also match `total with tax`.
+
+tq gives no verdict if another test could match, the title depends on a
+`${...}` substitution, or the runner skips every test. An unreadable or
+unparseable tracked TypeScript or JavaScript file also blocks `--cmd` replay.
 
 ### C tests
 
