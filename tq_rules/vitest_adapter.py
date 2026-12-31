@@ -15,11 +15,14 @@ def position(source, offset):
 
 def assertion_failure(message):
     """Only the case's own diagnostic can establish an assertion failure."""
-    if message.startswith(("AssertionError:", "AssertionError [ERR_ASSERTION]:")):
+    # A thrown string arrives verbatim with no stack, so its wording proves nothing.
+    header, _, stack = message.partition("\n    at ")
+    if not stack:
+        return False
+    if header.startswith(("AssertionError:", "AssertionError [ERR_ASSERTION]:")):
         return True
     # Vitest labels promise mismatches as Error. Check the first frame so an
     # application error with the same wording cannot claim the matcher failed.
-    header, _, stack = message.partition("\n    at ")
     if header.startswith('Error: promise resolved "') and header.endswith('" instead of rejecting'):
         return stack.startswith("_Assertion.__VITEST_REJECTS__ (")
     if header.startswith('Error: promise rejected "') and header.endswith('" instead of resolving'):

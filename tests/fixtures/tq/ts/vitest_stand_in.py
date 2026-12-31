@@ -64,7 +64,7 @@ for name, cases in files.items():
         else:
             failed += 1
             status = "failed"
-            messages.append("AssertionError: expected 10 to be 21 // Object.is equality")
+            messages.append(f"AssertionError: expected 10 to be 21 // Object.is equality\n    at {here / source}:1:1")
             print(f" FAIL  {name} > {' > '.join(names)}\n{messages[0]}")
         case = {"status": status, "failureMessages": messages}
         if "--includeTaskLocation" in sys.argv:
