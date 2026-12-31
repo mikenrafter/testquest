@@ -581,6 +581,47 @@ class InstalledVitestReplay(SelectionCases, ReplayCase):
                 shutil.copytree(packages, self.repo / "node_modules", symlinks=True)
             yield str(packages), install
 
+    def test_runtime_errors_with_assertion_words_get_no_credit(self):
+        # why: the reporter prints the full title, logs and source alongside the error.
+        # catches: giving a TypeError credit for an assertion word outside its diagnostic
+        sources = {}
+        for name, suite, title, extra in (
+            ("title", "cart", "propagates AssertionError", ""),
+            ("suite", "AssertionError", "total", ""),
+            ("log", "cart", "total", "console.log('AssertionError');"),
+            ("source", "cart", "total", "// AssertionError"),
+        ):
+            sources[name] = f"""
+describe('{suite}', () => {{
+  // why: the net amount must be available before checking the total
+  // catches: {name} [patch: faults/tax.patch]
+  test('{title}', () => {{
+    {extra}
+    if (withTax(20) !== 23) throw new TypeError('tax missing');
+    expect(total(7, 3)).toBe(21);
+  }});
+}});
+"""
+        self.assert_verdicts(sources, {}, "error")
+
+    def test_every_failure_must_come_from_an_assertion(self):
+        # why: one registration can fail in several table rows.
+        # catches: letting a failed assertion hide a runtime error in another row
+        self.assert_verdicts({"tax": """
+// why: tax must apply to each item
+// catches: mixed [patch: faults/tax.patch]
+test.each([1, 2])('item %i', (item) => {
+  if (item === 2 && withTax(20) !== 23) throw new TypeError('tax missing');
+  expect(withTax(20)).toBe(23);
+});
+// why: a runtime error can have the same message as a failed promise matcher
+// catches: imitation [patch: faults/tax.patch]
+test('tax is available', () => {
+  if (withTax(20) !== 23) throw new Error('promise resolved "1" instead of rejecting');
+  expect(total(7, 3)).toBe(21);
+});
+"""}, {}, "error")
+
     def test_node_assert_and_rejects_are_assertion_failures(self):
         # why: Vitest's JSON stacks omit the matcher hint and vary in how they name assertions.
         # catches: treating a failed node assertion or an unexpectedly resolved promise as a runner error
