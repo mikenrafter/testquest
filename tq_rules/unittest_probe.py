@@ -16,7 +16,9 @@ class Probe(unittest.TestResult):
 
     def startTest(self, test):
         super().startTest(test)
-        self.started.append(test.id())
+        method = getattr(test, self.selector.split(".")[-1], None)
+        origin = getattr(method, "__code__", None)
+        self.started.append(test.id() if origin and Path(origin.co_filename).resolve() == self.path else None)
 
     def addSuccess(self, test):
         self.passed.append(test.id())

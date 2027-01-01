@@ -325,17 +325,14 @@ def script_replay(base, path, selector, manifest, environment, source_commit, so
         report.update(selector=selector, classifier="unittest", exactly_one=outcome in {"pass", "assertion"})
         return outcome, detail, False
 
-    def fresh():
-        return tempfile.TemporaryDirectory(dir=base.parent)
-
-    with fresh() as temp:
+    with tempfile.TemporaryDirectory(dir=base.parent) as temp:
         outcome, detail = run(shutil.copytree(base, Path(temp) / "clean", symlinks=True))
     evidence["baseline"] = dict(test=selector, classifier="unittest", outcome=outcome, detail=detail, isolated=True)
     if outcome != "pass":
         return baseline_failure(evidence)
     mutants = []
     for candidate in manifest["mutants"]:
-        with fresh() as temp:
+        with tempfile.TemporaryDirectory(dir=base.parent) as temp:
             directory = shutil.copytree(base, Path(temp) / "mutant", symlinks=True)
             mutant = replay_candidate(directory, candidate, selector, run_edit)
         mutants.append(mutant)

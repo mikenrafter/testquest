@@ -63,9 +63,12 @@ def faults(fn):
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in swaps:
             op = swaps[type(node.ops[0])]
             yield node, f"({ast.unparse(node.left)} {op} {ast.unparse(node.comparators[0])})", "comparison-boundary"
-    for node in nodes:
-        if isinstance(node, ast.If):
-            yield node.test, "False", "skip-branch"
+    conditions = [n.test for n in nodes if isinstance(n, ast.If)]
+    # Exercise a separate classifier (such as a matching map entry) before
+    # spending a second slot on a comparison we already changed.
+    for condition in sorted(conditions, key=lambda n: (not isinstance(n, ast.NamedExpr),
+                                                        isinstance(n, ast.Compare))):
+        yield condition, "False", "skip-branch"
 
 
 def plan(base, path, selector, budget):
@@ -73,6 +76,8 @@ def plan(base, path, selector, budget):
     keys = set(selected_keys(tree, selector))
     rows = []
     for alias, script in scripts(tree, base / path):
+        if not any(binding == alias for binding, _ in keys):
+            continue
         blob = script.read_bytes()
         lines = blob.splitlines(keepends=True)
         offsets = [0]
