@@ -222,13 +222,33 @@ def build_identity(base, argv, task, environment, source_tree):
     task_hash = hashlib.sha256(json.dumps([argv, task], separators=(",", ":")).encode()).hexdigest()
     return dict(source_tree=source_tree, task_fingerprint=task_hash, toolchain=toolchain,
                 compile_task=task, dependency_verdict_cache="disabled",
-                cache="same-test-notes-only",
+                cache="run-local-clean-compile-and-rejections",
                 environment={key: environment[key] for key in
                              ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "TQ_GRADLE_TIMEOUT")
                              if key in environment})
 
+
+class CompilationCache:
+    """Share one clean gate and identical rejections within a single replay snapshot."""
+
+    def __init__(self):
+        self.locks = {}
+        self.results = {}
+
+    def compile(self, command, edit, build):
+        key = command, edit
+        # Different edits can compile concurrently in separate workers.
+        with self.locks.setdefault(key, Lock()):
+            if key in self.results:
+                return *self.results[key], True
+            outcome, detail = build()
+            if outcome == "rejected" or (edit is None and outcome == "pass"):
+                self.results[key] = outcome, detail
+            return outcome, detail, False
+
+
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
-                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, batch=None):
+                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None):
     from . import gradle_adapter
     from .test_runner import Runner
 
@@ -250,52 +270,28 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     evidence["compile_task"] = task
     evidence["test_command"] = argv
     evidence["build_inputs"] = build_identity(base, argv, task, environment, source_tree)
-    # Check the instrumented control with every switch off. If instrumentation
-    # changes the control, use the original source and baseline for this selector.
-    fallback = None
-    if batch:
-        evidence["build_inputs"]["cache"] = "same-batch-compiler-rejections"
-    if batch and batch.script:
-        clean = batch.run(path, selector)
-        if clean.outcome != "pass":
-            fallback = "guarded control failed"
-    else:
-        fallback = "no guarded compile"
-    if fallback:
-        outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
-                                                           explicit=compile_task)
-        if outcome != "pass":
-            evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
-            status = "error" if outcome == "rejected" else "inconclusive"
-            return status, "Baseline compilation did not pass. " + detail, evidence
-        clean = runner.run(base, path, selector, compiled=True, baseline=True)
+    cache = cache or CompilationCache()
+    compile_command = gradle_adapter.compile_command(argv, selector, task)
+
+    def compile_source(directory, edit=None):
+        build = partial(gradle_adapter.compile_source_set, argv, directory, path, selector, environment,
+                        explicit=compile_task)
+        return cache.compile(compile_command, edit, build)
+
+    outcome, detail, _ = compile_source(base)
+    if outcome != "pass":
+        evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
+        status = "error" if outcome == "rejected" else "inconclusive"
+        return status, "Baseline compilation did not pass. " + detail, evidence
+    clean = runner.run(base, path, selector, compiled=True, baseline=True)
     evidence["baseline"] = clean.row(selector)
     if clean.outcome != "pass":
         status = "error" if clean.outcome in {"failure", "assertion"} else "inconclusive"
         return status, "Baseline did not pass or could not be attributed. " + clean.detail, evidence
 
     def execute(candidate):
-        reason = batch and (batch.refused.get(candidate["id"]) or fallback)
-        if batch and not reason:
-            report = dict(selector=selector, fresh_xml=False, exactly_one=False)
-            result = batch.run(path, selector, candidate["id"], report=report)
-            mutant = dict(candidate, selector=selector, compiled=True, report=report,
-                          outcome=result.outcome, detail=result.detail, replay="runtime")
-            if result.detail == gradle_adapter.UNCONFIRMED_FAULT:
-                reason = result.detail
-        if not batch or reason:
-            key = candidate["id"]
-            if batch and key in batch.rejections:
-                mutant = dict(candidate, selector=selector, compiled=False, outcome="compile-rejected",
-                              detail=batch.rejections[key], reused_compile=True)
-            else:
-                directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
-                mutant = replay_candidate(directory, candidate, path, selector, argv, runner, environment, compile_task)
-                if batch and mutant["outcome"] == "compile-rejected":
-                    # The compile command removes --tests; this exact edit was already rejected.
-                    batch.rejections[key] = mutant["detail"]
-            if batch:
-                mutant.update(replay="source", fallback=reason)
+        directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
+        mutant = replay_candidate(directory, candidate, path, selector, runner, compile_source)
         if emit:
             emit(dict(event="fault", mutant=mutant))
         return mutant
@@ -317,9 +313,7 @@ def worker_copy(snapshot, temp, workers):
     return workers.directory
 
 
-def replay_candidate(base, candidate, path, selector, argv, runner, environment, compile_task):
-    from . import gradle_adapter
-
+def replay_candidate(base, candidate, path, selector, runner, compile_source):
     mutant = dict(candidate, selector=selector, compiled=False, outcome="not-run", detail="")
     source = base / candidate["path"]
     original = None
@@ -333,8 +327,9 @@ def replay_candidate(base, candidate, path, selector, argv, runner, environment,
         source.write_bytes(original[:candidate["start"]] + candidate["after"].encode("utf-8")
                            + original[candidate["end"]:])
         stage = "compile"
-        outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
-                                                           explicit=compile_task)
+        outcome, detail, reused = compile_source(base, candidate["id"])
+        if reused:
+            mutant["reused_compile"] = True
         mutant["detail"] = detail
         if outcome != "pass":
             mutant["outcome"] = "compile-" + outcome
@@ -382,7 +377,7 @@ def summarize(evidence, mutants):
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
-        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1, runtime_flags=False):
+        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1):
     if jobs < 1:
         raise ValueError("--jobs must be at least 1")
     repository = repo.root(repository)
@@ -471,24 +466,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         source_commit = repo.resolve(repository, revision) if derived else None
         from . import gradle_adapter
         pins = list(gradle_adapter.pin_tests(base, jvm_files, jvm_tests)) if not selectors else []
-        manifests, runtime = {}, None
-        if runtime_flags:
-            from . import runtime_faults
-            from .kotlin_mutants import plan
-            runtime = runtime_faults.Plan(base, temp, environment, command, compile_task)
-            for key, indices in groups.items():
-                path, _, test, _, patch, _ = notes[indices[0]]
-                if isinstance(key, tuple):
-                    manifest = manifests[key] = plan(base, path, test, budget=candidate_budget)
-                    if manifest["mutants"]:
-                        runtime.derived[key] = runtime.register(path, test, manifest["mutants"])
-                elif patch and path.suffix in {".kt", ".java"} and not build_template:
-                    runtime.add_explicit(key, path, test, patch=patch.strip())
-            for pin, name, matches in pins:
-                if len(matches) == 1:
-                    path, test = matches[0]
-                    runtime.add_explicit((pin.id, name), path, test.identifier, pin=pin)
-            runtime.prepare()
+        cache = CompilationCache()
         workers = local()
         results = [None] * len(notes)
         width = max(1, jobs // max(1, len(groups)))
@@ -505,10 +483,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             path, line, test, description, patch, declaration = notes[index]
             qualified, body_hash = declaration.qualified, declaration.body_hash
             derived = None
-            switched = runtime and runtime.replay(index, path, test)
-            if switched:
-                status, detail = switched
-            elif patch:
+            if patch:
                 is_c = path.suffix in C_LANGUAGES
                 if is_c and (build_template is None or command is None):
                     status, detail = "error", "C fault replay requires --build-cmd and a test executable in --cmd."
@@ -542,21 +517,18 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             elif path.suffix == ".kt":
                 from .kotlin_mutants import plan
                 if previous is None:
-                    key = (path, test, body_hash)
-                    manifest = manifests.get(key) or plan(base, path, test, budget=candidate_budget)
+                    manifest = plan(base, path, test, budget=candidate_budget)
                     directory = worker_copy(base, temp, workers) if manifest["mutants"] else base
                     status, detail, derived = derived_replay(
                         directory, path, test, manifest, environment, command, compile_task=compile_task,
                         source_commit=source_commit, source_tree=source_tree, emit=publish,
-                        jobs=width, snapshot_base=base, batch=runtime and runtime.derived.get(key))
+                        jobs=width, snapshot_base=base, cache=cache)
                 else:
                     status, detail, derived = previous["status"], previous["detail"], previous["derived"]
             else:
                 status, detail = "unreplayable", ""
             row = dict(path=str(path), line=line, test=test, description=description,
                        status=status, detail=detail)
-            if runtime and patch and path.suffix in {".kt", ".java"}:
-                row["replay"] = "runtime" if switched else "source"
             if derived is not None:
                 row.update(strategy="derived-source-v1", note_relation="unverified", derived=derived)
                 if inventory:
@@ -584,7 +556,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             def execute_pin(entry):
                 directory = base if jobs == 1 else worker_copy(base, temp, workers)
                 completed = []
-                for row in gradle_adapter.pin_rows(directory, entry, command, inventory, unreadable, runtime):
+                for row in gradle_adapter.pin_rows(directory, entry, command, inventory, unreadable):
                     completed.append(row)
                     publish(dict(event="note", row=row))
                 return completed

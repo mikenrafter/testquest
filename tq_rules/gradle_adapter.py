@@ -9,7 +9,6 @@ import xml.etree.ElementTree as ET
 from . import catches
 
 
-UNCONFIRMED_FAULT = "Gradle did not confirm the runtime fault switch."
 ASSERTIONS = {"java.lang.AssertionError", "org.junit.ComparisonFailure",
               "org.opentest4j.AssertionFailedError", "org.junit.internal.ArrayComparisonFailure",
               "io.kotest.assertions.AssertionFailedError"}
@@ -105,25 +104,30 @@ def compiler_diagnostic(line):
             or (source.endswith(".java") and message.lstrip().startswith("error:")))
 
 
+def compile_command(argv, selector, task):
+    """The exact Gradle invocation, also the key for sharing compile results."""
+    arguments = []
+    skip = False
+    for part in argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if part == "--tests":
+            skip = True
+        elif task_name(part) and part != selector:
+            arguments.append(task)
+        elif part not in {"--rerun-tasks", "--rerun", "--no-build-cache"}:
+            arguments.append(part)
+    return (argv[0], *arguments, "--no-build-cache")
+
+
 def compile_source_set(argv, directory, path, selector, environment, *, explicit=None):
     try:
         task = compilation_task(argv, path, selector, explicit=explicit)
         timeout = int(environment.get("TQ_GRADLE_TIMEOUT", "600"))
         if timeout <= 0:
             raise ValueError("TQ_GRADLE_TIMEOUT must be positive")
-        arguments = []
-        skip = False
-        for part in argv[1:]:
-            if skip:
-                skip = False
-                continue
-            if part == "--tests":
-                skip = True
-            elif task_name(part) and part != selector:
-                arguments.append(task)
-            elif part not in {"--rerun-tasks", "--rerun", "--no-build-cache"}:
-                arguments.append(part)
-        result, error = catches.invoke([argv[0], *arguments, "--no-build-cache"],
+        result, error = catches.invoke(list(compile_command(argv, selector, task)),
                                        Path(directory), environment, timeout=timeout)
         if result is None:
             return "error", error
@@ -154,7 +158,7 @@ def assertion_sites(directory, path, selector):
     return {line(check.node) for check in flow.checks.values()}
 
 
-def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None, fault=None):
+def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -189,8 +193,6 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
                                            directory, environment, timeout=timeout)
             if result is None:
                 return "error", error
-            if fault is not None and f"tq.fault={fault}" not in result.stdout.splitlines():
-                return "error", UNCONFIRMED_FAULT
             cases = []
             for report_path in sorted(reports.glob("TEST-*.xml")):
                 if report_path.is_symlink():
@@ -252,7 +254,7 @@ def pin_tests(base, files, tests):
                 yield pin, name, matches
 
 
-def pin_rows(base, entry, template, inventory, unreadable, runtime):
+def pin_rows(base, entry, template, inventory, unreadable):
     """Apply one JVM pin in a disposable snapshot and restore its original bytes."""
     from . import pinned_mutants
     from .test_runner import Runner
@@ -260,10 +262,6 @@ def pin_rows(base, entry, template, inventory, unreadable, runtime):
     pin, name, matches = entry
     path = pin.file
     original = (base / path).read_bytes()
-    switched = None
-    if runtime and len(matches) == 1:
-        test_path, test = matches[0]
-        switched = runtime.replay((pin.id, name), test_path, test.identifier)
     status, detail = "error", f"Unknown or ambiguous JVM test: {name}"
     if not matches and unreadable:
         status = "inconclusive"
@@ -272,9 +270,7 @@ def pin_rows(base, entry, template, inventory, unreadable, runtime):
             yield dict(path=error["path"], line=error["line"], test=name,
                        description=pin.flip, status="inconclusive",
                        detail=error["message"])
-    if switched:
-        status, detail = switched
-    elif len(matches) == 1:
+    if len(matches) == 1:
         test_path, test = matches[0]
         runner = Runner(replay_command(test_path, template))
         clean = runner.run(base, test_path, test.identifier)
@@ -300,11 +296,9 @@ def pin_rows(base, entry, template, inventory, unreadable, runtime):
             (str(pin.file), *pin.block, *pin.swap)).encode()).hexdigest()
         row["test"] = f"{test_path}::{test.qualified}"
         row["body_hash"] = test.body_hash
-    if runtime:
-        row["replay"] = "runtime" if switched else "source"
     yield row
 
 
 def replay_pins(base, files, tests, template, environment, *, inventory=False, unreadable=()):
     return [row for entry in pin_tests(base, files, tests)
-            for row in pin_rows(base, entry, template, inventory, unreadable, None)]
+            for row in pin_rows(base, entry, template, inventory, unreadable)]
