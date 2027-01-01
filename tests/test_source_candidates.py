@@ -150,3 +150,33 @@ class ScriptTests(TqCase):
 
     def test_non_python_shebang(self):
         self.assertEqual(self.run_script("#!/bin/sh")["status"], "unreplayable")
+
+
+class InjectedParameterTests(TqCase):
+    def test_tempdir_signature_must_match_the_selected_declaration(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        from tq_rules import gradle_adapter
+
+        path = Path("app/src/test/kotlin/T.kt")
+        self.write(path, """
+            import java.io.File
+            import org.junit.jupiter.api.Test
+            import org.junit.jupiter.api.io.TempDir
+            class T {
+                @Test fun selected(@TempDir root: File) { assert(root.exists()) }
+            }
+        """)
+        selector = "T.selected"
+
+        def invoke(*args, **kwargs):
+            self.write("app/build/test-results/test/TEST-T.xml",
+                       f'<testsuite><testcase classname="T" name="{name}"/></testsuite>')
+            return CompletedProcess([], 0, "", ""), ""
+
+        with patch.object(catches, "invoke", invoke):
+            for name in ("selected(Path)", "selected(File)[1]", "sibling(File)", "selected(File)"):
+                with self.subTest(name=name):
+                    outcome, _ = gradle_adapter.run(["./gradlew", ":app:test", "--tests", selector],
+                                                    self.repo, path, selector, {})
+                    self.assertEqual(outcome, "pass" if name == "selected(File)" else "error")
