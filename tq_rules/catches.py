@@ -23,51 +23,63 @@ TIMEOUT = 60
 
 
 def submodules(repository, revision):
-    """Yield (path, commit) for each gitlink the revision pins, or the index pins when revision is None."""
+    """Map each gitlink path the revision pins (the index when revision is None) to its commit."""
     listing = (repo.git(repository, "ls-files", "-s", "-z") if revision is None
                else repo.git(repository, "ls-tree", "-r", "-z", revision))
+    pins = {}
     for entry in listing.split(b"\0"):
         if not entry.startswith(b"160000 "):
             continue
         meta, _, name = entry.partition(b"\t")
         fields = meta.split()
-        commit = fields[1] if revision is None else fields[2]
-        yield Path(os.fsdecode(name)), commit.decode()
+        # The index lists a conflicted gitlink once per stage. Keep one entry; worktree copies ignore the commit.
+        pins.setdefault(Path(os.fsdecode(name)), (fields[1] if revision is None else fields[2]).decode())
+    return pins
 
 
-def has_commit(repository, commit):
+def available(repository, commit=None):
+    """Whether a submodule checkout is a usable repository, holding commit when one is given."""
+    if not (repository / ".git").exists():
+        return False
     try:
-        repo.git(repository, "cat-file", "-e", f"{commit}^{{commit}}")
+        repo.git(repository, "rev-parse", "--git-dir")
+        if commit is not None:
+            repo.git(repository, "cat-file", "-e", f"{commit}^{{commit}}")
     except subprocess.CalledProcessError:
         return False
     return True
 
 
-def snapshot(repository, destination, worktree, revision):
-    # A submodule that is not checked out locally stays an empty directory, as git archive leaves it.
-    for relative, commit in submodules(repository, None if worktree else revision):
+def snapshot(repository, destination, worktree, revision, prefix=Path()):
+    """Copy the revision (or tracked working files) into destination/prefix, submodules included.
+
+    Symlinks are checked against the whole replay copy, so a submodule may link to a superproject file.
+    A submodule that is not checked out, or lacks its pinned commit, stays an empty directory.
+    """
+    pins = submodules(repository, None if worktree else revision)
+    for relative, commit in pins.items():
         inner = repository / relative
-        if (inner / ".git").exists() and (worktree or has_commit(inner, commit)):
-            (destination / relative).mkdir(parents=True, exist_ok=True)
-            snapshot(inner, destination / relative, worktree, commit)
+        (destination / prefix / relative).mkdir(parents=True, exist_ok=True)
+        if available(inner, None if worktree else commit):
+            snapshot(inner, destination, worktree, commit, prefix / relative)
     if not worktree:
-        archive = repo.git(repository, "archive", revision)
+        archive = repo.git(repository, "archive", f"--prefix={prefix.as_posix()}/" if prefix.parts else "--prefix=",
+                           revision)
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(destination, filter="data")
         return
 
-    gitlinks = {relative for relative, _ in submodules(repository, None)}
     for relative in repo.tracked(repository):
-        if relative in gitlinks:
+        if relative in pins:
             continue
         source = repository / relative
         if source.parent.resolve() != source.parent:
             raise ValueError(f"Tracked file has a symlinked parent directory: {relative}")
-        output = destination / relative
+        output = destination / prefix / relative
         if source.is_symlink():
             target = source.readlink()
             if target.is_absolute() or not (output.parent / target).resolve().is_relative_to(destination):
-                raise ValueError(f"Tracked symlink leaves the replay copy: {relative}")
+                raise ValueError(f"Tracked symlink leaves the replay copy: {prefix / relative}")
             output.parent.mkdir(parents=True, exist_ok=True)
             output.symlink_to(target)
         elif source.is_file():
