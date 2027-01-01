@@ -77,16 +77,29 @@ def guard(source, candidates):
         line += data.count(b"\n")
 
     for (left, right), variants in sorted(arms.items()):
-        add(blob[cursor:left])
+        # Kotlin can widen the entire if-expression to Any and report the
+        # type error on its opening line. Check each return against the
+        # declared type separately so the diagnostic identifies one arm.
+        expression = blob[left - 1:left] == b"="
+        if expression:
+            add(blob[cursor:left - 1] + b"{")
+        else:
+            add(blob[cursor:left])
+
+        def arm(content):
+            return b"return (\n" + content + b"\n)" if expression else content
+
         for key, variant in variants:
             prop = 'java.lang.System.getProperty("tq.fault")'
             check = f'"{key}".equals({prop})' if java else f'{prop} == "{key}"'
             add(f" if ({check}) {{\n".encode())
             first = line
-            add(variant)
+            add(arm(variant))
             lines.update(dict.fromkeys(range(first, line + 1), key))
             add(b"\n} else")
-        add(b" {\n" + blob[left:right] + b"\n}")
+        add(b" {\n" + arm(blob[left:right]) + b"\n}")
+        if expression:
+            add(b"}")
         cursor = right
     add(blob[cursor:])
     return b"".join(parts).decode(), lines, refused
