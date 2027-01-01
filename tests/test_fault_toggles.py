@@ -80,7 +80,7 @@ class ToggleTests(TqCase):
                 val items: List<Int> = value()
                 print("$n," + items.first() + "," + items.last() + ",V\\$1,V\\$2")
             }
-        """, ["kotlinc", "V.kt", "-include-runtime", "-d", "v.jar"], ["java", "-jar", "v.jar"])
+        """, ["kotlinc", "V.kt", "-d", "."], ["kotlin", "-classpath", ".", "VKt"])
 
     @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
     def test_single_compile_and_fresh_jvm_per_set(self):
@@ -127,3 +127,35 @@ class ToggleTests(TqCase):
         self.assertEqual(pair["failed_tests"], [])
         self.assertEqual(pair["outcome"], "pass")
         self.assertEqual(pair["attribution"], "set")
+
+    def test_inferred_return_cannot_widen_silently(self):
+        source = "fun number() = 42\n"
+        bad = edit("V.kt", source, "42", '"forty-two"')
+        good = edit("V.kt", source, "42", "43")
+        guarded, refused = runtime_faults.guard(source, [bad, good], self.scratch / "flags")
+        self.assertEqual(set(refused), {bad["id"]})
+        self.assertIn("type", refused[bad["id"]])
+        self.assertIn(good["id"], guarded)
+
+    def test_overlapping_choices_preserve_inner_sites_and_single_lambda(self):
+        source = "fun ok(x: Int): Boolean = listOf(x).any { it >= 1 }\n"
+        outer = edit("V.kt", source, "listOf(x).any { it >= 1 }", "false")
+        inner = edit("V.kt", source, ">=", ">")
+        guarded, refused = runtime_faults.guard(source, [inner, outer], self.scratch / "flags")
+        self.assertFalse(refused)
+        self.assertEqual(guarded.count("listOf(x)"), 1)
+        self.assertIn("it > 1", guarded)
+        self.assertIn("it >= 1", guarded)
+
+    def test_fault_sets_do_not_mix_files_or_lose_the_global_switch(self):
+        self.write("settings.gradle", "")
+        test = Path("src/test/java/VTest.java")
+        selector = "VTest.example"
+        source = "class V { int a() {return 3 + 4;} }"
+        a = edit("V.java", source, "3", "4")
+        b = edit("V.java", source, "4", "7")
+        c = edit("W.java", source, "3", "2")
+        for mode, expected in (("pairs", [tuple(sorted((a["id"], b["id"])))]), ("all", ["all"])):
+            plan = runtime_faults.Plan(self.repo, self.scratch, {}, "gradle :test --tests {test}", None, mode)
+            batch = plan.register(test, selector, [a, b, c])
+            self.assertEqual([ids for _, ids in batch.selections() if len(ids) > 1], expected)
