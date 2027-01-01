@@ -1,5 +1,8 @@
 """Real JVM boundaries for the optional Gradle switch, using cached JUnit 5.11.4."""
 import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 import sys
 import unittest
@@ -75,3 +78,44 @@ class SwitchPropagation(TqCase):
 
     def test_switch_survives_property_reset_in_setup(self):
         self.check_switch("clear")
+
+
+@unittest.skipUnless(shutil.which("javac") and shutil.which("java"), "requires a JDK")
+class ClassIdentity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        source = """
+            class V {
+                static Object value() {
+                    int n = 3;
+                    return new Object() {};
+                }
+                static Object later() { return new Object() {}; }
+                public static void main(String[] args) {
+                    System.out.println(value().getClass().getName());
+                    System.out.println(later().getClass().getName());
+                }
+            }
+        """
+        candidates = [edit("V.java", source, "3", number) for number in ("4", "5")]
+        guarded, _, _ = runtime_faults.guard(source, candidates, root)
+
+        def names(directory, code):
+            directory.mkdir()
+            (directory / "V.java").write_text(code)
+            subprocess.run(["javac", "V.java"], cwd=directory, check=True)
+            return subprocess.check_output(["java", "-cp", ".", "V"], cwd=directory, text=True).splitlines()
+
+        cls.serial = names(root / "serial", source)
+        cls.control = names(root / "control", guarded)
+
+    def test_fault_off_class_name_matches_original(self):
+        self.assertEqual(self.serial[0], "V$1")
+        self.assertEqual(self.control[0], self.serial[0])
+
+    def test_other_method_keeps_anonymous_class_name(self):
+        self.assertEqual(self.serial[1], "V$2")
+        self.assertEqual(self.control[1], self.serial[1])

@@ -231,3 +231,26 @@ class RuntimeFaults(TqCase):
         self.assertFalse(refused)
         returns = [n for n, line in enumerate(text.splitlines(), 1) if "return (" in line]
         self.assertEqual([lines.get(line) for line in returns], [good["id"], bad["id"], None])
+
+    def test_synthetic_names_in_original_or_replacement_force_source_replay(self):
+        for path, template, variants in (
+            ("V.java", "class V { Object f() { %s return null; } }", [
+                "class Local {}", "Object x = new Object() {};",
+                "Runnable x = () -> {};", "Runnable x = V::call;",
+                "switch (state) { case A: break; }",
+            ]),
+            ("V.kt", "fun f(): Int { %s; return 1 }", [
+                "class Local", "val o = object {}", "fun local() = 2",
+                "val l = { 1 }", "val r = ::f", "val r = x::f",
+                "val fn = fun() = 1", "when (state) { State.A -> 1 }",
+            ]),
+        ):
+            plain = "int x = 1;" if path.endswith(".java") else "val x = 1"
+            for variant in variants:
+                for before, after in ((plain, variant), (variant, plain)):
+                    with self.subTest(path=path, before=before, after=after):
+                        source = template % before
+                        candidate = edit(path, source, before, after)
+                        text, _, refused = runtime_faults.guard(source, [candidate], self.scratch)
+                        self.assertEqual(text, source)
+                        self.assertIn(candidate["id"], refused)
