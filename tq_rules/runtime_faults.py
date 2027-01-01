@@ -29,14 +29,12 @@ INIT = """allprojects {
 """
 
 
-def guard(source, candidates, switches):
-    """Replace each method once. Each arm starts from the same unmodified bytes."""
+def method_bodies(source, java):
     from .ast_grep import offset, query
     from .ast_grep_jvm import body_of, parse_syntax
 
-    java = candidates[0]["path"].endswith(".java")
     syntax = parse_syntax(source, "java" if java else "kotlin")
-    bodies = []
+    bodies = {}
     if not syntax.errors():
         for fn in query(syntax.root, "method_declaration" if java else "function_declaration"):
             body = body_of(fn)
@@ -49,8 +47,31 @@ def guard(source, candidates, switches):
             if expression and not any(child.kind() == ":" for child in fn.children()):
                 # An inferred result could widen, allowing an invalid edit to compile.
                 continue
-            bodies.append((start + 1, end if expression else end - 1))
+            bodies[start + 1, end if expression else end - 1] = body
+    return bodies
 
+
+# Duplicating a body can change names visible through reflection and
+# serialization even in later methods. Syntax alone cannot tell which
+# switches use enum mapping classes, so treat all subject switches alike.
+GENERATES_NAMES = {
+    "class_body", "class_declaration", "record_declaration", "enum_declaration",
+    "object_literal", "object_declaration", "function_declaration", "anonymous_function",
+    "lambda_literal", "lambda_expression", "method_reference", "callable_reference",
+    "switch_block", "when_subject",
+}
+
+
+def generates_names(node):
+    if node.kind() in GENERATES_NAMES or node.kind() == "::":
+        return True
+    return any(generates_names(child) for child in node.children())
+
+
+def guard(source, candidates, switches):
+    """Replace each method once. Each arm starts from the same unmodified bytes."""
+    java = candidates[0]["path"].endswith(".java")
+    bodies = method_bodies(source, java)
     blob = source.encode()
     digest = hashlib.sha256(blob).hexdigest()
     refused, arms = {}, defaultdict(list)
@@ -68,7 +89,18 @@ def guard(source, candidates, switches):
             refused[key] = "null replacement without a declared nullable result"
             continue
         left, right = span = matches[0]
-        arms[span].append((key, blob[left:start] + candidate["after"].encode() + blob[end:right]))
+        replacement = candidate["after"].encode()
+        if generates_names(bodies[span]):
+            refused[key] = "duplicating the original body could renumber generated classes"
+            continue
+        # A patch or inline pin can introduce a synthetic class into an
+        # otherwise safe method. Verify the new body and its exact extent.
+        changed = blob[:start] + replacement + blob[end:]
+        edited = method_bodies(changed.decode(), java).get((left, right + len(changed) - len(blob)))
+        if edited is None or generates_names(edited):
+            refused[key] = "replacement could change method boundaries or generated names"
+            continue
+        arms[span].append((key, blob[left:start] + replacement + blob[end:right]))
 
     parts, lines = [], {}
     line, cursor = 1, 0
