@@ -160,6 +160,14 @@ class ValueTest {
         self.assertEqual((self.repo / self.product).read_bytes(), self.original)
         return rows[0]
 
+    def test_jsonl_streams_each_candidate_before_its_note(self):
+        output = self.tq("catches", "--jsonl", "--path", "app")
+        fault, note = map(json.loads, output.splitlines())
+        self.assertEqual((fault["event"], note["event"]), ("fault", "note"))
+        self.assertEqual(fault["mutant"], note["row"]["derived"]["mutants"][0])
+        self.assertEqual(fault["mutant"]["outcome"], "assertion")
+        self.assertEqual(note["row"]["status"], "red")
+
     def test_jqwik_property_replays_its_own_fault(self):
         # why: a provider next to the property must not receive its note or selector.
         # catches: dropping jqwik notes or running the whole test class
