@@ -66,7 +66,9 @@ def changed_frame(directory, candidate, frame):
     # nested classes, lambdas and coroutine continuations.
     target = candidate["target"].removeprefix(package + ".")
     enclosing = target.rpartition(".")[0].replace(".", "$")
-    expected = enclosing or source.stem[:1].upper() + source.stem[1:] + "Kt"
+    facade = re.search(r'(?m)^\s*@file:\s*(?:kotlin\.jvm\.)?JvmName\s*\(\s*"([^"]+)"\s*\)',
+                       source.read_text(encoding="utf-8"))
+    expected = enclosing or (facade[1] if facade else source.stem[:1].upper() + source.stem[1:] + "Kt")
     return klass == expected or klass.startswith(expected + "$")
 
 

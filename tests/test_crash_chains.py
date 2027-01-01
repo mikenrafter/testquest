@@ -31,6 +31,11 @@ class Chains(TqCase):
         self.assertEqual(self.crash(outer + sibling + "\tSuppressed: Second\n"
                                     "\t\tat p.ProductKt.product(Product.kt:2)\n\t\t... 1 more"), "error")
 
+    def test_custom_file_facade(self):
+        self.write("src/Product.kt", '@file:JvmName("Products")\npackage p\nfun product() = error("broken")')
+        candidate = dict(path="src/Product.kt", line=3, target="p.product")
+        self.assertTrue(gradle_adapter.changed_frame(self.repo, candidate, ("p.Products", "product", "Product.kt", 3)))
+
     def test_invalid_shared_tail_cannot_reach_the_selected_test(self):
         self.assertEqual(self.crash("at p.T.check(T.kt:8)\nCaused by: Other\n"
                                     "at p.ProductKt.product(Product.kt:2)\n... 2 more"), "error")
