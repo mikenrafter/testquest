@@ -70,6 +70,35 @@ def changed_frame(directory, candidate, frame):
     return klass == expected or klass.startswith(expected + "$")
 
 
+def exception_stacks(detail):
+    """Expand Java's shared tails against the parent, never a preceding sibling."""
+    frames, parent = [], []
+    levels = [(-1, frames)]
+    for line in detail.splitlines():
+        text = line.strip()
+        if text.startswith('"'):
+            break
+        if text.startswith(("Caused by:", "Suppressed:")):
+            yield frames
+            depth = len(line) - len(line.lstrip())
+            suppressed = text.startswith("Suppressed:")
+            while levels[-1][0] > depth or (suppressed and levels[-1][0] == depth):
+                levels.pop()
+            parent = levels[-1][1]
+            frames = []
+            if suppressed:
+                levels.append((depth, frames))
+            else:
+                levels[-1] = levels[-1][0], frames
+        elif text.startswith("at "):
+            frames.append(next(source_frames(text), None))  # Native frames also count in N.
+        elif shared := re.fullmatch(r"\.\.\. (\d+) more", text):
+            count = int(shared[1])
+            if 0 < count <= len(parent):
+                frames.extend(parent[-count:])
+    yield frames
+
+
 def crash_result(directory, path, selector, candidate, kind, detail):
     timeout = "timeout" in kind.lower() or "timedout" in kind.lower()
     reason = "timeout" if timeout else kind
@@ -79,11 +108,9 @@ def crash_result(directory, path, selector, candidate, kind, detail):
         stacks = re.split(r'(?m)^\s*"[^"\n]+"\s+#\d+[^\n]*\n', detail)[1:]
     else:
         stacks = [detail]
-    for stack in stacks:
-        # A cause, suppressed exception or second thread has its own call chain.
-        trace = re.split(r'(?m)^\s*(?:Caused by:|Suppressed:|")', stack, maxsplit=1)[0]
+    for frames in (chain for stack in stacks for chain in exception_stacks(stack)):
         matched = False
-        for frame in source_frames(trace):
+        for frame in filter(None, frames):
             if selected_frame(frame, path, selector):
                 if matched:
                     return "caught-crash", detail
