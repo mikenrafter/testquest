@@ -69,6 +69,8 @@ def main():
     replay.add_argument("--candidate-budget", type=int, default=4,
                         help="Maximum derived Kotlin source candidates per named test (default: 4).")
     replay.add_argument("--compile-task", help="Explicit Gradle compile task for a custom unit-test task.")
+    replay.add_argument("--runtime-flags", action="store_true",
+                        help="Compile JVM method faults together and activate one per Gradle test execution.")
     replay.add_argument("--jobs", type=int, default=1,
                         help="Maximum concurrent replay workers, each with its own copy (default: 1).")
     replay.add_argument("--path", action="append", default=[],
@@ -124,7 +126,7 @@ def main():
             rows = catches.run(options.repo, options.worktree, options.cmd,
                                build_command=options.build_cmd, parser=parse,
                                candidate_budget=options.candidate_budget, compile_task=options.compile_task,
-                               selectors=options.test, paths=options.path, jobs=options.jobs,
+                               selectors=options.test, paths=options.path, jobs=options.jobs, runtime_flags=options.runtime_flags,
                                emit=print_event if options.jsonl else None)
             if options.jsonl:
                 return replay_exit_code(rows)

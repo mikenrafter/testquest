@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from . import catches
 
 
+UNCONFIRMED_FAULT = "Gradle did not confirm the runtime fault switch."
 ASSERTIONS = {"java.lang.AssertionError", "org.junit.ComparisonFailure",
               "org.opentest4j.AssertionFailedError", "org.junit.internal.ArrayComparisonFailure",
               "io.kotest.assertions.AssertionFailedError"}
@@ -153,7 +154,7 @@ def assertion_sites(directory, path, selector):
     return {line(check.node) for check in flow.checks.values()}
 
 
-def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None):
+def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None, fault=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -188,6 +189,8 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
                                            directory, environment, timeout=timeout)
             if result is None:
                 return "error", error
+            if fault is not None and f"tq.fault={fault}" not in result.stdout.splitlines():
+                return "error", UNCONFIRMED_FAULT
             cases = []
             for report_path in sorted(reports.glob("TEST-*.xml")):
                 if report_path.is_symlink():
@@ -234,10 +237,8 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
         return "error", f"Gradle evidence is inconclusive: {error}"
 
 
-def iter_pins(base, files, tests, template, environment, *, inventory=False, unreadable=()):
-    """Apply JVM pins in disposable snapshots and always restore their original bytes."""
+def pin_tests(base, files, tests):
     from . import pinned_mutants
-    from .test_runner import Runner
 
     seen = set()
     for path in sorted(files):
@@ -245,46 +246,65 @@ def iter_pins(base, files, tests, template, environment, *, inventory=False, unr
             if pin.id in seen:
                 raise ValueError(f"Duplicate mutant {pin.id}")
             seen.add(pin.id)
-            original = (base / pin.file).read_bytes()
             for name in pin.tests:
                 matches = [(test_path, test) for test_path, test in tests if name in
                            {test.identifier, test.qualified, test.name, f"{test_path}::{test.qualified}"}]
-                status, detail = "error", f"Unknown or ambiguous JVM test: {name}"
-                if not matches and unreadable:
-                    status = "inconclusive"
-                    detail = f"Cannot resolve {name} while JVM test files are unreadable."
-                    for error in unreadable:
-                        yield dict(path=error["path"], line=error["line"], test=name,
-                                         description=pin.flip, status="inconclusive",
-                                         detail=error["message"])
-                if len(matches) == 1:
-                    test_path, test = matches[0]
-                    runner = Runner(replay_command(test_path, template))
-                    clean = runner.run(base, test_path, test.identifier)
-                    if clean.outcome != "pass":
-                        detail = "Baseline did not pass. " + clean.detail
-                    else:
-                        try:
-                            applied = pinned_mutants.apply(base, pin)
-                            if applied.outcome is not None:
-                                detail = applied.detail
-                            else:
-                                result = runner.run(base, test_path, test.identifier)
-                                status = {"assertion": "red", "pass": "green", "error": "error"}[result.outcome]
-                                detail = result.detail
-                        finally:
-                            (base / pin.file).write_bytes(original)
-                row = dict(path=str(path), line=pin.start + 1, test=name, pin=pin.id,
-                           description=pin.flip, status=status, detail=detail)
-                if not inventory:
-                    row["mutant"] = pin.id
-                elif status in {"red", "green"}:
-                    row["mutant"] = hashlib.sha256("\n".join(
-                        (str(pin.file), *pin.block, *pin.swap)).encode()).hexdigest()
-                    row["test"] = f"{test_path}::{test.qualified}"
-                    row["body_hash"] = test.body_hash
-                yield row
+                yield pin, name, matches
 
 
-def replay_pins(*args, **kwargs):
-    return list(iter_pins(*args, **kwargs))
+def pin_rows(base, entry, template, inventory, unreadable, runtime):
+    """Apply one JVM pin in a disposable snapshot and restore its original bytes."""
+    from . import pinned_mutants
+    from .test_runner import Runner
+
+    pin, name, matches = entry
+    path = pin.file
+    original = (base / path).read_bytes()
+    switched = None
+    if runtime and len(matches) == 1:
+        test_path, test = matches[0]
+        switched = runtime.replay((pin.id, name), test_path, test.identifier)
+    status, detail = "error", f"Unknown or ambiguous JVM test: {name}"
+    if not matches and unreadable:
+        status = "inconclusive"
+        detail = f"Cannot resolve {name} while JVM test files are unreadable."
+        for error in unreadable:
+            yield dict(path=error["path"], line=error["line"], test=name,
+                       description=pin.flip, status="inconclusive",
+                       detail=error["message"])
+    if switched:
+        status, detail = switched
+    elif len(matches) == 1:
+        test_path, test = matches[0]
+        runner = Runner(replay_command(test_path, template))
+        clean = runner.run(base, test_path, test.identifier)
+        if clean.outcome != "pass":
+            detail = "Baseline did not pass. " + clean.detail
+        else:
+            try:
+                applied = pinned_mutants.apply(base, pin)
+                if applied.outcome is not None:
+                    detail = applied.detail
+                else:
+                    result = runner.run(base, test_path, test.identifier)
+                    status = {"assertion": "red", "pass": "green", "error": "error"}[result.outcome]
+                    detail = result.detail
+            finally:
+                (base / pin.file).write_bytes(original)
+    row = dict(path=str(path), line=pin.start + 1, test=name, pin=pin.id,
+               description=pin.flip, status=status, detail=detail)
+    if not inventory:
+        row["mutant"] = pin.id
+    elif status in {"red", "green"}:
+        row["mutant"] = hashlib.sha256("\n".join(
+            (str(pin.file), *pin.block, *pin.swap)).encode()).hexdigest()
+        row["test"] = f"{test_path}::{test.qualified}"
+        row["body_hash"] = test.body_hash
+    if runtime:
+        row["replay"] = "runtime" if switched else "source"
+    yield row
+
+
+def replay_pins(base, files, tests, template, environment, *, inventory=False, unreadable=()):
+    return [row for entry in pin_tests(base, files, tests)
+            for row in pin_rows(base, entry, template, inventory, unreadable, None)]
