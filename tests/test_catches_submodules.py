@@ -58,6 +58,18 @@ class CatchesSubmodules(TqCase):
         self.assertEqual((copy / "app.txt").read_text(), "app\n")
         self.assertFalse((copy / "sub" / "lib.txt").exists())
 
+    def test_missing_pinned_commit_leaves_an_empty_directory(self):
+        # catches: git archive of an unfetched submodule commit aborting the replay copy.
+        inner = self.repo / "sub"
+        self.run_git(inner, "checkout", "-q", "--detach")
+        self.run_git(self.repo, "update-index", "--cacheinfo",
+                     f"160000,{'1' * 40},sub")
+        self.git("commit", "-qm", "Pin a commit the submodule does not have")
+        self.revision = self.run_git(self.repo, "rev-parse", "HEAD").strip()
+        copy = self.snapshot(False)
+        self.assertEqual((copy / "app.txt").read_text(), "app\n")
+        self.assertFalse((copy / "sub" / "lib.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
