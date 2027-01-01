@@ -158,7 +158,20 @@ def assertion_sites(directory, path, selector):
     return {line(check.node) for check in flow.checks.values()}
 
 
-def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None):
+def failed_compilation(result, module):
+    """A source diagnostic alone could have been printed by an unrelated task."""
+    if result.returncode != 1:
+        return False
+    lines = (result.stderr + "\n" + result.stdout).splitlines()
+    failed = [line.removeprefix("Execution failed for task '").removesuffix("'.")
+              for line in lines if line.startswith("Execution failed for task '") and line.endswith("'.")]
+    return (len(failed) == 1 and failed[0].rpartition(":")[0] == module
+            and failed[0].rpartition(":")[2].startswith(("compile", "ksp", "kapt"))
+            and any(compiler_diagnostic(line) for line in lines))
+
+
+def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
+        compile_task=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -189,6 +202,10 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
             if timeout <= 0:
                 return "error", "TQ_GRADLE_TIMEOUT must be positive."
             rerun = "--rerun" if compiled else "--rerun-tasks"
+            if compile_task:
+                # Keep --tests and --rerun attached to the test, never the compile gate.
+                index = argv.index(tasks[0])
+                argv = [*argv[:index], compile_task, *argv[index:]]
             result, error = catches.invoke([*argv, rerun, "--no-build-cache"],
                                            directory, environment, timeout=timeout)
             if result is None:
@@ -201,6 +218,10 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
                 if report is not None:
                     report["fresh_xml"] = True
                 cases.extend(root.iter("testcase"))
+            if compile_task and not cases and result.returncode:
+                module = compile_task.rpartition(":")[0]
+                outcome = "compile-rejected" if failed_compilation(result, module) else "compile-error"
+                return outcome, (result.stderr or result.stdout).strip()
             selected = [case for case in cases if case.get("classname") == class_name
                         and case.get("name") in {method, method + "()"}]
             if len(cases) != 1 or len(selected) != 1:

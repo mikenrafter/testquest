@@ -237,14 +237,14 @@ class CompilationCache:
         self.locks = {}
         self.results = {}
 
-    def compile(self, command, edit, build):
+    def run(self, command, edit, build):
         key = command, edit
         # Different edits can compile concurrently in separate workers.
         with self.locks.setdefault(key, Lock()):
             if key in self.results:
                 return *self.results[key], True
             outcome, detail = build()
-            if outcome == "rejected" or (edit is None and outcome == "pass"):
+            if outcome in {"rejected", "compile-rejected"} or (edit is None and outcome == "pass"):
                 self.results[key] = outcome, detail
             return outcome, detail, False
 
@@ -275,15 +275,30 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     cache = cache or CompilationCache(base)
     compile_command = gradle_adapter.compile_command(argv, selector, task)
 
-    def compile_source(directory, edit=None):
-        build = partial(gradle_adapter.compile_source_set, argv, directory, path, selector, environment,
-                        explicit=compile_task)
-        return cache.compile(compile_command, edit, build)
+    def compile_source(directory):
+        return gradle_adapter.compile_source_set(argv, directory, path, selector, environment,
+                                                 explicit=compile_task)
+
+    def run_edit(directory, edit, report):
+        def build():
+            # An arbitrary user-defined task may not be a dependency of the test.
+            # --continue can run independent tests even after compilation failed.
+            if compile_task or "--continue" in argv:
+                outcome, detail = compile_source(directory)
+                if outcome != "pass":
+                    return "compile-" + outcome, detail
+                gate = None
+            else:
+                gate = task
+            result = runner.run(directory, path, selector, compiled=True, report=report, compile_task=gate)
+            return result.outcome, result.detail
+
+        return cache.run(compile_command, edit, build)
 
     # Keep mutant class files out of the clean Gradle build. Its compile
     # and named tests share a directory even when several workers are active.
     with cache.control_lock:
-        outcome, detail, _ = compile_source(cache.control)
+        outcome, detail, _ = cache.run(compile_command, None, partial(compile_source, cache.control))
         if outcome != "pass":
             evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
             status = "error" if outcome == "rejected" else "inconclusive"
@@ -296,7 +311,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
 
     def execute(candidate):
         directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
-        mutant = replay_candidate(directory, candidate, path, selector, runner, compile_source)
+        mutant = replay_candidate(directory, candidate, selector, run_edit)
         if emit:
             emit(dict(event="fault", mutant=mutant))
         return mutant
@@ -318,7 +333,7 @@ def worker_copy(snapshot, temp, workers):
     return workers.directory
 
 
-def replay_candidate(base, candidate, path, selector, runner, compile_source):
+def replay_candidate(base, candidate, selector, run_edit):
     mutant = dict(candidate, selector=selector, compiled=False, outcome="not-run", detail="")
     source = base / candidate["path"]
     original = None
@@ -332,19 +347,13 @@ def replay_candidate(base, candidate, path, selector, runner, compile_source):
         source.write_bytes(original[:candidate["start"]] + candidate["after"].encode("utf-8")
                            + original[candidate["end"]:])
         stage = "compile"
-        outcome, detail, reused = compile_source(base, candidate["id"])
+        report = dict(selector=selector, fresh_xml=False, exactly_one=False)
+        outcome, detail, reused = run_edit(base, candidate["id"], report)
+        mutant.update(outcome=outcome, detail=detail)
         if reused:
             mutant["reused_compile"] = True
-        mutant["detail"] = detail
-        if outcome != "pass":
-            mutant["outcome"] = "compile-" + outcome
-            return mutant
-        mutant["compiled"] = True
-        stage = "test"
-        report = dict(selector=selector, fresh_xml=False, exactly_one=False)
-        mutant["report"] = report
-        result = runner.run(base, path, selector, compiled=True, report=report)
-        mutant.update(outcome=result.outcome, detail=result.detail)
+        if outcome not in {"compile-rejected", "compile-error"}:
+            mutant.update(compiled=True, report=report)
     except Exception as error:
         mutant.update(outcome="compile-error" if stage == "compile" else "error", detail=str(error))
     finally:
