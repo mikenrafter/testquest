@@ -197,9 +197,20 @@ replays first compile the whole selected unit-test source set:
 for a JVM `:app:test` task. Other Android variants keep their module and variant.
 
 For derived faults, `tq` compiles the unmodified source once per Gradle
-compile command in each run. It runs each test with candidates once on that
-clean build before trying the edits in a separate copy. Each test run clears
-the old JUnit XML reports.
+compile command in each run. When the only placeholder is the value of
+`--tests`, compatible controls share a clean test run with one `--tests`
+filter per selector. The controls can share JVM state. The batch must pass
+and report each requested method exactly once, with no skips or extra cases.
+Otherwise `tq` retries each control separately. A template that uses
+`{test}` elsewhere also runs its controls individually.
+
+Each edit runs in a separate copy from the controls. One Gradle invocation
+requests the compile task followed by the named test. With an explicit
+`--compile-task` or Gradle's `--continue`, `tq` runs the compile task
+separately so it can stop before an independent test task. Each test run
+clears the old JUnit XML reports. A combined invocation must identify a
+failed compiler task in the selected module and a source diagnostic before
+`tq` can reuse a rejection.
 
 If the compiler rejects an edit, `tq` skips the test for that edit. Other
 selectors with the same edit ID and compile command reuse the rejection.
