@@ -160,6 +160,38 @@ class ValueTest {
         self.assertEqual((self.repo / self.product).read_bytes(), self.original)
         return rows[0]
 
+    def test_parallel_faults_use_separate_copies_and_keep_manifest_order(self):
+        from threading import Barrier
+        from unittest.mock import patch
+        from tq_rules import gradle_adapter
+        from tq_rules.test_runner import Run, Runner
+
+        self.write(str(self.product), "package example\nfun product(): Int = if (true) 37 else 1\n")
+        self.commit("Several faults on one test")
+        rendezvous = Barrier(2, timeout=5)
+        copies = set()
+        original = (self.repo / self.product).read_bytes()
+
+        def compile_set(argv, directory, *args, **kwargs):
+            product = directory / self.product
+            data = product.read_bytes()
+            if data != original:
+                copies.add(directory)
+                rendezvous.wait()
+                self.assertEqual(product.read_bytes(), data)
+            return "pass", ""
+
+        with patch.object(Runner, "run", return_value=Run("junit", "pass", "")), \
+                patch.object(gradle_adapter, "compile_source_set", return_value=("pass", "")) as compile_mock:
+            serial = catches.run(self.repo, False, None, parser=parse, candidate_budget=2)
+            compile_mock.side_effect = compile_set
+            parallel = catches.run(self.repo, False, None, parser=parse, candidate_budget=2, jobs=2)
+        self.assertEqual(len(copies), 2)
+        self.assertEqual(parallel, serial)
+        self.assertEqual(parallel[0]["derived"]["survivors"], 2)
+        self.assertIn("--jobs", self.tq("catches", "--help"))
+        self.tq("catches", "--jobs", "0", code=(2,))
+
     def test_jsonl_streams_each_candidate_before_its_note(self):
         output = self.tq("catches", "--jsonl", "--path", "app")
         fault, note = map(json.loads, output.splitlines())
