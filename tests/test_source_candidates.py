@@ -127,6 +127,7 @@ class ScriptTests(TqCase):
                    body="return n >= 2", command=None):
         self.git("init", "-q")
         self.write("tools/proof", shebang + f"\ndef ok(n):\n    {body}\n")
+        check = check.replace("\n", "\n" + " " * 20)
         self.write("tools/test_proof.py", f"""
             from pathlib import Path
             import runpy
@@ -141,6 +142,18 @@ class ScriptTests(TqCase):
         """)
         self.commit("Add host proof")
         return catches.run(self.repo, False, command)[0]
+
+    def wrapped_script(self, cause):
+        row = self.run_script(body="return 1 / (n >= 2)",
+                              check="try:\n    proof['ok'](2)\nexcept ZeroDivisionError as e:\n"
+                                    "    raise RuntimeError('wrapped')" + cause)
+        self.assertEqual(row["status"], "caught-crash", row)
+
+    def test_explicit_script_cause(self):
+        self.wrapped_script(" from e")
+
+    def test_implicit_script_context(self):
+        self.wrapped_script("")
 
     def test_crash_inside_the_edited_script(self):
         row = self.run_script(body="return 1 / (n >= 2)")

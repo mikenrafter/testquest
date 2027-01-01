@@ -43,13 +43,20 @@ class Probe(unittest.TestResult):
         if issubclass(err[0], TimeoutError):
             return "error", "timeout, no frame on the changed line"
         trace = "".join(traceback.format_exception(*err))
-        in_test = False
-        for frame, number in traceback.walk_tb(err[2]):
-            code = frame.f_code
-            if code is self.test_code:
-                in_test = True
-            if in_test and (Path(code.co_filename).resolve(), number) == self.changed:
-                return "caught-crash", trace
+        exc, tb = err[1:]
+        seen = set()
+        while exc is not None and id(exc) not in seen:
+            seen.add(id(exc))
+            if not isinstance(exc, (AssertionError, TimeoutError)):
+                in_test = False
+                for frame, number in traceback.walk_tb(tb):
+                    code = frame.f_code
+                    if code is self.test_code:
+                        in_test = True
+                    if in_test and (Path(code.co_filename).resolve(), number) == self.changed:
+                        return "caught-crash", trace
+            exc = exc.__cause__ if exc.__cause__ is not None else exc.__context__
+            tb = exc.__traceback__ if exc is not None else None
         return "error", f"{err[0].__name__}, no frame on the changed line in the named test. {trace}"
 
     def addFailure(self, test, err):
