@@ -67,7 +67,7 @@ def main():
     replay.add_argument("--build-cmd",
                         help="Build command for C or Java, run before --cmd in each copy. Accepts {test}.")
     replay.add_argument("--candidate-budget", type=int, default=4,
-                        help="Maximum derived Kotlin source candidates per named test (default: 4).")
+                        help="Maximum derived source candidates per named test (default: 4).")
     replay.add_argument("--compile-task", help="Explicit Gradle compile task for a custom unit-test task.")
     replay.add_argument("--jobs", type=int, default=1,
                         help="Maximum replay workers (default 1). Extra build copies can make "
@@ -75,7 +75,7 @@ def main():
     replay.add_argument("--path", action="append", default=[],
                         help="Limit note discovery to a repository-relative file or directory. Repeatable.")
     replay.add_argument("--test", action="append", default=[],
-                        help="Replay only notes belonging to this exact JVM class.method selector. Repeatable.")
+                        help="Replay only notes belonging to this exact test selector. Repeatable.")
     replay.add_argument("--engine", choices=("legacy", "ast-grep"), default="legacy")
     output = replay.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")

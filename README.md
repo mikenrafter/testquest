@@ -275,9 +275,52 @@ other note rows; a failed restoration after writing still aborts the command.
 `tq log kill` records JVM kills too. JVM inline pins use the Gradle default when
 `--cmd` names another language's runner, including the default Python command.
 A direct Gradle `--cmd` overrides it. Patch-based replay still uses the supplied
-command. Derived notes require a Gradle project. They use the module default
+command. Derived Kotlin notes require a Gradle project. They use the module default
 only when no command was supplied; an explicit `--cmd` is preserved, and a
 non-Gradle command produces an informational inconclusive row.
+
+### Replay inside Boat
+
+Run `tq` and Gradle in the same sandbox. The direct command lets `tq`
+compile its edited copy and read the JUnit XML from that copy.
+Use a sandbox created with `--no-env` and a clean Git checkout of the app.
+The example assumes Reverb in `~/rv`, TestQuest in `~/testquest`, JDK 21,
+an Android SDK in `~/sdk`, and a populated Gradle cache in `~/.gradle`.
+Run these commands inside the sandbox.
+
+```sh
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+export ANDROID_HOME="$HOME/sdk" ANDROID_SDK_ROOT="$HOME/sdk"
+export PATH="$JAVA_HOME/bin:$PATH"
+uv venv ~/tqenv
+uv pip install --python ~/tqenv/bin/python ast-grep-py
+. ~/tqenv/bin/activate
+cd ~/rv
+timeout -k 3s 590s ~/testquest/tq catches --path capture --jsonl \
+  --test app.reverb.sources.HolderRecoveryTest.retriesTheRefusedHandleBeforeTheWriterCanUseIt \
+  --cmd './gradlew --offline --max-workers=4 --console=plain :capture:testDebugUnitTest --tests {test}'
+```
+
+Repeat `--test` to select more methods. Use `--path build-logic` with
+`:build-logic:test` for the build checks. JUnit can print an injected
+parameter as `method(File)`. Keep the selector as `package.Class.method`.
+TestQuest checks the parameter type against the Kotlin declaration.
+
+The planner reads literal `main` source directories in `build.gradle.kts`
+and can omit one Kotlin or Java glob from a Gradle source check. Tests that
+name a component and its `AndroidManifest.xml` can exercise a missing
+component, a changed export flag or a missing process attribute. For delivery
+callbacks, edits can lose a send, drop retry bookkeeping or suppress a refusal.
+
+### Replay a Python script without a file extension
+
+With the default unittest command, `tq catches --path scripts` follows
+`proof = runpy.run_path(str(Path(__file__).with_name("proof")))` when
+the sibling script starts with a Python shebang. A literal lookup such as
+`proof["check"]` in the test or a helper method selects the function.
+TestQuest changes comparisons or skips branches. Each edit runs in a fresh
+copy with one exact unittest. A skip or a failure inside the script earns
+no assertion credit.
 
 ### Walk-through
 
