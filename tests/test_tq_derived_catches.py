@@ -100,7 +100,7 @@ class ValueTest {
             observations = [json.loads(line) for line in OBSERVATIONS.read_text().splitlines()] if OBSERVATIONS.exists() else []
             compiled_changes = sum(row['broken'] and '--tests' not in row['args'] for row in observations)
             with OBSERVATIONS.open('a') as stream:
-                stream.write(json.dumps({'args': args, 'broken': broken}) + '\\n')
+                stream.write(json.dumps({'args': args, 'broken': broken, 'directory': str(Path.cwd())}) + '\\n')
             if '--tests' not in args:
                 if mode == 'missing-task':
                     sys.exit("Task 'compileDebugUnitTestSources' not found in project ':app'.")
@@ -185,6 +185,10 @@ class ValueTest {
                             for call in calls if "--tests" in call["args"] and not call["broken"]]
                 self.assertCountEqual(controls, ["example.ValueTest.value", "example.ValueTest.second"])
                 self.assertEqual(len(calls), 4)
+                # Restoring source bytes does not restore the worker's compiled classes.
+                controls = {call["directory"] for call in calls if not call["broken"]}
+                self.assertEqual(len(controls), 1)
+                self.assertTrue(controls.isdisjoint(call["directory"] for call in calls if call["broken"]))
                 mutants = [row["derived"]["mutants"][0] for row in rows]
                 self.assertEqual(sum(m.get("reused_compile", False) for m in mutants), 1)
                 for row, mutant in zip(rows, mutants):
