@@ -73,6 +73,24 @@ Without `ast-grep-py`, Python-only repositories still work under the default eng
 
 The slice commands require `ast-grep-py`. [Slice checks and pinned mutants](docs/slices.md)
 
+### Replay part of a repository
+
+To replay the notes in a Gradle module and keep each verdict as it arrives, run
+
+```sh
+tq catches --path model --jsonl --cmd './gradlew :model:test --tests {test}' > verdicts.jsonl
+```
+
+Repeat `--path` to select more files or directories relative to the repository
+root. This limits note discovery. The build still sees the whole snapshot.
+`--jsonl` writes a `fault` event for each derived fault and a `note` event for
+each completed note. If you interrupt the run, you can read the completed lines.
+
+Start with the default `--jobs 1`. Each parallel worker needs its own build
+copy. Extra Gradle daemons and repeated builds can make `--jobs 3` slower
+on small modules. With multiple workers, events arrive in completion order.
+Use `--json` for a single array in the usual serial order after replay finishes.
+
 ### TypeScript and JavaScript tests
 
 For TypeScript and JavaScript, `tq lint --since` checks `why:`, `catches:`
@@ -177,25 +195,38 @@ and pins force tasks to rerun with the build cache disabled. Derived source
 replays first compile the whole selected unit-test source set:
 `:app:compileDebugUnitTestSources` for Android debug, or `:app:testClasses`
 for a JVM `:app:test` task. Other Android variants keep their module and variant.
-After this gate, only the named test task reruns. Each test invocation clears
-that task's old JUnit XML reports. Compiler rejection never invokes the mutant
-test and never counts as caught. Changed source is compiled again; unlocked
-build inputs do not share compiler verdicts across tests.
+
+For derived faults, `tq` compiles the unmodified source once per Gradle
+compile command in each run. It runs each test with candidates once on that
+clean build before trying the edits in a separate copy. Each test run clears
+the old JUnit XML reports.
+
+If the compiler rejects an edit, `tq` skips the test for that edit. Other
+selectors with the same edit ID and compile command reuse the rejection.
+Their JSON records `reused_compile: true`. Each selector still runs against
+every edit that compiles. Build infrastructure errors are never cached.
+Start a new run if you change dependencies or toolchains.
+
 `--candidate-budget N` bounds derived candidates per test (initial default: 4).
 Use repeatable `--test example.ValueTest.value` selectors to replay only those
 tests' notes. An unmatched selector produces a named inconclusive row and exit
 status 3. A custom unit-test task requires `--compile-task :app:compileContractSources`;
-the compile task must belong to the selected module. Compiler verdicts are
-reused only by notes sharing the same test and replay result. Dependency and
-toolchain changes require a new run.
+the compile task must belong to the selected module.
+
 Derived JSON keeps one row per note and adds `strategy: derived-source-v1`,
 `note_relation: unverified`, and a `derived` object containing the source and
 build fingerprints, selected targets, baseline, counts and exact candidate
-outcomes. Several notes on one test share that object. `red` means a compiled
-fault failed at the named test's written assertion; `green` means valid replays
-all survived. A result without valid execution, or with unresolved execution
-errors and no kill, is `inconclusive`. Derived no-kill results are informational
-and add no failing exit status while the candidate budget is being validated.
+outcomes. Several notes on one test share that object.
+
+- `red` means a compiled fault failed at the named test's written assertion.
+- `green` means at least one fault ran, every executed fault survived, and
+  no source, build or test error left a result unresolved.
+- `inconclusive` means no fault was caught and either none ran or some
+  evidence is missing. For example, if one edit survives and another cannot
+  be applied because its source bytes changed, the note is `inconclusive`.
+
+Compiler rejections alone do not count as errors or catches. Derived `green`
+and `inconclusive` rows add no failing exit status.
 A clean baseline is an error only when exactly the named test failed, or
 compilation failed with compiler diagnostics. Missing wrappers or tasks,
 unsupported Gradle options, ambiguous or skipped JUnit results and timeouts
