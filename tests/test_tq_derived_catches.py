@@ -98,18 +98,22 @@ class ValueTest {
             broken = product != ORIGINAL
             mode = Path('mode').read_text().strip() if Path('mode').exists() else 'assertion'
             observations = [json.loads(line) for line in OBSERVATIONS.read_text().splitlines()] if OBSERVATIONS.exists() else []
-            compiled_changes = sum(row['broken'] and '--tests' not in row['args'] for row in observations)
+            compiled_changes = sum(row['broken'] for row in observations)
             with OBSERVATIONS.open('a') as stream:
                 stream.write(json.dumps({'args': args, 'broken': broken, 'directory': str(Path.cwd())}) + '\\n')
+            if broken and mode in {'reject', 'unrelated'}:
+                task = ':app:compileKotlin' if mode == 'reject' else ':app:processResources'
+                print("Execution failed for task '" + task + "'.", file=sys.stderr)
+                sys.exit('e: file:///fixture/Product.kt:2:1 Type mismatch')
+            if broken and mode == 'compile-flaky' and compiled_changes:
+                print('Gradle daemon disappeared', file=sys.stderr)
+                sys.exit(137)
             if '--tests' not in args:
                 if mode == 'missing-task':
                     sys.exit("Task 'compileDebugUnitTestSources' not found in project ':app'.")
-                if mode == 'compile-flaky' and broken and compiled_changes:
-                    print('Gradle daemon disappeared', file=sys.stderr)
-                    sys.exit(137)
                 if mode == 'build-script':
                     sys.exit('e: file:///fixture/build.gradle.kts:6:1 Unresolved reference nonsense')
-                if mode == 'baseline-reject' or broken and mode == 'reject':
+                if mode == 'baseline-reject':
                     sys.exit('e: file:///fixture/Product.kt:2:1 Type mismatch')
                 sys.exit(0)
             if mode == 'old-gradle' and '--rerun' in args:
@@ -136,7 +140,7 @@ class ValueTest {
                 failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
             if mode == 'skipped' and broken:
                 failure = '<skipped/>'
-            task = next(part for part in args if part.startswith(':') and not part.startswith('--'))
+            task = next(part for part in reversed(args) if part.startswith(':') and not part.startswith('--'))
             parts = task.strip(':').split(':')
             report = Path(*parts[:-1], 'build', 'test-results', parts[-1], 'TEST-value.xml')
             report.parent.mkdir(parents=True, exist_ok=True)
@@ -180,7 +184,7 @@ class ValueTest {
                 rows = catches.run(self.repo, False, None, parser=parse, jobs=jobs)
                 calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
                 self.assertEqual([call["broken"] for call in calls if "--tests" not in call["args"]],
-                                 [False, True])
+                                 [False])
                 controls = [call["args"][call["args"].index("--tests") + 1]
                             for call in calls if "--tests" in call["args"] and not call["broken"]]
                 self.assertCountEqual(controls, ["example.ValueTest.value", "example.ValueTest.second"])
@@ -195,6 +199,27 @@ class ValueTest {
                     self.assertEqual(mutant["selector"], row["test"])
                     self.assertEqual(mutant["outcome"], "compile-rejected")
                     self.assertEqual(row["derived"]["compile"]["rejected"], 1)
+
+    def test_combined_call_runs_the_compile_gate_and_one_named_test_per_edit(self):
+        row = self.replay("assertion")
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        edits = [c["args"] for c in calls if c["broken"]]
+        self.assertEqual(len(edits), 1)
+        self.assertLess(edits[0].index(":app:compileDebugUnitTestSources"), edits[0].index(":app:testDebugUnitTest"))
+        self.assertEqual(edits[0].count("--tests"), 1)
+        self.assertIn("--rerun", edits[0])
+        self.assertIn("--no-build-cache", edits[0])
+        self.assertEqual(row["status"], "red")
+        self.assertEqual(row["derived"]["mutants"][0]["report"],
+                         dict(selector=row["test"], exactly_one=True, fresh_xml=True))
+
+    def test_diagnostic_without_failed_compiler_is_not_a_cached_rejection(self):
+        self.shared_edit("unrelated")
+        rows = catches.run(self.repo, False, None, parser=parse)
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        self.assertEqual(sum(c["broken"] for c in calls), 2)
+        self.assertEqual([r["derived"]["compile"]["errors"] for r in rows], [1, 1])
+        self.assertTrue(all(r["status"] == "inconclusive" for r in rows))
 
     def test_shared_edit_still_executes_both_mutant_tests(self):
         self.shared_edit("survive")
@@ -211,7 +236,8 @@ class ValueTest {
         self.shared_edit("reject")
         rows = catches.run(self.repo, False, "./gradlew :app:test -Pcase={test} --tests {test}", parser=parse)
         calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
-        self.assertEqual(sum("--tests" not in c["args"] for c in calls), 4)
+        self.assertEqual(sum("--tests" not in c["args"] for c in calls), 2)
+        self.assertEqual(sum(c["broken"] for c in calls), 2)
         self.assertEqual([r["derived"]["compile"]["rejected"] for r in rows], [1, 1])
 
     def test_source_mismatch_and_survivor_are_inconclusive(self):
@@ -240,19 +266,19 @@ class ValueTest {
         copies = set()
         original = (self.repo / self.product).read_bytes()
 
-        def compile_set(argv, directory, *args, **kwargs):
+        def run_test(directory, *args, **kwargs):
             product = directory / self.product
             data = product.read_bytes()
             if data != original:
                 copies.add(directory)
                 rendezvous.wait()
                 self.assertEqual(product.read_bytes(), data)
-            return "pass", ""
+            return Run("junit", "pass", "")
 
-        with patch.object(Runner, "run", return_value=Run("junit", "pass", "")), \
-                patch.object(gradle_adapter, "compile_source_set", return_value=("pass", "")) as compile_mock:
+        with patch.object(Runner, "run", return_value=Run("junit", "pass", "")) as run_mock, \
+                patch.object(gradle_adapter, "compile_source_set", return_value=("pass", "")):
             serial = catches.run(self.repo, False, None, parser=parse, candidate_budget=2)
-            compile_mock.side_effect = compile_set
+            run_mock.side_effect = run_test
             parallel = catches.run(self.repo, False, None, parser=parse, candidate_budget=2, jobs=2)
         self.assertEqual(len(copies), 2)
         self.assertEqual(parallel, serial)
@@ -327,7 +353,8 @@ class ValueTest {
         row = self.replay("reject")
         self.assertTrue(self.observations.exists(), "A clean baseline must run before any mutant")
         calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
-        self.assertFalse(any(call["broken"] and "--tests" in call["args"] for call in calls))
+        self.assertEqual(sum(call["broken"] for call in calls), 1)
+        self.assertFalse(row["derived"]["mutants"][0]["compiled"])
         self.assertEqual(row["status"], "inconclusive")
         self.assertGreater(row["derived"]["compile"]["rejected"], 0)
         self.assertEqual(row["derived"]["executed"], 0)
@@ -457,7 +484,7 @@ class ValueTest {
                 with patch.object(gradle_adapter, "compile_source_set", side_effect=compile_source_set), \
                         patch.object(Runner, "run", side_effect=results):
                     status, _, evidence = catches.derived_replay(
-                        self.repo, self.test_path, "example.ValueTest.value", manifest, {})
+                        self.repo, self.test_path, "example.ValueTest.value", manifest, {}, compile_task=":app:customCompile")
                 self.assertEqual(status, "inconclusive")
                 self.assertEqual(evidence["assertion_kills"], 0)
                 self.assertEqual((self.repo / self.product).read_bytes(), self.original)
@@ -489,7 +516,7 @@ class ValueTest {
                           side_effect=[("pass", ""), RuntimeError("compiler unavailable")]), \
                 patch.object(Runner, "run", return_value=Run("junit", "pass", "")) as run_test:
             status, _, evidence = catches.derived_replay(
-                self.repo, self.test_path, "example.ValueTest.value", manifest, {})
+                self.repo, self.test_path, "example.ValueTest.value", manifest, {}, compile_task=":app:customCompile")
         self.assertEqual(status, "inconclusive")
         self.assertEqual(evidence["compile"], dict(passed=0, rejected=0, errors=1))
         self.assertEqual(evidence["execution_errors"], 0)
