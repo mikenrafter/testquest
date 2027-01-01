@@ -1,6 +1,7 @@
 """Literal Gradle source sets and Android components used by Kotlin tests."""
 
 from pathlib import Path
+import os
 import re
 from xml.parsers import expat
 
@@ -28,7 +29,7 @@ def production_roots(module, directory, gaps):
                 continue
             path = module / arg.text()[1:-1]
             root = path.resolve()
-            if (not root.is_relative_to(directory) or root != Path(path.absolute())
+            if (not root.is_relative_to(directory) or root != Path(os.path.abspath(path))
                     or root == module or root == directory):
                 gaps.append(f"Unsupported source root: {arg.text()}")
             elif root.is_dir():

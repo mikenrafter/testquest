@@ -4,19 +4,18 @@ OPERATOR_SET = "kotlin-source-v1"
 DEFAULT_BUDGET = 4
 
 
-import hashlib
-import json
+from functools import partial
+from pathlib import Path
 import re
 
 from .android_candidates import manifest_edits, production_roots
-from pathlib import Path
-
-from .ast_grep import children, line, offset, query
+from .source_edit import edit_row as source_edit
+from .ast_grep import children, offset, query
 from .ast_grep_jvm import (CLASSES, File, _pick_helper, bind_arguments, body_of,
                            call_of, declaration_name, node_key, owner_of, parse_syntax)
 
 OPERATOR_ORDER = {name: index for index, name in enumerate((
-    "flip-exported", "remove-process", "drop-component", "omit-source-root", "lose-send", "drop-retry",
+    "flip-exported", "remove-process", "drop-component", "omit-source-root", "lose-send", "drop-retry", "drop-refusal",
     "default-return", "comparison-boundary", "boolean-swap", "negate-condition", "drop-call"))}
 
 
@@ -64,14 +63,7 @@ def resolve_call(file, node, files):
     return _pick_helper(candidates, call), len(candidates) > 1
 
 
-def edit_row(path, blob, start, end, after, operator, target, depth=-1, basis="compile-check"):
-    blob_hash = hashlib.sha256(blob).hexdigest()
-    identity = [OPERATOR_SET, blob_hash, path, start, end, after]
-    mutant_id = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
-    return dict(id=mutant_id, path=path, source_hash=blob_hash, function=target.split(".")[-1],
-                target=target, start=start, end=end, line=blob.count(b"\n", 0, start) + 1,
-                before=blob[start:end].decode("utf-8"), after=after,
-                operator=operator, depth=depth, type_basis=basis)
+edit_row = partial(source_edit, OPERATOR_SET)
 
 
 def function_candidates(directory, file, function, depth):
@@ -143,8 +135,11 @@ def callback_edits(directory, test_file, body, roots, files):
                     continue
                 if method == "check" and method in names:
                     yield from function_candidates(directory, file, fn, 1)
-                if "Refused" in names and ".Refused" in block.text():
-                    yield from function_candidates(directory, file, fn, 1)
+                if "Refused" in names and any(n.kind() == "nullable_type" for n in children(fn)):
+                    for jump in query(block, "jump_expression"):
+                        if (jump.text().startswith("return ") and children(jump)
+                                and any(n.text() == "Refused" for n in query(jump, "simple_identifier"))):
+                            yield node_edit(directory, file, fn, children(jump)[-1], "null", "drop-refusal")
                 if ".deliver(" not in block.text():
                     continue
                 sent = re.search(r"\b(?:\w+\.)+Sent\b", block.text())
