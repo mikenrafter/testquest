@@ -1,0 +1,129 @@
+"""Real JVM controls and fault sets. No build outside a throwaway fixture."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_tq import TqCase
+from tq_rules import catches, runtime_faults
+from tq_rules.source_edit import edit_row
+
+
+def edit(path, source, before, after):
+    blob = source.encode()
+    start = blob.index(before.encode())
+    return edit_row("fixture", path, blob, start, start + len(before.encode()), after, "fixture", "value")
+
+
+class ToggleTests(TqCase):
+    def test_static_initializers_get_actionable_fallbacks(self):
+        for path, source in (("V.kt", "const val N = 7"),
+                             ("V.java", "class V { static int n = 7; }")):
+            candidate = edit(path, source, "7", "8")
+            guarded, refused = runtime_faults.guard(source, [candidate], self.scratch / "flags")
+            self.assertEqual(guarded, source)
+            self.assertIn("method", refused[candidate["id"]])
+
+    def check_program(self, path, source, compiler, command):
+        flags = self.scratch / "flags"
+        candidates = [edit(path, source, str(i), str(i + 10)) for i in (3, 4, 5)]
+        guarded, refused = runtime_faults.guard(source, candidates, flags)
+        self.assertFalse(refused)
+
+        def run(active):
+            flags.write_text(active)
+            return subprocess.check_output(command, cwd=self.repo, text=True, timeout=30).strip()
+
+        def compile_program(text):
+            self.write(path, text)
+            subprocess.run(compiler, cwd=self.repo, check=True, timeout=90)
+
+        compile_program(source)
+        plain = run("")
+        compile_program(guarded)
+        self.assertEqual(run(""), plain)
+        self.assertEqual(plain, "3,4,5,V$1,V$2")
+        a, b, c = [x["id"] for x in candidates]
+        self.assertEqual(run(b), "3,14,5,V$1,V$2")
+        self.assertEqual(run(a + "," + c), "13,4,15,V$1,V$2")
+        self.assertEqual(run("all"), "13,14,15,V$1,V$2")
+        self.assertEqual(run(""), plain)
+
+    @unittest.skipUnless(shutil.which("javac"), "needs a JDK")
+    def test_java_lambda_and_anonymous_classes(self):
+        self.check_program("V.java", """
+            import java.util.function.IntSupplier;
+            class V {
+                static String value() {
+                    IntSupplier a = () -> 3;
+                    int b = 4;
+                    Object obj = new Object() { public String toString() { return "" + 5; } };
+                    return a.getAsInt() + "," + b + "," + obj + "," + obj.getClass().getName();
+                }
+                public static void main(String[] args) {
+                    System.out.print(value() + "," + new Object() {}.getClass().getName());
+                }
+            }
+        """, ["javac", "V.java"], ["java", "V"])
+
+    @unittest.skipUnless(shutil.which("kotlinc"), "needs kotlinc")
+    def test_kotlin_inferred_expression_and_lambda(self):
+        self.check_program("V.kt", """
+            fun number() = 3
+            fun value() = listOf(4).flatMap { listOf(it, 5) }
+            fun main() {
+                val n: Int = number()
+                val items: List<Int> = value()
+                print("$n," + items.first() + "," + items.last() + ",V\\$1,V\\$2")
+            }
+        """, ["kotlinc", "V.kt", "-include-runtime", "-d", "v.jar"], ["java", "-jar", "v.jar"])
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
+    def test_single_compile_and_fresh_jvm_per_set(self):
+        self.write("settings.gradle", "rootProject.name = 'flags'")
+        self.write("build.gradle", """
+            plugins { id 'java' }
+            repositories { mavenCentral() }
+            dependencies {
+                testImplementation platform('org.junit:junit-bom:5.11.4')
+                testImplementation 'org.junit.jupiter:junit-jupiter'
+            }
+            test { useJUnitPlatform() }
+            compileJava.doLast { file('count').append('1') }
+        """)
+        path = "src/main/java/example/V.java"
+        source = "package example; class V { static int value() { return 3 + 4; } }"
+        self.write(path, source)
+        test = Path("src/test/java/example/VTest.java")
+        self.write(str(test), """
+            package example;
+            import org.junit.jupiter.api.Test;
+            import static org.junit.jupiter.api.Assertions.assertEquals;
+            class VTest {
+                @Test void value() {
+                    assertEquals(7, V.value());
+                }
+            }
+        """)
+        selector = "example.VTest.value"
+        a, b = [edit(path, source, old, new) for old, new in (("3", "4"), ("4", "3"))]
+        plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
+                                   "gradle --offline :test --tests {test}", None, "pairs")
+        batch = plan.register(test, selector, [a, b])
+        with patch.object(catches, "invoke", wraps=catches.invoke) as invoke:
+            plan.prepare()
+        self.assertEqual(invoke.call_count, 1)
+        self.assertEqual((batch.directory / "count").read_text(), "1")
+        self.assertFalse(batch.refused)
+        self.assertEqual(batch.control(selector).outcome, "pass")
+        for candidate in (a, b):
+            self.assertEqual(batch.result(selector, candidate["id"])["outcome"], "assertion")
+        pair, = batch.sets(selector)
+        self.assertEqual(set(pair["active"]), {a["id"], b["id"]})
+        self.assertEqual(pair["failed_tests"], [])
+        self.assertEqual(pair["outcome"], "pass")
+        self.assertEqual(pair["attribution"], "set")
