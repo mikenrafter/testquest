@@ -204,6 +204,14 @@ and report each requested method exactly once, with no skips or extra cases.
 Otherwise `tq` retries each control separately. A template that uses
 `{test}` elsewhere also runs its controls individually.
 
+A passing batch lets replay start. Before crediting the first assertion
+failure for a selector, `tq` runs that selector alone on the clean build
+and reuses its result for the rest of the run. This catches tests that
+depend on state left by a sibling in the batch. If the isolated control
+fails, the note reports a baseline error and the ledger excludes the
+selector. Missing or ambiguous evidence remains inconclusive.
+`derived.baseline.isolated` records whether the control ran alone.
+
 Each edit runs in a separate copy from the controls. One Gradle invocation
 requests the compile task followed by the named test. With an explicit
 `--compile-task` or Gradle's `--continue`, `tq` runs the compile task
