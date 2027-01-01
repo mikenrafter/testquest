@@ -226,7 +226,7 @@ def build_identity(base, argv, task, environment, source_tree):
                              if key in environment})
 
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
-                   source_commit=None, source_tree=None):
+                   source_commit=None, source_tree=None, emit=None):
     from . import gradle_adapter
     from .test_runner import Runner
 
@@ -310,6 +310,8 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                     source.write_bytes(original)
                     if source.read_bytes() != original:
                         raise OSError("Source restoration did not restore the original bytes")
+            if emit:
+                emit(dict(event="fault", mutant=mutant))
     if evidence["assertion_kills"]:
         return "red", "", evidence
     if (evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]):
@@ -317,7 +319,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
-        candidate_budget=4, compile_task=None, selectors=None, paths=None):
+        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None):
     repository = repo.root(repository)
     if candidate_budget < 1:
         raise ValueError("Kotlin candidate budget must be positive")
@@ -330,6 +332,12 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         raise ValueError("--build-cmd requires a build command")
     environment = repo.git_environment()
     rows = []
+
+    def record(row):
+        rows.append(row)
+        if emit:
+            emit(dict(event="note", row=row))
+
     with tempfile.TemporaryDirectory(prefix="tq-catches-") as temp:
         base = Path(temp).resolve() / "source"
         environment["GIT_CEILING_DIRECTORIES"] = str(base.parent)
@@ -368,7 +376,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             message = error["message"].removeprefix("advisory: ")
             needed = may_hold_notes(path)
             if needed:
-                rows.append(dict(path=error["path"], line=error["line"], test="<unknown>",
+                record(dict(path=error["path"], line=error["line"], test="<unknown>",
                                  description="Unreadable replay dependency", status="inconclusive",
                                  detail=message))
             else:
@@ -377,7 +385,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         if selectors:
             matched = {note[2] for note in notes}
             for selector in sorted(selectors - matched):
-                rows.append(dict(path="<selection>", line=1, test=selector,
+                record(dict(path="<selection>", line=1, test=selector,
                                  description="No matching catches note", status="inconclusive",
                                  detail=f"No catches note matches --test {selector}."))
             notes = [note for note in notes if note[2] in selectors]
@@ -430,7 +438,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     derived_results[key] = derived_replay(derived_base or base, path, test, manifest, environment, command,
                                                           compile_task=compile_task,
                                                           source_commit=repo.resolve(repository, revision),
-                                                          source_tree=source_tree)
+                                                          source_tree=source_tree, emit=emit)
                 status, detail, derived = derived_results[key]
             else:
                 status, detail = "unreplayable", ""
@@ -446,12 +454,13 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 row["mutant"] = hashlib.sha256(content).hexdigest()
                 row["test"] = f"{path}::{qualified}"
                 row["body_hash"] = body_hash
-            rows.append(row)
+            record(row)
         if jvm_files and not selectors:
-            from .gradle_adapter import replay_pins
+            from .gradle_adapter import iter_pins
             unreadable_tests = [error for error in errors
                                 if Path(error["path"]).suffix in {".kt", ".kts", ".java"}
                                 and error.get("level") != "advisory"]
-            rows.extend(replay_pins(base, jvm_files, jvm_tests, command, environment,
-                                    inventory=inventory, unreadable=unreadable_tests))
+            for row in iter_pins(base, jvm_files, jvm_tests, command, environment,
+                                    inventory=inventory, unreadable=unreadable_tests):
+                record(row)
     return rows

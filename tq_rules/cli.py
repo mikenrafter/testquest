@@ -74,7 +74,10 @@ def main():
     replay.add_argument("--test", action="append", default=[],
                         help="Replay only notes belonging to this exact JVM class.method selector. Repeatable.")
     replay.add_argument("--engine", choices=("legacy", "ast-grep"), default="legacy")
-    replay.add_argument("--json", action="store_true")
+    output = replay.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--jsonl", action="store_true",
+                        help="Flush each derived fault and completed note as a JSON event on stdout.")
     map_risk = commands.add_parser("risk", help="Rank source files by change history and usage.")
     map_risk.add_argument("--repo", default=".")
     map_risk.add_argument("--html")
@@ -119,7 +122,10 @@ def main():
             rows = catches.run(options.repo, options.worktree, options.cmd,
                                build_command=options.build_cmd, parser=parse,
                                candidate_budget=options.candidate_budget, compile_task=options.compile_task,
-                               selectors=options.test, paths=options.path)
+                               selectors=options.test, paths=options.path,
+                               emit=print_event if options.jsonl else None)
+            if options.jsonl:
+                return replay_exit_code(rows)
             return print_replays(rows, options.json)
         if options.command == "risk":
             from . import risk
@@ -164,6 +170,10 @@ def select_parser(engine):
     return parse
 
 
+def print_event(event):
+    print(json.dumps(event), flush=True)
+
+
 def print_replays(rows, as_json):
     if as_json:
         print(json.dumps(rows, indent=2))
@@ -172,6 +182,10 @@ def print_replays(rows, as_json):
             print("{path}:{line} {status} {test} {description}".format(**row))
             if row["detail"]:
                 print(row["detail"])
+    return replay_exit_code(rows)
+
+
+def replay_exit_code(rows):
     statuses = {row["status"] for row in rows}
     if any(row.get("strategy") == "derived-source-v1" and row["status"] == "error" for row in rows):
         return 2

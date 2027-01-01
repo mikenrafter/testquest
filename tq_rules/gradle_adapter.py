@@ -234,12 +234,11 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
         return "error", f"Gradle evidence is inconclusive: {error}"
 
 
-def replay_pins(base, files, tests, template, environment, *, inventory=False, unreadable=()):
+def iter_pins(base, files, tests, template, environment, *, inventory=False, unreadable=()):
     """Apply JVM pins in disposable snapshots and always restore their original bytes."""
     from . import pinned_mutants
     from .test_runner import Runner
 
-    rows = []
     seen = set()
     for path in sorted(files):
         for pin in pinned_mutants.parse_inline(path, (base / path).read_text(encoding="utf-8")):
@@ -255,9 +254,9 @@ def replay_pins(base, files, tests, template, environment, *, inventory=False, u
                     status = "inconclusive"
                     detail = f"Cannot resolve {name} while JVM test files are unreadable."
                     for error in unreadable:
-                        rows.append(dict(path=error["path"], line=error["line"], test=name,
+                        yield dict(path=error["path"], line=error["line"], test=name,
                                          description=pin.flip, status="inconclusive",
-                                         detail=error["message"]))
+                                         detail=error["message"])
                 if len(matches) == 1:
                     test_path, test = matches[0]
                     runner = Runner(replay_command(test_path, template))
@@ -284,5 +283,8 @@ def replay_pins(base, files, tests, template, environment, *, inventory=False, u
                         (str(pin.file), *pin.block, *pin.swap)).encode()).hexdigest()
                     row["test"] = f"{test_path}::{test.qualified}"
                     row["body_hash"] = test.body_hash
-                rows.append(row)
-    return rows
+                yield row
+
+
+def replay_pins(*args, **kwargs):
+    return list(iter_pins(*args, **kwargs))
