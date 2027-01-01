@@ -236,6 +236,37 @@ class CompilationCache:
         self.control_lock = Lock()
         self.locks = {}
         self.results = {}
+        self.batches = {}
+        self.passed = {}
+
+    def add_control(self, path, selector, command, compile_task):
+        from . import gradle_adapter
+
+        template = shlex.split(command or gradle_adapter.command(path))
+        if ("{test}" not in template or template[template.index("{test}") - 1] != "--tests"
+                or sum(part.count("{test}") for part in template) != 1):
+            return
+        argv = [part.replace("{test}", selector) for part in template]
+        try:
+            task = gradle_adapter.compilation_task(argv, path, selector, explicit=compile_task)
+        except ValueError:
+            return  # The individual replay reports the validation error.
+        self.batches.setdefault((tuple(template), task), []).append(selector)
+
+    def baseline(self, runner, path, selector, task, argv):
+        from . import gradle_adapter
+        from .test_runner import Run, runner_environment
+
+        key = tuple(runner.template), task
+        batch = self.batches.pop(key, [])
+        if len(batch) > 1 and len(set(batch)) == len(batch):
+            outcome, _ = gradle_adapter.run(argv, self.control, path, selector, runner_environment(self.control),
+                                            compiled=True, baseline=True, controls=batch)
+            if outcome == "pass":
+                self.passed[key] = set(batch)
+        if selector in self.passed.get(key, ()):
+            return Run("junit", "pass", "")
+        return runner.run(self.control, path, selector, compiled=True, baseline=True)
 
     def run(self, command, edit, build):
         key = command, edit
@@ -303,7 +334,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
             status = "error" if outcome == "rejected" else "inconclusive"
             return status, "Baseline compilation did not pass. " + detail, evidence
-        clean = runner.run(cache.control, path, selector, compiled=True, baseline=True)
+        clean = cache.baseline(runner, path, selector, task, argv)
     evidence["baseline"] = clean.row(selector)
     if clean.outcome != "pass":
         status = "error" if clean.outcome in {"failure", "assertion"} else "inconclusive"
@@ -482,6 +513,16 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         pins = list(gradle_adapter.pin_tests(base, jvm_files, jvm_tests)) if not selectors else []
         control = shutil.copytree(base, Path(temp) / "control", symlinks=True) if derived else None
         cache = CompilationCache(control)
+        manifests = {}
+        if derived:
+            from .kotlin_mutants import plan
+            for key, indices in groups.items():
+                if isinstance(key, tuple):
+                    path, test, _ = key
+                    manifest = plan(base, path, test, budget=candidate_budget)
+                    manifests[indices[0]] = manifest
+                    if manifest["mutants"]:
+                        cache.add_control(path, test, command, compile_task)
         workers = local()
         results = [None] * len(notes)
         width = max(1, jobs // max(1, len(groups)))
@@ -530,9 +571,8 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     build = [part.replace("{test}", test) for part in build_template] if is_c else None
                     status, detail = replay(base, patch.strip(), argv, temp, environment, build=build)
             elif path.suffix == ".kt":
-                from .kotlin_mutants import plan
                 if previous is None:
-                    manifest = plan(base, path, test, budget=candidate_budget)
+                    manifest = manifests[index]
                     directory = worker_copy(base, temp, workers) if manifest["mutants"] else base
                     status, detail, derived = derived_replay(
                         directory, path, test, manifest, environment, command, compile_task=compile_task,

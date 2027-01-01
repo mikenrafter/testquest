@@ -171,7 +171,7 @@ def failed_compilation(result, module):
 
 
 def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
-        compile_task=None):
+        compile_task=None, controls=()):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -202,6 +202,10 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
             if timeout <= 0:
                 return "error", "TQ_GRADLE_TIMEOUT must be positive."
             rerun = "--rerun" if compiled else "--rerun-tasks"
+            if controls:
+                index = argv.index("--tests")
+                filters = [arg for test in controls for arg in ("--tests", test)]
+                argv = [*argv[:index], *filters, *argv[index + 2:]]
             if compile_task:
                 # Keep --tests and --rerun attached to the test, never the compile gate.
                 index = argv.index(tasks[0])
@@ -218,6 +222,16 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
                 if report is not None:
                     report["fresh_xml"] = True
                 cases.extend(root.iter("testcase"))
+            if controls:
+                # Only an entirely clean, exact batch can stand in for individual runs.
+                # Any failure, omission, skip, duplicate or extra case gets retried alone.
+                actual = [(case.get("classname"), case.get("name", "").removesuffix("()"))
+                          for case in cases if not any(case.find(tag) is not None
+                                                       for tag in ("skipped", "error", "failure"))]
+                expected = {tuple(test.rsplit(".", 1)) for test in controls}
+                if result.returncode == 0 and len(cases) == len(expected) and set(actual) == expected:
+                    return "pass", ""
+                return "error", "Gradle controls require individual verification."
             if compile_task and not cases and result.returncode:
                 module = compile_task.rpartition(":")[0]
                 outcome = "compile-rejected" if failed_compilation(result, module) else "compile-error"
