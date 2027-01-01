@@ -66,6 +66,48 @@ class JqwikGradleTests(TqCase):
         self.assertEqual([(row["test"], row["status"]) for row in rows], [(selector, "red")], rows)
 
 
+@unittest.skipUnless(os.environ.get("TQ_KOTLIN_GRADLE"), "set TQ_KOTLIN_GRADLE=1 with Gradle and a JDK on PATH")
+class StatefulGradleTests(TqCase):
+    def test_static_state_from_a_sibling_cannot_earn_a_kill(self):
+        # The clean suite passes in name order. B alone always fails at its own assertion.
+        self.git("init", "-q")
+        self.write("settings.gradle", "rootProject.name = 'stateful'")
+        self.write("build.gradle", """
+            plugins { id 'org.jetbrains.kotlin.jvm' version '2.0.21' }
+            repositories { mavenCentral() }
+            dependencies { testImplementation 'junit:junit:4.13.2' }
+        """)
+        self.write("src/main/kotlin/example/Product.kt", "package example\nfun product(): Int = 37\n")
+        self.write("src/test/kotlin/example/StateTest.kt", """
+            package example
+            import org.junit.Test
+            import org.junit.Assert.assertEquals
+            import org.junit.FixMethodOrder
+            import org.junit.runners.MethodSorters
+
+            @FixMethodOrder(MethodSorters.NAME_ASCENDING)
+            class StateTest {
+                companion object { var ready = false }
+
+                @Test fun a() {
+                    // catches: product value
+                    ready = true
+                    assertEquals(37, product())
+                }
+                @Test fun b() {
+                    // catches: observed product
+                    assertEquals(37, if (ready) product() else -1)
+                }
+            }
+        """)
+        self.commit("B requires A's static state")
+        rows = catches.run(self.repo, False, "gradle --console=plain --max-workers=2 :test --tests {test}",
+                           parser=parse)
+        self.assertEqual([r["status"] for r in rows], ["red", "error"], rows)
+        self.assertEqual(rows[1]["derived"]["baseline"]["outcome"], "failure")
+        self.assertEqual(rows[1]["derived"]["assertion_kills"], 0)
+
+
 @unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "ast-grep-py is optional")
 class DerivedCatchesTests(TqCase):
     def setUp(self):
