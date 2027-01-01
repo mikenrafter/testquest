@@ -140,6 +140,31 @@ def compile_source_set(argv, directory, path, selector, environment, *, explicit
     except (OSError, ValueError) as error:
         return "error", str(error)
 
+def matches_case(directory, path, selector, name):
+    method = selector.rsplit(".", 1)[1]
+    if name in {method, method + "()"}:
+        return True
+    if path.suffix != ".kt" or not name.startswith(method + "(") or not name.endswith(")"):
+        return False
+    # JUnit Jupiter prints injected parameter types, e.g. name(File) for @TempDir.
+    # Bind the complete signature to a unique source test. Never strip arbitrary suffixes.
+    from .ast_grep import children
+    from .ast_grep_jvm import File, parse_syntax
+
+    source = directory / path
+    file = File(parse_syntax(source.read_text(encoding="utf-8"), "kotlin"), source,
+                directory.joinpath(*path.parts[:path.parts.index("src")]))
+    bodies = [body for test, body, ignored, _ in file.inventory() if test.identifier == selector and not ignored]
+    if len(bodies) != 1:
+        return False
+    fn = next((node for node in bodies[0].ancestors() if node.kind() == "function_declaration"), None)
+    if fn is None:
+        return False
+    params = next(node for node in children(fn) if node.kind() == "function_value_parameters")
+    types = [children(node)[-1].text() for node in children(params) if node.kind() == "parameter"]
+    return bool(types) and name == method + "(" + ", ".join(types) + ")"
+
+
 def assertion_sites(directory, path, selector):
     from .ast_grep import line
     from .ast_grep_jvm import File, MODULE_MARKERS, parse_syntax
@@ -237,7 +262,7 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
                 outcome = "compile-rejected" if failed_compilation(result, module) else "compile-error"
                 return outcome, (result.stderr or result.stdout).strip()
             selected = [case for case in cases if case.get("classname") == class_name
-                        and case.get("name") in {method, method + "()"}]
+                        and matches_case(directory, path, selector, case.get("name", ""))]
             if len(cases) != 1 or len(selected) != 1:
                 return "error", "Gradle did not report exactly the one named test (inconclusive)."
             if report is not None:
