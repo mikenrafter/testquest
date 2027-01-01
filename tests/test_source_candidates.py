@@ -35,6 +35,12 @@ class CandidateTests(TqCase):
         rows = self.candidates("assert(answer())")
         self.assertEqual({m["path"] for m in rows}, {"app/extra/kotlin/Logic.kt"})
 
+    def test_shared_root_is_relative_to_the_module(self):
+        self.write("app/build.gradle.kts", 'android.sourceSets["main"].java.srcDirs("../shared/kotlin")')
+        self.write("shared/kotlin/Logic.kt", "fun answer(): Boolean = true")
+        rows = self.candidates("assert(answer())")
+        self.assertEqual({m["path"] for m in rows}, {"shared/kotlin/Logic.kt"})
+
     def test_manifest_targets_the_service_named_in_the_selected_method(self):
         path = "shared/src/main/AndroidManifest.xml"
         self.write(path, """
@@ -110,13 +116,15 @@ class CandidateTests(TqCase):
         """)
         rows = self.candidates("exercise { assertEquals(End.Refused, snapshot()) }",
                                "fun exercise(block: Shell.() -> Unit) { Shell().block() }")
-        self.assertIn("null", {m["after"] for m in rows})
+        self.assertEqual(rows[0]["operator"], "drop-refusal")
+        self.assertEqual(rows[0]["after"], "null")
 
 
 class ScriptTests(TqCase):
-    def run_script(self, shebang="#!/usr/bin/env python3", check="self.assertTrue(proof['ok'](2))"):
+    def run_script(self, shebang="#!/usr/bin/env python3", check="self.assertTrue(proof['ok'](2))",
+                   body="return n >= 2"):
         self.git("init", "-q")
-        self.write("tools/proof", shebang + "\ndef ok(n):\n    return n >= 2\n")
+        self.write("tools/proof", shebang + f"\ndef ok(n):\n    {body}\n")
         self.write("tools/test_proof.py", f"""
             from pathlib import Path
             import runpy
@@ -147,6 +155,17 @@ class ScriptTests(TqCase):
         row = self.run_script(check="self.skipTest(str(proof['ok'](2)))")
         self.assertEqual(row["status"], "inconclusive", row)
         self.assertEqual(row["derived"]["attempted"], 0)
+
+    def test_assertion_from_product_never_counts(self):
+        row = self.run_script(check="self.assertTrue(proof['ok'](2))",
+                              body="assert n >= 2; return True")
+        self.assertEqual(row["status"], "inconclusive", row)
+        self.assertEqual(row["derived"]["assertion_kills"], 0)
+
+    def test_broken_script_does_not_abort_other_notes(self):
+        row = self.run_script(body="return n >")
+        self.assertEqual(row["status"], "inconclusive", row)
+        self.assertIn("proof", row["detail"])
 
     def test_non_python_shebang(self):
         self.assertEqual(self.run_script("#!/bin/sh")["status"], "unreplayable")
