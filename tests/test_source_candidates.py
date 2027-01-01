@@ -156,6 +156,15 @@ class ScriptTests(TqCase):
         self.assertEqual(row["status"], "inconclusive", row)
         self.assertEqual(row["derived"]["attempted"], 0)
 
+    def test_cover_distinct_conditions_before_mutating_a_site_twice(self):
+        row = self.run_script(body="""if n < 1: return False
+    if n > 3: return False
+    if n != 2: return False
+    if missing := not n: return False
+    return True""")
+        edits = row["derived"]["mutants"]
+        self.assertEqual(len({m["line"] for m in edits}), 4)
+
     def test_assertion_from_product_never_counts(self):
         row = self.run_script(check="self.assertTrue(proof['ok'](2))",
                               body="assert n >= 2; return True")
