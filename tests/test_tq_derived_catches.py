@@ -146,6 +146,20 @@ class ValueTest {
             report.parent.mkdir(parents=True, exist_ok=True)
             case_name = 'display name' if mode == 'display-name' else method
             case = '<testcase classname="' + owner + '" name="' + case_name + '">' + failure + '</testcase>'
+            if args.count('--tests') > 1 and not broken:
+                assert args.count('--tests') == 2
+                second = args[args.index('--tests', args.index('--tests') + 1) + 1]
+                second_owner, second_method = second.rsplit('.', 1)
+                sibling = '<testcase classname="' + second_owner + '" name="' + second_method + '()"/>'
+                if mode == 'batch-missing':
+                    sibling = ''
+                if mode == 'batch-duplicate':
+                    sibling = case
+                if mode == 'batch-extra':
+                    sibling += case
+                if mode == 'batch-skipped':
+                    sibling = sibling.replace('/>', '><skipped/></testcase>')
+                case = sibling + case
             report.write_text('<testsuite>' + case * (2 if mode in {'parameterized', 'repeated'} else 1) + '</testsuite>')
             sys.exit(1 if failing else 0)
         """)
@@ -185,10 +199,10 @@ class ValueTest {
                 calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
                 self.assertEqual([call["broken"] for call in calls if "--tests" not in call["args"]],
                                  [False])
-                controls = [call["args"][call["args"].index("--tests") + 1]
-                            for call in calls if "--tests" in call["args"] and not call["broken"]]
+                controls = [call["args"][i + 1] for call in calls if not call["broken"]
+                            for i, arg in enumerate(call["args"]) if arg == "--tests"]
                 self.assertCountEqual(controls, ["example.ValueTest.value", "example.ValueTest.second"])
-                self.assertEqual(len(calls), 4)
+                self.assertEqual(len(calls), 3)
                 # Restoring source bytes does not restore the worker's compiled classes.
                 controls = {call["directory"] for call in calls if not call["broken"]}
                 self.assertEqual(len(controls), 1)
@@ -227,10 +241,37 @@ class ValueTest {
         calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
         self.assertEqual(sum(not c["broken"] and "--tests" not in c["args"] for c in calls), 1)
         for broken in (False, True):
-            selectors = [c["args"][c["args"].index("--tests") + 1] for c in calls
-                         if c["broken"] == broken and "--tests" in c["args"]]
+            selectors = [c["args"][i + 1] for c in calls if c["broken"] == broken
+                         for i, arg in enumerate(c["args"]) if arg == "--tests"]
             self.assertCountEqual(selectors, ["example.ValueTest.value", "example.ValueTest.second"])
         self.assertEqual([r["status"] for r in rows], ["green", "green"])
+
+    def test_controls_batch_exact_cases_but_faults_stay_separate(self):
+        self.shared_edit("survive")
+        rows = catches.run(self.repo, False, "./gradlew :app:test --tests {test}", parser=parse)
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        self.assertEqual([(c["broken"], c["args"].count("--tests")) for c in calls],
+                         [(False, 0), (False, 2), (True, 1), (True, 1)])
+        for row in rows:
+            self.assertEqual(row["derived"]["baseline"]["test"], row["test"])
+            self.assertEqual(row["derived"]["baseline"]["outcome"], "pass")
+            self.assertEqual(row["status"], "green")
+
+    def test_incomplete_or_failing_batch_rechecks_each_control_individually(self):
+        self.shared_edit("batch-missing")
+        for mode in ("batch-missing", "batch-duplicate", "batch-extra", "batch-skipped", "baseline"):
+            with self.subTest(mode=mode):
+                self.observations.unlink(missing_ok=True)
+                self.write("mode", mode)
+                rows = catches.run(self.repo, True, None, parser=parse)
+                calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+                self.assertEqual([c["args"].count("--tests") for c in calls if not c["broken"]],
+                                 [0, 2, 1, 1])
+                if mode == "baseline":
+                    self.assertFalse(any(c["broken"] for c in calls))
+                    self.assertEqual([r["status"] for r in rows], ["error", "error"])
+                else:
+                    self.assertTrue(all(r["derived"]["baseline"]["outcome"] == "pass" for r in rows))
 
     def test_shared_edit_with_selector_specific_compile_input_is_not_reused(self):
         self.shared_edit("reject")
@@ -238,6 +279,7 @@ class ValueTest {
         calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
         self.assertEqual(sum("--tests" not in c["args"] for c in calls), 2)
         self.assertEqual(sum(c["broken"] for c in calls), 2)
+        self.assertTrue(all(c["args"].count("--tests") <= 1 for c in calls))
         self.assertEqual([r["derived"]["compile"]["rejected"] for r in rows], [1, 1])
 
     def test_source_mismatch_and_survivor_are_inconclusive(self):
