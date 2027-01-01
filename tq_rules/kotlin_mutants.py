@@ -6,6 +6,9 @@ DEFAULT_BUDGET = 4
 
 import hashlib
 import json
+import re
+
+from .android_candidates import manifest_edits, production_roots
 from pathlib import Path
 
 from .ast_grep import children, line, offset, query
@@ -13,6 +16,7 @@ from .ast_grep_jvm import (CLASSES, File, _pick_helper, bind_arguments, body_of,
                            call_of, declaration_name, node_key, owner_of, parse_syntax)
 
 OPERATOR_ORDER = {name: index for index, name in enumerate((
+    "flip-exported", "remove-process", "drop-component", "omit-source-root", "lose-send", "drop-retry",
     "default-return", "comparison-boundary", "boolean-swap", "negate-condition", "drop-call"))}
 
 
@@ -60,10 +64,19 @@ def resolve_call(file, node, files):
     return _pick_helper(candidates, call), len(candidates) > 1
 
 
+def edit_row(path, blob, start, end, after, operator, target, depth=-1, basis="compile-check"):
+    blob_hash = hashlib.sha256(blob).hexdigest()
+    identity = [OPERATOR_SET, blob_hash, path, start, end, after]
+    mutant_id = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+    return dict(id=mutant_id, path=path, source_hash=blob_hash, function=target.split(".")[-1],
+                target=target, start=start, end=end, line=blob.count(b"\n", 0, start) + 1,
+                before=blob[start:end].decode("utf-8"), after=after,
+                operator=operator, depth=depth, type_basis=basis)
+
+
 def function_candidates(directory, file, function, depth):
     source = file.syntax.source
     blob = source.encode("utf-8")
-    blob_hash = hashlib.sha256(blob).hexdigest()
     body = body_of(function)
     declared = next((entry.text() for entry in children(function)
                      if entry.kind() in {"user_type", "nullable_type", "function_type"}), "")
@@ -80,12 +93,8 @@ def function_candidates(directory, file, function, depth):
         if before == after:
             return
         path = str(file.path.relative_to(directory))
-        identity = [OPERATOR_SET, blob_hash, path, start, end, after]
-        mutant_id = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
-        result[mutant_id] = dict(id=mutant_id, path=path, source_hash=blob_hash,
-                                 function=declaration_name(function), target=function_name(file, function),
-                                 start=start, end=end, line=line(node), before=before, after=after,
-                                 operator=operator, depth=depth, type_basis=basis)
+        row = edit_row(path, blob, start, end, after, operator, function_name(file, function), depth, basis)
+        result[row["id"]] = row
 
     # Nested declarations belong to their own function, never to this target's return type.
     def walk(node):
@@ -113,6 +122,65 @@ def function_candidates(directory, file, function, depth):
                     and not token.is_named() and token.kind() in swaps):
                 add(token, swaps[token.kind()], "comparison-boundary")
     return list(result.values())
+
+
+def callback_edits(directory, test_file, body, roots, files):
+    """Follow explicit task types and callback receivers through one test fixture."""
+    scopes = [body, *(body_of(fn) for owner, fn, _ in roots if owner.path == test_file.path)]
+    names = {node.text() for scope in scopes for node in query(scope, "simple_identifier", "type_identifier")}
+    for file in files:
+        types = {name for name in file.types.keys() & names
+                 if (test_file.imports.get(name) == f"{file.package}.{name}"
+                     or file.package in {test_file.package, *test_file.wildcard_imports})}
+        if not types:
+            continue
+        for method, entries in file.functions.items():
+            for owner, fn in entries:
+                if owner.kind() not in CLASSES or declaration_name(owner) not in types:
+                    continue
+                block = body_of(fn)
+                if block is None:
+                    continue
+                if method == "check" and method in names:
+                    yield from function_candidates(directory, file, fn, 1)
+                if "Refused" in names and ".Refused" in block.text():
+                    yield from function_candidates(directory, file, fn, 1)
+                if ".deliver(" not in block.text():
+                    continue
+                sent = re.search(r"\b(?:\w+\.)+Sent\b", block.text())
+                if not sent:
+                    continue
+                for node in query(block, "call_expression"):
+                    call = call_of(node)
+                    if call is None or call.method not in {"deliver", "unsent"}:
+                        continue
+                    if call.method == "deliver":
+                        after = sent[0]
+                        if "action.holder" in block.text() and "Holder.Keeper" in block.text():
+                            after = f"if (action.holder == Holder.Keeper) {after} else {node.text()}"
+                        operator = "lose-send"
+                    else:
+                        after, operator = "Unit", "drop-retry"
+                    yield node_edit(directory, file, fn, node, after, operator)
+        if "check" in names:
+            for node in query(file.syntax.root, "call_expression"):
+                call = call_of(node)
+                if call is None or call.method != "include":
+                    continue
+                fn = next((a for a in node.ancestors() if a.kind() == "function_declaration"), None)
+                if fn is None or "fileTree(" not in fn.text():
+                    continue
+                for pattern in query(node, "string_literal"):
+                    if pattern.text().endswith(('.kt"', '.java"')):
+                        yield node_edit(directory, file, fn, pattern, '"__tq_omitted__"', "omit-source-root")
+
+
+def node_edit(directory, file, function, node, after, operator):
+    source = file.syntax.source
+    start = len(source[:offset(node)].encode())
+    end = len(source[:node.range().end.index].encode())
+    return edit_row(str(file.path.relative_to(directory)), source.encode(), start, end, after,
+                    operator, function_name(file, function))
 
 
 def ordered_candidates(candidates):
@@ -148,7 +216,9 @@ def plan(directory, path, selector, *, budget=DEFAULT_BUDGET):
             result["gaps"].append("Selected Kotlin test is absent, ignored or ambiguous")
             return result
         files = []
-        for source_path in sorted((module / "src" / "main").rglob("*.kt")):
+        source_roots = production_roots(module, directory, result["gaps"])
+        paths = {path for root in source_roots for path in root.rglob("*.kt")}
+        for source_path in sorted(paths):
             if source_path.is_symlink() or not source_path.resolve().is_relative_to(directory):
                 result["gaps"].append(f"Unsupported source symlink: {source_path.relative_to(directory)}")
                 continue
@@ -171,7 +241,7 @@ def plan(directory, path, selector, *, budget=DEFAULT_BUDGET):
                 roots.append((*target, 0 if node_key(call_node) in asserted else 1))
         # Bound traversal to the selected calls and one helper edge; syntax is not coverage.
         for origin, function, depth in roots:
-            if origin.path.is_relative_to(module / "src" / "main"):
+            if origin.path in paths:
                 key = str(origin.path), node_key(function)
                 if key not in reached or depth < reached[key][2]:
                     reached[key] = origin, function, depth
@@ -179,7 +249,7 @@ def plan(directory, path, selector, *, budget=DEFAULT_BUDGET):
                 target, ambiguous = resolve_call(origin, call_node, files)
                 if ambiguous and target is None:
                     result["gaps"].append(f"Ambiguous helper call: {call_node.text()}")
-                if target is not None and target[0].path.is_relative_to(module / "src" / "main"):
+                if target is not None and target[0].path in paths:
                     key = str(target[0].path), node_key(target[1])
                     reached.setdefault(key, (*target, 2))
         candidates = {}
@@ -188,9 +258,15 @@ def plan(directory, path, selector, *, budget=DEFAULT_BUDGET):
                 previous = candidates.get(mutant["id"])
                 if previous is None or depth < previous["depth"]:
                     candidates[mutant["id"]] = mutant
+        for path, blob, target, start, end, after, operator in manifest_edits(directory, module, body):
+            row = edit_row(str(path.relative_to(directory)), blob, start, end, after, operator, target)
+            candidates[row["id"]] = row
+        for row in callback_edits(directory, test_file, body, roots, files):
+            candidates[row["id"]] = row
         ordered = ordered_candidates(candidates.values())
         result.update(candidate_count=len(ordered), mutants=ordered[:budget],
-                      targets=sorted({function_name(origin, fn) for origin, fn, _ in reached.values()}))
+                      targets=sorted({function_name(origin, fn) for origin, fn, _ in reached.values()}
+                                     | {row["target"] for row in ordered}))
         if not ordered:
             result["gaps"].append("No supported production source candidates for the selected calls")
     except (OSError, ValueError) as error:
