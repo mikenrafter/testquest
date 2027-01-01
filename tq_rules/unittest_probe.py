@@ -10,15 +10,23 @@ class Probe(unittest.TestResult):
     def __init__(self, selector, path):
         super().__init__()
         self.selector, self.path = selector, path
+        self.test_code = None
         self.started = []
         self.passed = []
         self.assertions = []
 
     def startTest(self, test):
         super().startTest(test)
-        method = getattr(test, self.selector.split(".")[-1], None)
-        origin = getattr(method, "__code__", None)
-        self.started.append(test.id() if origin and Path(origin.co_filename).resolve() == self.path else None)
+        name = self.selector.rsplit(".", 1)[-1]
+        code = getattr(getattr(test, name, None), "__code__", None)
+        if (test.id() == self.selector and code is not None
+                and code.co_qualname == f"{type(test).__qualname__}.{name}"
+                and Path(code.co_filename).resolve() == self.path):
+            self.test_code = code
+            self.started.append(test.id())
+        else:
+            self.test_code = None
+            self.started.append(None)
 
     def addSuccess(self, test):
         self.passed.append(test.id())
@@ -34,18 +42,20 @@ class Probe(unittest.TestResult):
 
     def inspect_failure(self, err):
         tb = err[2]
-        while tb.tb_next and tb.tb_frame.f_globals.get("__unittest"):
+        # Only unittest internals may follow the selected frame. A helper can
+        # have the same method name and source file as the selected test.
+        site = None
+        while tb:
+            if not tb.tb_frame.f_globals.get("__unittest"):
+                site = tb
             tb = tb.tb_next
-        while tb.tb_next and not tb.tb_next.tb_frame.f_globals.get("__unittest"):
-            tb = tb.tb_next
-        code = tb.tb_frame.f_code
-        if (issubclass(err[0], AssertionError) and code.co_name == self.selector.split(".")[-1]
-                and Path(code.co_filename).resolve() == self.path):
+        if (issubclass(err[0], AssertionError) and site is not None
+                and site.tb_frame.f_code is self.test_code):
             for node in ast.walk(ast.parse(self.path.read_bytes())):
                 if isinstance(node, ast.Assert) or (isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert")):
-                    if node.lineno <= tb.tb_lineno <= node.end_lineno:
-                        self.assertions.append(tb.tb_lineno)
+                    if node.lineno <= site.tb_lineno <= node.end_lineno:
+                        self.assertions.append(site.tb_lineno)
                         return
 
     def verdict(self):
