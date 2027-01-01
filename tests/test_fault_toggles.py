@@ -1,4 +1,5 @@
 """Real JVM controls and fault sets. No build outside a throwaway fixture."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -19,6 +20,7 @@ def edit(path, source, before, after):
     return edit_row("fixture", path, blob, start, start + len(before.encode()), after, "fixture", "value")
 
 
+@unittest.skipUnless(importlib.util.find_spec("ast_grep_py"), "requires JVM syntax")
 class ToggleTests(TqCase):
     def test_static_initializers_get_actionable_fallbacks(self):
         for path, source in (("V.kt", "const val N = 7"),
@@ -28,7 +30,7 @@ class ToggleTests(TqCase):
             self.assertEqual(guarded, source)
             self.assertIn("method", refused[candidate["id"]])
 
-    def check_program(self, path, source, compiler, command):
+    def check_program(self, path, source, compiler, command, names=""):
         flags = self.scratch / "flags"
         candidates = [edit(path, source, str(i), str(i + 10)) for i in (3, 4, 5)]
         guarded, refused = runtime_faults.guard(source, candidates, flags)
@@ -46,11 +48,11 @@ class ToggleTests(TqCase):
         plain = run("")
         compile_program(guarded)
         self.assertEqual(run(""), plain)
-        self.assertEqual(plain, "3,4,5,V$1,V$2")
+        self.assertEqual(plain, "3,4,5" + names)
         a, b, c = [x["id"] for x in candidates]
-        self.assertEqual(run(b), "3,14,5,V$1,V$2")
-        self.assertEqual(run(a + "," + c), "13,4,15,V$1,V$2")
-        self.assertEqual(run("all"), "13,14,15,V$1,V$2")
+        self.assertEqual(run(b), "3,14,5" + names)
+        self.assertEqual(run(a + "," + c), "13,4,15" + names)
+        self.assertEqual(run("all"), "13,14,15" + names)
         self.assertEqual(run(""), plain)
 
     @unittest.skipUnless(shutil.which("javac"), "needs a JDK")
@@ -68,7 +70,7 @@ class ToggleTests(TqCase):
                     System.out.print(value() + "," + new Object() {}.getClass().getName());
                 }
             }
-        """, ["javac", "V.java"], ["java", "V"])
+        """, ["javac", "V.java"], ["java", "V"], ",V$1,V$2")
 
     @unittest.skipUnless(shutil.which("kotlinc"), "needs kotlinc")
     def test_kotlin_inferred_expression_and_lambda(self):
@@ -78,7 +80,7 @@ class ToggleTests(TqCase):
             fun main() {
                 val n: Int = number()
                 val items: List<Int> = value()
-                print("$n," + items.first() + "," + items.last() + ",V\\$1,V\\$2")
+                print("$n," + items.first() + "," + items.last())
             }
         """, ["kotlinc", "V.kt", "-d", "."], ["kotlin", "-classpath", ".", "VKt"])
 
@@ -117,8 +119,8 @@ class ToggleTests(TqCase):
         with patch.object(catches, "invoke", wraps=catches.invoke) as invoke:
             plan.prepare()
         self.assertEqual(invoke.call_count, 1)
-        self.assertEqual((batch.directory / "count").read_text(), "1")
         self.assertFalse(batch.refused)
+        self.assertEqual((batch.directory / "count").read_text(), "1")
         self.assertEqual(batch.control(selector).outcome, "pass")
         for candidate in (a, b):
             self.assertEqual(batch.result(selector, candidate["id"])["outcome"], "assertion")
@@ -159,3 +161,76 @@ class ToggleTests(TqCase):
             plan = runtime_faults.Plan(self.repo, self.scratch, {}, "gradle :test --tests {test}", None, mode)
             batch = plan.register(test, selector, [a, b, c])
             self.assertEqual([ids for _, ids in batch.selections() if len(ids) > 1], expected)
+
+    def test_one_guarded_build_plus_one_named_constant_fallback(self):
+        from tq_rules.test_runner import Run, Runner
+
+        self.write("settings.gradle", "")
+        path = "src/main/kotlin/V.kt"
+        source = "const val N = 3\nfun value() = 4\n"
+        self.write(path, source)
+        test = Path("src/test/kotlin/VTest.kt")
+        self.write(str(test), "class VTest")
+        selector = "example.VTest.value"
+        a, b = [edit(path, source, old, new) for old, new in (("3", "1"), ("4", "2"))]
+        cmd = "gradle :test --tests {test}"
+        plan = runtime_faults.Plan(self.repo, self.scratch, {}, cmd, None, "all")
+        batch = plan.register(test, selector, [a, b])
+        calls = []
+
+        def invoke(argv, directory, *args, **kwargs):
+            import json
+            calls.append(argv)
+            self.assertIn(":tqReplay", argv)
+            runs = json.loads((batch.root / "plan.json").read_text())["runs"]
+            self.assertEqual([r["flags"] for r in runs], ["", b["id"], "all"])
+            for i, run in enumerate(runs):
+                (batch.root / f"status-{i}").write_text("SUCCESS")
+                reports = batch.root / str(i)
+                reports.mkdir()
+                (reports / "TEST-VTest.xml").write_text(
+                    '<testsuite><testcase classname="example.VTest" name="value"/></testsuite>')
+            return subprocess.CompletedProcess(argv, 0), ""
+
+        def fallback(runner, directory, *args, **kwargs):
+            self.assertEqual((directory / path).read_text(), source.replace("3", "1"))
+            calls.append(kwargs["compile_task"])
+            return Run("junit", "pass", "")
+
+        manifest = dict(operator_set="fixture", mutants=[a, b])
+        with patch.object(catches, "invoke", invoke), patch.object(Runner, "run", fallback):
+            plan.prepare()
+            status, _, evidence = catches.derived_replay(self.repo, test, selector, manifest, {}, cmd, batch=batch)
+        self.assertEqual(status, "green")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], ":testClasses")
+        self.assertIn("method", evidence["mutants"][0]["fallback"])
+        self.assertEqual(evidence["mutants"][1]["active"], [b["id"]])
+        self.assertEqual(evidence["fault_sets"][0]["active"], [b["id"]])
+        self.assertEqual(evidence["survivors"], 2)
+        self.assertTrue(evidence["baseline"]["isolated"])
+
+    def test_failed_guarded_control_blocks_credit(self):
+        from tq_rules.test_runner import Run
+
+        self.write("settings.gradle", "")
+        test = Path("src/test/kotlin/VTest.kt")
+        selector = "VTest.value"
+        cmd = "gradle :test --tests {test}"
+        plan = runtime_faults.Plan(self.repo, self.scratch, {}, cmd, None, "single")
+        a = edit("V.kt", "fun f() = 1", "1", "2")
+        batch = plan.register(test, selector, [a])
+        batch.results[selector, ()] = Run("junit", "failure", "control failed"), {}
+        batch.results[selector, (a["id"],)] = Run("junit", "assertion", "caught"), {}
+        manifest = dict(operator_set="fixture", mutants=[a])
+        status, _, evidence = catches.derived_replay(self.repo, test, selector, manifest, {}, cmd, batch=batch)
+        self.assertEqual(status, "error")
+        self.assertEqual(evidence["assertion_kills"], 0)
+        self.assertEqual(evidence["mutants"], [])
+
+    def test_new_anonymous_class_would_renumber_later_classes(self):
+        source = "class V { Object x() { return null; } Object y() { return new Object() {}; } }"
+        candidate = edit("V.java", source, "null", "new Object() {}")
+        guarded, refused = runtime_faults.guard(source, [candidate], self.scratch / "flags")
+        self.assertEqual(guarded, source)
+        self.assertIn("class", refused[candidate["id"]])
