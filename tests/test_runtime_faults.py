@@ -222,3 +222,12 @@ class RuntimeFaults(TqCase):
             rows = catches.run(self.repo, False, "./gradlew :test --tests {test}", jobs=2, runtime_flags=True)
         self.assertEqual([(row["pin"], row["status"]) for row in rows], [("M-1", "red"), ("M-2", "red")])
         self.assertEqual(len(directories), 2)
+
+    def test_kotlin_type_diagnostics_have_one_return_per_arm(self):
+        source = "fun value(x: Int): Int? = if (x > 0) x else null\n"
+        good = edit("Value.kt", source, ">", ">=")
+        bad = edit("Value.kt", source, ") x else", ") Unit else")
+        text, lines, refused = runtime_faults.guard(source, [good, bad])
+        self.assertFalse(refused)
+        returns = [n for n, line in enumerate(text.splitlines(), 1) if "return (" in line]
+        self.assertEqual([lines.get(line) for line in returns], [good["id"], bad["id"], None])
