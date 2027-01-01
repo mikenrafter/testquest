@@ -69,6 +69,8 @@ def main():
     replay.add_argument("--candidate-budget", type=int, default=4,
                         help="Maximum derived Kotlin source candidates per named test (default: 4).")
     replay.add_argument("--compile-task", help="Explicit Gradle compile task for a custom unit-test task.")
+    replay.add_argument("--path", action="append", default=[],
+                        help="Limit note discovery to a repository-relative file or directory. Repeatable.")
     replay.add_argument("--test", action="append", default=[],
                         help="Replay only notes belonging to this exact JVM class.method selector. Repeatable.")
     replay.add_argument("--engine", choices=("legacy", "ast-grep"), default="legacy")
@@ -117,7 +119,7 @@ def main():
             rows = catches.run(options.repo, options.worktree, options.cmd,
                                build_command=options.build_cmd, parser=parse,
                                candidate_budget=options.candidate_budget, compile_task=options.compile_task,
-                               selectors=options.test)
+                               selectors=options.test, paths=options.path)
             return print_replays(rows, options.json)
         if options.command == "risk":
             from . import risk

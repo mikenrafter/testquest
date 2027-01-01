@@ -317,7 +317,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
-        candidate_budget=4, compile_task=None, selectors=None):
+        candidate_budget=4, compile_task=None, selectors=None, paths=None):
     repository = repo.root(repository)
     if candidate_budget < 1:
         raise ValueError("Kotlin candidate budget must be positive")
@@ -337,12 +337,17 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         snapshot(repository, base, worktree, revision)
         errors = []
         # The replay snapshot contains tracked sources but has no Git index.
-        jvm_sources = [path.relative_to(base) for path in base.rglob("*")
+        roots = [Path(path) for path in paths or ["."]]
+        for root in roots:
+            if (root.is_absolute() or ".." in root.parts or not (base / root).exists()
+                    or (base / root).resolve() != base / root):
+                raise ValueError(f"Expected an existing repository-relative replay path: {root}")
+        jvm_sources = [path.relative_to(base) for root in roots for path in (base / root).rglob("*")
                        if path.suffix in {".kt", ".kts", ".java"} and path.is_file()]
         with chdir(base):
             notes = []
             jvm_files, jvm_tests = [], []
-            for path, tests, comments in scan_paths([Path("."), *jvm_sources], errors, inventory=inventory, parser=parser,
+            for path, tests, comments in scan_paths([*roots, *jvm_sources], errors, inventory=inventory, parser=parser,
                                                     include_dart=may_hold_notes, include_ecmascript=not inventory,
                                                     kotest_root=base):
                 if path.suffix in {'.kt', '.kts', '.java'}:
