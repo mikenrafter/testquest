@@ -231,7 +231,9 @@ def build_identity(base, argv, task, environment, source_tree):
 class CompilationCache:
     """Share one clean gate and identical rejections within a single replay snapshot."""
 
-    def __init__(self):
+    def __init__(self, control):
+        self.control = control
+        self.control_lock = Lock()
         self.locks = {}
         self.results = {}
 
@@ -270,7 +272,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     evidence["compile_task"] = task
     evidence["test_command"] = argv
     evidence["build_inputs"] = build_identity(base, argv, task, environment, source_tree)
-    cache = cache or CompilationCache()
+    cache = cache or CompilationCache(base)
     compile_command = gradle_adapter.compile_command(argv, selector, task)
 
     def compile_source(directory, edit=None):
@@ -278,12 +280,15 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                         explicit=compile_task)
         return cache.compile(compile_command, edit, build)
 
-    outcome, detail, _ = compile_source(base)
-    if outcome != "pass":
-        evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
-        status = "error" if outcome == "rejected" else "inconclusive"
-        return status, "Baseline compilation did not pass. " + detail, evidence
-    clean = runner.run(base, path, selector, compiled=True, baseline=True)
+    # Keep mutant class files out of the clean Gradle build. Its compile
+    # and named tests share a directory even when several workers are active.
+    with cache.control_lock:
+        outcome, detail, _ = compile_source(cache.control)
+        if outcome != "pass":
+            evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
+            status = "error" if outcome == "rejected" else "inconclusive"
+            return status, "Baseline compilation did not pass. " + detail, evidence
+        clean = runner.run(cache.control, path, selector, compiled=True, baseline=True)
     evidence["baseline"] = clean.row(selector)
     if clean.outcome != "pass":
         status = "error" if clean.outcome in {"failure", "assertion"} else "inconclusive"
@@ -466,7 +471,8 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         source_commit = repo.resolve(repository, revision) if derived else None
         from . import gradle_adapter
         pins = list(gradle_adapter.pin_tests(base, jvm_files, jvm_tests)) if not selectors else []
-        cache = CompilationCache()
+        control = shutil.copytree(base, Path(temp) / "control", symlinks=True) if derived else None
+        cache = CompilationCache(control)
         workers = local()
         results = [None] * len(notes)
         width = max(1, jobs // max(1, len(groups)))
