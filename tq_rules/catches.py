@@ -288,16 +288,67 @@ class CompilationCache:
             return outcome, detail, False
 
 
+def source_evidence(manifest, selector, source_commit, source_tree):
+    return dict(manifest, seed=manifest["operator_set"], source_commit=source_commit,
+                source_tree=source_tree, selector=selector,
+                baseline=dict(outcome="not-run", detail=""), attempted=0,
+                compile=dict(passed=0, rejected=0, errors=0), executed=0,
+                assertion_kills=0, survivors=0, execution_errors=0, mutants=[])
+
+
+def script_replay(base, path, selector, manifest, environment, source_commit, source_tree, emit):
+    import json
+
+    evidence = source_evidence(manifest, selector, source_commit, source_tree)
+    if not manifest["mutants"]:
+        return "inconclusive", "; ".join(manifest["gaps"]), evidence
+    probe = Path(__file__).resolve().with_name("unittest_probe.py")
+    argv = [sys.executable, "-I", "-B", str(probe), selector, str(path)]
+    evidence["test_command"] = argv
+
+    def run(directory):
+        result, error = invoke(argv, directory, environment)
+        if result is None:
+            return "error", error
+        if result.returncode == 0:
+            try:
+                name, outcome, detail = json.loads(result.stdout.splitlines()[-1])
+                if name == selector and outcome in {"pass", "assertion", "error"}:
+                    return outcome, detail
+            except (IndexError, TypeError, ValueError):
+                pass
+        return "error", "No exact unittest result. " + result.stderr.strip()
+
+    def run_edit(directory, edit, report):
+        outcome, detail = run(directory)
+        report.clear()
+        report.update(selector=selector, classifier="unittest", exactly_one=outcome in {"pass", "assertion"})
+        return outcome, detail, False
+
+    def fresh():
+        return tempfile.TemporaryDirectory(dir=base.parent)
+
+    with fresh() as temp:
+        outcome, detail = run(shutil.copytree(base, Path(temp) / "clean", symlinks=True))
+    evidence["baseline"] = dict(test=selector, classifier="unittest", outcome=outcome, detail=detail, isolated=True)
+    if outcome != "pass":
+        return baseline_failure(evidence)
+    mutants = []
+    for candidate in manifest["mutants"]:
+        with fresh() as temp:
+            directory = shutil.copytree(base, Path(temp) / "mutant", symlinks=True)
+            mutant = replay_candidate(directory, candidate, selector, run_edit)
+        mutants.append(mutant)
+        emit(dict(event="fault", mutant=mutant))
+    return summarize(evidence, mutants)
+
+
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
                    source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None):
     from . import gradle_adapter
     from .test_runner import Runner
 
-    evidence = dict(manifest, seed=manifest["operator_set"], source_commit=source_commit,
-                    source_tree=source_tree, selector=selector,
-                    baseline=dict(outcome="not-run", detail=""), attempted=0,
-                    compile=dict(passed=0, rejected=0, errors=0), executed=0,
-                    assertion_kills=0, survivors=0, execution_errors=0, mutants=[])
+    evidence = source_evidence(manifest, selector, source_commit, source_tree)
     if not manifest["mutants"]:
         return "inconclusive", "No supported source candidates; sensitivity is unresolved.", evidence
     try:
@@ -528,9 +579,17 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             notes = [note for note in notes if note[2] in selectors]
         notes.sort(key=lambda note: note[:4])
         groups = {}
+        scripts = {}
         for index, note in enumerate(notes):
             path, _, test, _, patch, declaration = note
-            key = (path, test, declaration.body_hash) if path.suffix == ".kt" and not patch else index
+            if (path.suffix == ".py" and not patch and template[1:] == ["-m", "unittest", "{test}"]
+                    and Path(template[0]).name in {"python", "python3", Path(sys.executable).name}):
+                from .script_mutants import plan as script_plan
+                script = script_plan(base, path, test, candidate_budget)
+                if script:
+                    scripts[index] = script
+            key = ((path, test, declaration.body_hash)
+                   if not patch and (path.suffix == ".kt" or index in scripts) else index)
             groups.setdefault(key, []).append(index)
         derived = any(isinstance(key, tuple) for key in groups)
         source_tree = tree_hash(base) if derived else None
@@ -541,9 +600,9 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         cache = CompilationCache(control)
         manifests = {}
         if derived:
-            from .kotlin_mutants import plan
             for key, indices in groups.items():
-                if isinstance(key, tuple):
+                if isinstance(key, tuple) and indices[0] not in scripts:
+                    from .kotlin_mutants import plan
                     path, test, _ = key
                     manifest = plan(base, path, test, budget=candidate_budget)
                     manifests[indices[0]] = manifest
@@ -596,6 +655,12 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     argv = [part.replace("{test}", test) for part in template]
                     build = [part.replace("{test}", test) for part in build_template] if is_c else None
                     status, detail = replay(base, patch.strip(), argv, temp, environment, build=build)
+            elif index in scripts:
+                if previous is None:
+                    status, detail, derived = script_replay(
+                        base, path, test, scripts[index], environment, source_commit, source_tree, publish)
+                else:
+                    status, detail, derived = previous["status"], previous["detail"], previous["derived"]
             elif path.suffix == ".kt":
                 if previous is None:
                     manifest = manifests[index]
