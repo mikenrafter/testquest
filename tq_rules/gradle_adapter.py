@@ -1,7 +1,8 @@
-"""Verify one Gradle test using fresh JUnit XML and a written assertion site."""
+"""Verify one Gradle test using fresh JUnit XML and source frames."""
 import fcntl
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -33,6 +34,63 @@ def source_frames(detail):
         filename, colon, number = location.rpartition(":")
         if opening and dot and colon and number.isdecimal():
             yield owner.rpartition("/")[2], method, filename, int(number)
+
+
+def selected_frame(frame, path, selector):
+    owner, function, filename, _ = frame
+    class_name, method = selector.rsplit(".", 1)
+    prefix = class_name + "$" + method + "$"
+    direct = owner == class_name and function == method
+    continuation = (function == "invokeSuspend" and owner.startswith(prefix)
+                    and all(part.isdecimal() for part in owner[len(prefix):].split("$")))
+    return filename == path.name and (direct or continuation)
+
+
+def changed_frame(directory, candidate, frame):
+    """Resolve JVM SourceFile + owner to one Kotlin path, never a basename alone."""
+    from .kotlin_mutants import source_file
+
+    owner, _, filename, number = frame
+    source = directory / candidate["path"]
+    if source.suffix != ".kt" or filename != source.name or number != candidate["line"]:
+        return False
+    package, _, klass = owner.rpartition(".")
+    try:
+        matches = [p for p in directory.rglob(source.name)
+                   if p.is_file() and source_file(directory, p, directory).package == package]
+    except (OSError, ValueError):
+        return False
+    if matches != [source]:
+        return False
+    # Kotlin emits a file facade for top-level functions and $ suffixes for
+    # nested classes, lambdas and coroutine continuations.
+    target = candidate["target"].removeprefix(package + ".")
+    enclosing = target.rpartition(".")[0].replace(".", "$")
+    expected = enclosing or source.stem[:1].upper() + source.stem[1:] + "Kt"
+    return klass == expected or klass.startswith(expected + "$")
+
+
+def crash_result(directory, path, selector, candidate, kind, detail):
+    timeout = "timeout" in kind.lower() or "timedout" in kind.lower()
+    reason = "timeout" if timeout else kind
+    # A TimeoutException's own stack is not a sample of the stalled thread.
+    # Only inspect thread stacks included in this exact timeout failure.
+    if timeout:
+        stacks = re.split(r'(?m)^\s*"[^"\n]+"\s+#\d+[^\n]*\n', detail)[1:]
+    else:
+        stacks = [detail]
+    for stack in stacks:
+        # A cause, suppressed exception or second thread has its own call chain.
+        trace = re.split(r'(?m)^\s*(?:Caused by:|Suppressed:|")', stack, maxsplit=1)[0]
+        matched = False
+        for frame in source_frames(trace):
+            if selected_frame(frame, path, selector):
+                if matched:
+                    return "caught-crash", detail
+                break
+            matched = matched or changed_frame(directory, candidate, frame)
+    location = f"{candidate['path']}:{candidate['line']}"
+    return "error", f"{reason}, no frame on the changed line in the named test ({location}). {detail}"
 
 
 def command(path, task=None):
@@ -196,7 +254,7 @@ def failed_compilation(result, module):
 
 
 def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
-        compile_task=None, controls=()):
+        compile_task=None, controls=(), candidate=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -238,6 +296,8 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
             result, error = catches.invoke([*argv, rerun, "--no-build-cache"],
                                            directory, environment, timeout=timeout)
             if result is None:
+                if candidate and "timed out" in error:
+                    return "error", "timeout, no frame on the changed line. " + error
                 return "error", error
             cases = []
             for report_path in sorted(reports.glob("TEST-*.xml")):
@@ -275,24 +335,25 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
             if baseline and result.returncode == 1 and (failures or errors):
                 return "failure", "\n".join("".join(entry.itertext()).strip() for entry in [*failures, *errors])
             if errors:
-                return "error", "Gradle named test was skipped or errored."
+                if candidate is None or failures or len(errors) != 1 or errors[0].get("type") in ASSERTIONS:
+                    return "error", "Gradle named test was skipped or errored."
+                failures = errors
             if result.returncode == 0 and not failures:
                 return "pass", ""
             if result.returncode != 1 or len(failures) != 1:
                 return "error", f"Gradle exit {result.returncode} disagrees with the named test result."
             failure = failures[0]
             detail = "".join(failure.itertext()).strip()
-            if failure.get("type") not in ASSERTIONS:
+            kind = failure.get("type", "")
+            if kind not in ASSERTIONS:
+                if candidate and kind and "Assertion" not in kind:
+                    return crash_result(directory, path, selector, candidate, kind, detail)
                 return "error", f"Gradle named test failed without an assertion: {failure.get('type')}. {detail}"
             frames = [frame for frame in source_frames(detail) if not frame[0].startswith(FRAMEWORKS)]
             if not frames:
                 return "error", "Gradle assertion has no attributable source frame."
-            owner, function, filename, number = frames[0]
-            direct = owner == class_name and function == method
-            continuation = (function == "invokeSuspend" and owner.startswith(class_name + "$" + method + "$")
-                            and all(part.isdecimal() for part in owner[len(class_name + "$" + method + "$"):].split("$")))
-            if (not (direct or continuation) or filename != path.name
-                    or int(number) not in assertion_sites(directory, path, selector)):
+            if (not selected_frame(frames[0], path, selector)
+                    or frames[0][3] not in assertion_sites(directory, path, selector)):
                 return "error", "Gradle failure is not at a written assertion in the selected test. " + detail
             return "assertion", detail
     except (OSError, ValueError, ET.ParseError, IndexError) as error:

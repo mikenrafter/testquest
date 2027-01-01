@@ -215,14 +215,20 @@ class ValueTest {
                 site = 'Product.kt:2' if mode == 'away' else 'ValueTest.kt:' + str(number)
                 detail = 'expected 37\\n\\tat ' + owner + '.' + method + '(' + site + ')'
                 if mode in {'crash', 'stateful-crash', 'other-package', 'off-by-one', 'setup',
-                            'timed-out', 'dump', 'ordinary-timeout'}:
+                            'timed-out', 'dump', 'ordinary-timeout', 'split', 'wrong-owner', 'setup-product'}:
                     kind = 'java.lang.IllegalStateException'
                     site = 'example.ProductKt.product(Product.kt:2)'
                     if mode == 'other-package':
                         site = 'other.ProductKt.product(Product.kt:2)'
                     if mode == 'off-by-one':
                         site = 'example.ProductKt.product(Product.kt:3)'
-                    if mode == 'setup':
+                    if mode == 'wrong-owner':
+                        site = 'example.Helper.product(Product.kt:2)'
+                    if mode == 'split':
+                        detail = 'Suppressed: another failure' + chr(10) + detail
+                    if mode in {'setup', 'setup-product'}:
+                        if mode == 'setup':
+                            site = 'example.Helper.start(Helper.kt:2)'
                         detail = 'at example.ValueTest.setup(ValueTest.kt:4)'
                     if mode in {'timed-out', 'dump', 'ordinary-timeout'}:
                         kind = 'java.util.concurrent.TimeoutException'
@@ -288,7 +294,7 @@ class ValueTest {
         self.commit("Two selectors reach one source edit")
 
     def test_crash_requires_the_exact_production_site_and_named_test(self):
-        for mode in ("other-package", "off-by-one", "setup", "runtime"):
+        for mode in ("other-package", "off-by-one", "setup", "setup-product", "wrong-owner", "split", "runtime"):
             with self.subTest(mode=mode):
                 row = self.replay(mode)
                 self.assertEqual(row["status"], "inconclusive")
@@ -312,6 +318,14 @@ class ValueTest {
                 self.assertEqual(row["status"], "inconclusive")
                 self.assertIn("timeout, no frame on the changed line", row["detail"])
         self.assertEqual(self.replay("dump")["status"], "caught-crash")
+
+    def test_mixed_catches_keep_separate_counts(self):
+        evidence = catches.source_evidence({"operator_set": "test"}, "C.f", None, None)
+        evidence["baseline"] = dict(outcome="pass", isolated=True)
+        mutants = [dict(compiled=True, outcome=outcome) for outcome in ("pass", "caught-crash", "assertion")]
+        status, _, result = catches.summarize(evidence, mutants)
+        self.assertEqual(status, "red")
+        self.assertEqual((result["survivors"], result["crash_kills"], result["assertion_kills"]), (1, 1, 1))
 
     def test_batched_control_cannot_credit_a_crash_that_fails_alone(self):
         self.shared_edit("stateful-crash")

@@ -89,7 +89,8 @@ class Runner:
             return test.qualified.replace("::", " ") if title is None else title
         return test.identifier
 
-    def run(self, directory, path, selector, *, compiled=False, baseline=False, report=None, compile_task=None):
+    def run(self, directory, path, selector, *, compiled=False, baseline=False, report=None,
+            compile_task=None, candidate=None):
         classifier = self.classifier(path)
         if path.suffix in ECMASCRIPT_LANGUAGES:
             # Substitute each placeholder once, even when a title contains the text "{file}".
@@ -111,7 +112,7 @@ class Runner:
 
             outcome, detail = gradle_adapter.run(command, directory, path, selector, environment,
                                                 compiled=compiled, baseline=baseline, report=report,
-                                                compile_task=compile_task)
+                                                compile_task=compile_task, candidate=candidate)
             return Run(classifier, outcome, detail)
         result, error = catches.invoke(command, directory, environment)
         if result is None:

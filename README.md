@@ -204,8 +204,8 @@ and report each requested method exactly once, with no skips or extra cases.
 Otherwise `tq` retries each control separately. A template that uses
 `{test}` elsewhere also runs its controls individually.
 
-A passing batch lets replay start. Before crediting the first assertion
-failure for a selector, `tq` runs that selector alone on the clean build
+A passing batch lets replay start. Before crediting an assertion failure
+or crash, `tq` runs that selector alone on the clean build
 and reuses its result for the rest of the run. This catches tests that
 depend on state left by a sibling in the batch. If the isolated control
 fails, the note reports a baseline error and the ledger excludes the
@@ -238,6 +238,9 @@ build fingerprints, selected targets, baseline, counts and exact candidate
 outcomes. Several notes on one test share that object.
 
 - `red` means a compiled fault failed at the named test's written assertion.
+- `caught-crash` means the named test crashed through the changed line.
+  The JSON counts `crash_kills` and `assertion_kills` separately. If different
+  edits trigger both kinds of failure, the note is `red`.
 - `green` means at least one fault ran, every executed fault survived, and
   no source, build or test error left a result unresolved.
 - `inconclusive` means no fault was caught and either none ran or some
@@ -251,11 +254,18 @@ compilation failed with compiler diagnostics. Missing wrappers or tasks,
 unsupported Gradle options, ambiguous or skipped JUnit results and timeouts
 remain informational inconclusive results. Derived baseline errors take
 precedence over surviving explicit patches; existing explicit replay exit
-precedence stays unchanged. `tq log kill` records each derived mutant once per
-run, with separate derived-source provenance and an unverified prose relationship.
+precedence stays unchanged. `tq log kill` records assertion catches and
+survivors once per derived mutant per run. Crash catches appear in replay
+reports only.
 
-Replay requires a passing baseline, exactly one matching test result, and an
-assertion failure at a written assertion in that test's source. Kotlin `runTest`
+For a crash to count, the same stack must show the named test and the
+edited file and line. TestQuest resolves a Kotlin frame by package, class
+or file facade, and source filename. If two paths fit, or an inline call
+moves the frame to a different line, the crash stays inconclusive. A timeout
+needs a thread dump in the named test's JUnit failure. A runner timeout
+without that evidence reports `timeout, no frame on the changed line`.
+
+An assertion catch requires a written assertion in the named test. Kotlin `runTest`
 continuation frames count when their owner names the selected method and their
 file and line identify its written assertion. For explicit patches and pins,
 compilation failures, skipped tests, missing reports, product crashes and
@@ -314,13 +324,15 @@ callbacks, edits can lose a send, drop retry bookkeeping or suppress a refusal.
 
 ### Replay a Python script without a file extension
 
-With the default unittest command, `tq catches --path scripts` follows
+With the default unittest command or `--cmd 'python3 -m pytest {test}'`,
+`tq catches --path scripts` follows
 `proof = runpy.run_path(str(Path(__file__).with_name("proof")))` when
 the sibling script starts with a Python shebang. A literal lookup such as
 `proof["check"]` in the test or a helper method selects the function.
 TestQuest changes comparisons or skips branches. Each edit runs in a fresh
-copy with one exact unittest. A skip or a failure inside the script earns
-no assertion credit.
+copy with one selected test. TestQuest reads the Python traceback to match
+the script's full path and edited line. A failure during setup or teardown
+earns no credit.
 
 ### Walk-through
 
