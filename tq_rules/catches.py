@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
+from threading import local, Lock
 from functools import partial
 import hashlib
 import io
@@ -226,7 +228,7 @@ def build_identity(base, argv, task, environment, source_tree):
                              if key in environment})
 
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
-                   source_commit=None, source_tree=None, emit=None):
+                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None):
     from . import gradle_adapter
     from .test_runner import Runner
 
@@ -259,59 +261,88 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     if clean.outcome != "pass":
         status = "error" if clean.outcome in {"failure", "assertion"} else "inconclusive"
         return status, "Baseline did not pass or could not be attributed. " + clean.detail, evidence
-    for candidate in manifest["mutants"]:
-        mutant = dict(candidate, selector=selector, compiled=False, outcome="not-run", detail="")
-        evidence["mutants"].append(mutant)
-        evidence["attempted"] += 1
-        source = base / candidate["path"]
-        original = None
-        stage = "source"
-        try:
-            original = source.read_bytes()
-            # Verify the full source blob and exact span before writing any candidate.
-            if (hashlib.sha256(original).hexdigest() != candidate["source_hash"]
-                    or original[candidate["start"]:candidate["end"]].decode("utf-8") != candidate["before"]):
-                raise ValueError("Source candidate does not match the replay snapshot")
-            source.write_bytes(original[:candidate["start"]] + candidate["after"].encode("utf-8")
-                               + original[candidate["end"]:])
-            stage = "compile"
-            outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
-                                                               explicit=compile_task)
-            mutant["detail"] = detail
-            if outcome != "pass":
-                evidence["compile"]["rejected" if outcome == "rejected" else "errors"] += 1
-                mutant["outcome"] = "compile-" + outcome
-                continue
-            mutant["compiled"] = True
-            evidence["compile"]["passed"] += 1
-            stage = "test"
-            report = dict(selector=selector, fresh_xml=False, exactly_one=False)
-            mutant["report"] = report
-            result = runner.run(base, path, selector, compiled=True, report=report)
-            mutant.update(outcome=result.outcome, detail=result.detail)
-            if result.outcome in {"pass", "assertion"}:
+    def execute(candidate):
+        directory = base if jobs == 1 else worker_copy(snapshot_base, base.parent, workers)
+        mutant = replay_candidate(directory, candidate, path, selector, argv, runner, environment, compile_task)
+        if emit:
+            emit(dict(event="fault", mutant=mutant))
+        return mutant
+
+    if jobs == 1:
+        mutants = list(map(execute, manifest["mutants"]))
+    else:
+        workers = local()
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            mutants = list(pool.map(execute, manifest["mutants"]))
+    return summarize(evidence, mutants)
+
+
+def worker_copy(snapshot, temp, workers):
+    """Keep each worker's build outputs warm, never cloning a mutated or built tree."""
+    if not hasattr(workers, "directory"):
+        directory = Path(tempfile.mkdtemp(dir=temp, prefix="worker-"))
+        workers.directory = shutil.copytree(snapshot, directory, symlinks=True, dirs_exist_ok=True)
+    return workers.directory
+
+
+def replay_candidate(base, candidate, path, selector, argv, runner, environment, compile_task):
+    from . import gradle_adapter
+
+    mutant = dict(candidate, selector=selector, compiled=False, outcome="not-run", detail="")
+    source = base / candidate["path"]
+    original = None
+    stage = "source"
+    try:
+        original = source.read_bytes()
+        # Verify the full source blob and exact span before writing any candidate.
+        if (hashlib.sha256(original).hexdigest() != candidate["source_hash"]
+                or original[candidate["start"]:candidate["end"]].decode("utf-8") != candidate["before"]):
+            raise ValueError("Source candidate does not match the replay snapshot")
+        source.write_bytes(original[:candidate["start"]] + candidate["after"].encode("utf-8")
+                           + original[candidate["end"]:])
+        stage = "compile"
+        outcome, detail = gradle_adapter.compile_source_set(argv, base, path, selector, environment,
+                                                           explicit=compile_task)
+        mutant["detail"] = detail
+        if outcome != "pass":
+            mutant["outcome"] = "compile-" + outcome
+            return mutant
+        mutant["compiled"] = True
+        stage = "test"
+        report = dict(selector=selector, fresh_xml=False, exactly_one=False)
+        mutant["report"] = report
+        result = runner.run(base, path, selector, compiled=True, report=report)
+        mutant.update(outcome=result.outcome, detail=result.detail)
+    except Exception as error:
+        mutant.update(outcome="compile-error" if stage == "compile" else "error", detail=str(error))
+    finally:
+        if original is not None:
+            try:
+                current = source.read_bytes()
+            except OSError:
+                current = None
+            if current != original:
+                source.write_bytes(original)
+                if source.read_bytes() != original:
+                    raise OSError("Source restoration did not restore the original bytes")
+    return mutant
+
+
+def summarize(evidence, mutants):
+    evidence["mutants"] = mutants
+    evidence["attempted"] = len(mutants)
+    for mutant in mutants:
+        outcome = mutant["outcome"]
+        if outcome in {"compile-rejected", "compile-error"}:
+            evidence["compile"]["rejected" if outcome == "compile-rejected" else "errors"] += 1
+        else:
+            if mutant["compiled"]:
+                evidence["compile"]["passed"] += 1
+            if outcome in {"pass", "assertion"}:
                 evidence["executed"] += 1
-                evidence["assertion_kills" if result.outcome == "assertion" else "survivors"] += 1
+                evidence["assertion_kills" if outcome == "assertion" else "survivors"] += 1
             else:
                 evidence["execution_errors"] += 1
-        except Exception as error:
-            mutant.update(outcome="compile-error" if stage == "compile" else "error", detail=str(error))
-            if stage == "compile":
-                evidence["compile"]["errors"] += 1
-            else:
-                evidence["execution_errors"] += 1
-        finally:
-            if original is not None:
-                try:
-                    current = source.read_bytes()
-                except OSError:
-                    current = None
-                if current != original:
-                    source.write_bytes(original)
-                    if source.read_bytes() != original:
-                        raise OSError("Source restoration did not restore the original bytes")
-            if emit:
-                emit(dict(event="fault", mutant=mutant))
     if evidence["assertion_kills"]:
         return "red", "", evidence
     if (evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]):
@@ -319,7 +350,9 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
-        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None):
+        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1):
+    if jobs < 1:
+        raise ValueError("--jobs must be at least 1")
     repository = repo.root(repository)
     if candidate_budget < 1:
         raise ValueError("Kotlin candidate budget must be positive")
@@ -333,10 +366,16 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
     environment = repo.git_environment()
     rows = []
 
+    output_lock = Lock()
+
+    def publish(event):
+        if emit:
+            with output_lock:
+                emit(event)
+
     def record(row):
         rows.append(row)
-        if emit:
-            emit(dict(event="note", row=row))
+        publish(dict(event="note", row=row))
 
     with tempfile.TemporaryDirectory(prefix="tq-catches-") as temp:
         base = Path(temp).resolve() / "source"
@@ -389,11 +428,29 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                                  description="No matching catches note", status="inconclusive",
                                  detail=f"No catches note matches --test {selector}."))
             notes = [note for note in notes if note[2] in selectors]
-        derived_results = {}
-        derived_base = None
-        source_tree = tree_hash(base) if any(path.suffix == ".kt" and not patch
-                                             for path, _, _, _, patch, _ in notes) else None
-        for path, line, test, description, patch, declaration in sorted(notes, key=lambda note: note[:4]):
+        notes.sort(key=lambda note: note[:4])
+        groups = {}
+        for index, note in enumerate(notes):
+            path, _, test, _, patch, declaration = note
+            key = (path, test, declaration.body_hash) if path.suffix == ".kt" and not patch else index
+            groups.setdefault(key, []).append(index)
+        derived = any(isinstance(key, tuple) for key in groups)
+        source_tree = tree_hash(base) if derived else None
+        source_commit = repo.resolve(repository, revision) if derived else None
+        workers = local()
+        results = [None] * len(notes)
+        width = max(1, jobs // max(1, len(groups)))
+
+        def execute_group(indices):
+            result = None
+            for index in indices:
+                row = replay_note(notes[index], result)
+                result = row
+                results[index] = row
+                publish(dict(event="note", row=row))
+
+        def replay_note(note, previous):
+            path, line, test, description, patch, declaration = note
             qualified, body_hash = declaration.qualified, declaration.body_hash
             derived = None
             if patch:
@@ -429,17 +486,15 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     status, detail = replay(base, patch.strip(), argv, temp, environment, build=build)
             elif path.suffix == ".kt":
                 from .kotlin_mutants import plan
-                key = (path, test, body_hash)
-                if key not in derived_results:
+                if previous is None:
                     manifest = plan(base, path, test, budget=candidate_budget)
-                    if manifest["mutants"] and derived_base is None:
-                        derived_base = Path(temp) / "derived"
-                        shutil.copytree(base, derived_base, symlinks=True)
-                    derived_results[key] = derived_replay(derived_base or base, path, test, manifest, environment, command,
-                                                          compile_task=compile_task,
-                                                          source_commit=repo.resolve(repository, revision),
-                                                          source_tree=source_tree, emit=emit)
-                status, detail, derived = derived_results[key]
+                    directory = worker_copy(base, temp, workers) if manifest["mutants"] else base
+                    status, detail, derived = derived_replay(
+                        directory, path, test, manifest, environment, command, compile_task=compile_task,
+                        source_commit=source_commit, source_tree=source_tree, emit=publish,
+                        jobs=width, snapshot_base=base)
+                else:
+                    status, detail, derived = previous["status"], previous["detail"], previous["derived"]
             else:
                 status, detail = "unreplayable", ""
             row = dict(path=str(path), line=line, test=test, description=description,
@@ -454,7 +509,15 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                 row["mutant"] = hashlib.sha256(content).hexdigest()
                 row["test"] = f"{path}::{qualified}"
                 row["body_hash"] = body_hash
-            record(row)
+            return row
+
+        if jobs == 1:
+            for indices in groups.values():
+                execute_group(indices)
+        else:
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                list(pool.map(execute_group, groups.values()))
+        rows.extend(results)
         if jvm_files and not selectors:
             from .gradle_adapter import iter_pins
             unreadable_tests = [error for error in errors
