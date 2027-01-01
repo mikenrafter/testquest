@@ -128,9 +128,11 @@ class ValueTest {
                 method = 'other'
             failure = ''
             failing = (broken and mode not in {'survive', 'skipped', 'wrong-test', 'compile-flaky'}) or mode in {'baseline', 'baseline-runtime'}
-            if mode == 'stateful':
+            if mode in {'stateful', 'stateful-mixed'}:
                 # The first method initializes state required by the second in this JVM.
                 failing = method == 'second' and args.count('--tests') == 1
+                if mode == 'stateful-mixed' and b'if' not in product:
+                    failing = False
             if failing:
                 kind = 'java.lang.IllegalStateException' if mode in {'runtime', 'baseline-runtime'} else 'java.lang.AssertionError'
                 test_lines = Path('app/src/test/kotlin/example/ValueTest.kt').read_text().splitlines()
@@ -278,6 +280,19 @@ class ValueTest {
         self.assertEqual([(c["broken"], c["args"].count("--tests")) for c in calls],
                          [(False, 0), (False, 2), (True, 1), (True, 1), (False, 1)])
         self.assertIn(second["test"], calls[-1]["args"])
+
+    def test_rejected_isolated_baseline_excludes_earlier_survivors_from_ledger(self):
+        from tq_rules import ledger
+        self.shared_edit("stateful-mixed")
+        original = "package example\nfun product(): Int = if (true) 37 else 1\n"
+        self.write(str(self.product), original)
+        self.write("product-original.txt", original)
+        self.commit("One edit masks the baseline failure")
+        rows, events = ledger.kill(self.repo, "fixture", False, "./gradlew :app:test --tests {test}")
+        self.assertTrue(events)
+        self.assertTrue(any(m["outcome"] == "pass" for m in rows[1]["derived"]["mutants"]))
+        for event in events:
+            self.assertNotIn(rows[1]["test"], event["green"] + event["red"])
 
     def test_parallel_kills_verify_each_batched_selector_once(self):
         self.shared_edit("assertion")
