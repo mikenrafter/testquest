@@ -44,16 +44,18 @@ class Probe(unittest.TestResult):
             return "error", "timeout, no frame on the changed line"
         trace = "".join(traceback.format_exception(*err))
         exc, tb = err[1:]
+        if not any(frame.f_code is self.test_code for frame, _ in traceback.walk_tb(tb)):
+            exc = None  # A setup or cleanup crash, whatever caused it.
         seen = set()
         while exc is not None and id(exc) not in seen:
             seen.add(id(exc))
             if not isinstance(exc, (AssertionError, TimeoutError)):
-                in_test = False
-                for frame, number in traceback.walk_tb(tb):
-                    code = frame.f_code
-                    if code is self.test_code:
-                        in_test = True
-                    if in_test and (Path(code.co_filename).resolve(), number) == self.changed:
+                frames = list(traceback.walk_tb(tb))
+                # A helper may catch the exception, so a cause need not reach the test. If it does,
+                # only what the test called counts.
+                start = next((i for i, (frame, _) in enumerate(frames) if frame.f_code is self.test_code), 0)
+                for frame, number in frames[start:]:
+                    if (Path(frame.f_code.co_filename).resolve(), number) == self.changed:
                         return "caught-crash", trace
             exc = exc.__cause__ if exc.__cause__ is not None else exc.__context__
             tb = exc.__traceback__ if exc is not None else None

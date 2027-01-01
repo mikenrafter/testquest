@@ -155,6 +155,25 @@ class ScriptTests(TqCase):
     def test_implicit_script_context(self):
         self.wrapped_script("")
 
+    # why: a helper often turns a product exception into its own, and then only the outer traceback holds the test.
+    # catches: asking each link of the cause or context chain for the test's frame.
+    def test_helper_wraps_the_edited_exception(self):
+        for cause in (" from e", ""):
+            with self.subTest(cause=cause):
+                helper = ("def helper():\n    try:\n        proof['ok'](2)\n    except ZeroDivisionError as e:\n"
+                          "        raise RuntimeError('wrapped')" + cause + "\nhelper()")
+                row = self.run_script(body="return 1 / (n >= 2)", check=helper)
+                self.assertEqual(row["status"], "caught-crash", row)
+
+    # why: a crash in a cleanup is not a crash of the test, even when its cause went through the edit.
+    # catches: looking for the edited line in the chain without asking the outermost traceback for the test.
+    def test_wrapped_crash_in_a_cleanup_is_not_a_catch(self):
+        row = self.run_script(body="return 1 / (n >= 2)", check=(
+            "def cleanup():\n    try:\n        proof['ok'](2)\n    except ZeroDivisionError as e:\n"
+            "        raise RuntimeError('wrapped') from e\nself.addCleanup(cleanup)"))
+        self.assertEqual(row["status"], "inconclusive", row)
+        self.assertIn("no frame on the changed line in the named test", row["detail"])
+
     def test_crash_inside_the_edited_script(self):
         row = self.run_script(body="return 1 / (n >= 2)")
         self.assertEqual(row["status"], "caught-crash", row)
