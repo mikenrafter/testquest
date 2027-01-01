@@ -26,25 +26,25 @@ class RuntimeFaults(TqCase):
         source = 'fun value(x: Int): Boolean = x >= 1\n'
         outer = edit("Value.kt", source, "x >= 1", "false")
         inner = edit("Value.kt", source, ">=", ">")
-        text, lines, refused = runtime_faults.guard(source, [outer, inner])
+        text, lines, refused = runtime_faults.guard(source, [outer, inner], self.scratch)
         self.assertFalse(refused)
         self.assertEqual(set(lines.values()), {inner["id"], outer["id"]})
         self.assertEqual(text.count("x >= 1"), 1)
         self.assertEqual(text.count("x > 1"), 1)
-        self.assertEqual(text.count('System.getProperty'), 2)
+        self.assertEqual(text.count('java.io.File'), 2)
 
     def test_java_method_is_guarded_but_static_initializers_and_signatures_fall_back(self):
         source = "class V { static int v = 1; int f() { return 3; } }"
         edits = [edit("V.java", source, old, new) for old, new in
                  (("1", "2"), ("int f", "long f"), ("3", "4"))]
-        text, _, refused = runtime_faults.guard(source, edits)
+        text, _, refused = runtime_faults.guard(source, edits, self.scratch)
         self.assertEqual(set(refused), {item["id"] for item in edits[:2]})
         self.assertIn("return 3;", text)
         self.assertIn("return 4;", text)
         self.assertIn(edits[2]["id"], text)
         source = "const val N = 7"
         constant = edit("V.kt", source, "7", "8")
-        self.assertIn(constant["id"], runtime_faults.guard(source, [constant])[2])
+        self.assertIn(constant["id"], runtime_faults.guard(source, [constant], self.scratch)[2])
 
     def test_batch_compiles_once_and_retries_rejected_guards_individually(self):
         self.git("init", "-q")
@@ -67,7 +67,7 @@ class RuntimeFaults(TqCase):
             def compile_set(argv, directory, *args, **kwargs):
                 source = (directory / product.relative_to(self.repo)).read_text()
                 compiles.append(source)
-                if reject and "System.getProperty" in source:
+                if reject and "java.io.File" in source:
                     return "rejected", "compiler rejected guarded code"
                 return "pass", ""
 
@@ -83,7 +83,7 @@ class RuntimeFaults(TqCase):
             mutants = row["derived"]["mutants"]
             self.assertEqual(len(mutants), 2)
             self.assertEqual(row["derived"]["survivors"], 2)
-            self.assertEqual(len([s for s in compiles if "System.getProperty" in s]), 1)
+            self.assertEqual(len([s for s in compiles if "java.io.File" in s]), 1)
             if reject:
                 self.assertEqual(switches, [[], []])
                 self.assertTrue(all(m.get("fallback") for m in mutants))
@@ -227,7 +227,7 @@ class RuntimeFaults(TqCase):
         source = "fun value(x: Int): Int? = if (x > 0) x else null\n"
         good = edit("Value.kt", source, ">", ">=")
         bad = edit("Value.kt", source, ") x else", ") Unit else")
-        text, lines, refused = runtime_faults.guard(source, [good, bad])
+        text, lines, refused = runtime_faults.guard(source, [good, bad], self.scratch)
         self.assertFalse(refused)
         returns = [n for n, line in enumerate(text.splitlines(), 1) if "return (" in line]
         self.assertEqual([lines.get(line) for line in returns], [good["id"], bad["id"], None])

@@ -1,24 +1,26 @@
 """JVM method-body schemata. Each selected test still gets a fresh Gradle test process."""
 from collections import defaultdict
 import hashlib
+import json
 from pathlib import Path
 import re
 import shlex
 import shutil
 import tempfile
+from threading import Lock
 
 from . import gradle_adapter
 from .test_runner import Runner
 
 
-# A Gradle client -D option alone does not reach the forked test worker.
+# The daemon acknowledges the same marker that every JVM reads, including children.
 INIT = """allprojects {
     tasks.withType(Test).configureEach {
         def fault = System.getProperty("tq.fault", "")
-        systemProperty "tq.fault", fault
+        def switches = new File(System.getProperty("tq.switchDir"))
         doFirst {
-            if (systemProperties["tq.fault"] != fault) {
-                throw new GradleException("tq.fault was overridden")
+            if (switches.list()?.toList() != (fault ? [fault] : [])) {
+                throw new GradleException("Unexpected active tq fault")
             }
             logger.lifecycle("tq.fault=" + fault)
         }
@@ -27,7 +29,7 @@ INIT = """allprojects {
 """
 
 
-def guard(source, candidates):
+def guard(source, candidates, switches):
     """Replace each method once. Each arm starts from the same unmodified bytes."""
     from .ast_grep import offset, query
     from .ast_grep_jvm import body_of, parse_syntax
@@ -90,8 +92,11 @@ def guard(source, candidates):
             return b"return (\n" + content + b"\n)" if expression else content
 
         for key, variant in variants:
-            prop = 'java.lang.System.getProperty("tq.fault")'
-            check = f'"{key}".equals({prop})' if java else f'{prop} == "{key}"'
+            marker = json.dumps(str(switches / key), ensure_ascii=False)
+            if not java:
+                marker = marker.replace("$", r"\$")
+            check = (f"new java.io.File({marker}).isFile()" if java
+                     else f"java.io.File({marker}).isFile")
             add(f" if ({check}) {{\n".encode())
             first = line
             add(arm(variant))
@@ -111,6 +116,8 @@ class Batch:
     def __init__(self, base, temp, command, path, selector, environment, compile_task):
         self.base = base
         self.directory = Path(tempfile.mkdtemp(dir=temp, prefix="guarded-"))
+        self.switches = Path(tempfile.mkdtemp(dir=temp, prefix="switches-")).resolve()
+        self.lock = Lock()
         self.command = command
         self.path = path
         self.selector = selector
@@ -135,7 +142,7 @@ class Batch:
                 source = (self.base / path).read_bytes().decode()
                 active = [c for c in candidates if c["id"] not in self.refused]
                 if active:
-                    source, lines, refused = guard(source, active)
+                    source, lines, refused = guard(source, active, self.switches)
                     self.refused.update(refused)
                     locations.update({(str(self.directory / path), n): key for n, key in lines.items()})
                 (self.directory / path).write_bytes(source.encode())
@@ -159,9 +166,20 @@ class Batch:
             self.refused.update(dict.fromkeys(rejected, "compiler rejected guarded arm"))
 
     def run(self, path, selector, key="", *, report=None):
-        template = [*shlex.split(self.command), f"--init-script={self.script}", f"-Dtq.fault={key}"]
-        return Runner(shlex.join(template)).run(self.directory, path, selector, compiled=True,
-                                                baseline=not key, report=report, fault=key)
+        template = [*shlex.split(self.command), f"--init-script={self.script}",
+                    f"-Dtq.switchDir={self.switches}", f"-Dtq.fault={key}"]
+        # Hold the marker across the entire invocation, including XML verification.
+        # The Gradle report lock alone would allow another worker to switch it first.
+        with self.lock:
+            marker = self.switches / key
+            if key:
+                marker.touch(exist_ok=False)
+            try:
+                return Runner(shlex.join(template)).run(self.directory, path, selector, compiled=True,
+                                                       baseline=not key, report=report, fault=key)
+            finally:
+                if key:
+                    marker.unlink()
 
 
 def materialize(base, temp, environment, *, patch=None, pin=None):
