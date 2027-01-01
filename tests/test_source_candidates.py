@@ -146,6 +146,30 @@ class ScriptTests(TqCase):
         self.assertTrue(row["derived"]["baseline"]["isolated"])
         self.assertEqual({m["path"] for m in row["derived"]["mutants"]}, {"tools/proof"})
 
+    def test_same_named_helper_cannot_earn_the_selected_test_a_kill(self):
+        self.git("init", "-q")
+        self.write("tools/proof", "#!/usr/bin/env python3\ndef ok(n):\n    return n >= 2\n")
+        self.write("tools/test_proof.py", """
+            from pathlib import Path
+            import runpy
+            import unittest
+            proof = runpy.run_path(str(Path(__file__).with_name("proof")))
+            class Helper(unittest.TestCase):
+                def test_ok(self, result):
+                    self.assertTrue(result)
+            class T(unittest.TestCase):
+                # catches: off by one at the boundary
+                def test_ok(self):
+                    Helper().test_ok(proof['ok'](2))
+        """)
+        self.commit("Delegate to a same-named method in another class")
+        row, = catches.run(self.repo, False, None)
+        self.assertEqual(row["test"], "tools.test_proof.T.test_ok")
+        self.assertEqual(row["derived"]["baseline"]["outcome"], "pass")
+        self.assertEqual(row["derived"]["assertion_kills"], 0)
+        self.assertEqual(row["derived"]["execution_errors"], 1)
+        self.assertEqual(row["status"], "inconclusive")
+
     def test_script_exception_is_not_a_kill(self):
         row = self.run_script(check="proof['ok'](2) or 1/0")
         self.assertEqual(row["status"], "inconclusive", row)
@@ -155,6 +179,31 @@ class ScriptTests(TqCase):
         row = self.run_script(check="self.skipTest(str(proof['ok'](2)))")
         self.assertEqual(row["status"], "inconclusive", row)
         self.assertEqual(row["derived"]["attempted"], 0)
+
+    def test_nested_comparison_edit_preserves_both_operands(self):
+        import ast
+        from tq_rules.script_mutants import plan
+
+        expression = '(was == "Storing") != (action == "revoke")'
+        source = '#!/usr/bin/env python3\ndef ok(was, action):\n    return ' + expression + '\n'
+        self.write("tools/proof", source)
+        path = Path("tools/test_proof.py")
+        self.write(path, """
+            proof = runpy.run_path(str(Path(__file__).with_name("proof")))
+            class T:
+                def test_ok(self):
+                    assert proof['ok']("Storing", "fail")
+        """)
+        rows = plan(self.repo, path, "tools.test_proof.T.test_ok", 4)["mutants"]
+        self.assertEqual(len(rows), 3)
+        expected = '(was == "Storing") == (action == "revoke")'
+        changed = []
+        for row in rows:
+            edited = source[:row["start"]] + row["after"] + source[row["end"]:]
+            value = ast.parse(edited).body[0].body[0].value
+            self.assertEqual(len(value.ops), 1, edited)
+            changed.append(ast.dump(value))
+        self.assertIn(ast.dump(ast.parse(expected, mode="eval").body), changed)
 
     def test_cover_distinct_conditions_before_mutating_a_site_twice(self):
         row = self.run_script(body="""if n < 1: return False
