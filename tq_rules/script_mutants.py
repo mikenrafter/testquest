@@ -57,12 +57,14 @@ def selected_keys(tree, selector):
 
 
 def faults(fn):
-    swaps = {ast.GtE: ">", ast.LtE: "<", ast.Gt: ">=", ast.Lt: "<=", ast.Eq: "!=", ast.NotEq: "=="}
+    swaps = {ast.GtE: ast.Gt, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.Lt: ast.LtE,
+             ast.Eq: ast.NotEq, ast.NotEq: ast.Eq}
     nodes = list(ast.walk(fn))
     for node in nodes:
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in swaps:
-            op = swaps[type(node.ops[0])]
-            yield node, f"({ast.unparse(node.left)} {op} {ast.unparse(node.comparators[0])})", "comparison-boundary"
+            op = swaps[type(node.ops[0])]()
+            edited = ast.Compare(left=node.left, ops=[op], comparators=node.comparators)
+            yield node, f"({ast.unparse(edited)})", "comparison-boundary"
     conditions = [n.test for n in nodes if isinstance(n, ast.If)]
     # Exercise a separate classifier (such as a matching map entry) before
     # spending a second slot on a comparison we already changed.
