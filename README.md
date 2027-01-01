@@ -241,6 +241,9 @@ outcomes. Several notes on one test share that object.
 - `caught-crash` means the named test crashed through the changed line.
   The JSON counts `crash_kills` and `assertion_kills` separately. If different
   edits trigger both kinds of failure, the note is `red`.
+- `caught-crash-handoff` means the named test crashed in a wait for a task
+  that leads back to the changed line. The reason names the rule that joined
+  them, and the JSON counts `handoff_kills`.
 - `green` means at least one fault ran, every executed fault survived, and
   no source, build or test error left a result unresolved.
 - `inconclusive` means no fault was caught and either none ran or some
@@ -264,6 +267,24 @@ or file facade, and source filename. If two paths fit, or an inline call
 moves the frame to a different line, the crash stays inconclusive. A timeout
 needs a thread dump in the named test's JUnit failure. A runner timeout
 without that evidence reports `timeout, no frame on the changed line`.
+
+When a Kotlin fault crashes without such a stack, `tq` runs the test a second
+time with a Java agent that records where tasks were handed off. It covers
+`Thread.start`, `Executor.execute`, `ExecutorService.submit`, the
+`CompletableFuture` async calls and coroutine dispatch. A handoff counts when
+the crash came from `Future.get`, `CompletableFuture.join`, or `single()` on
+the list which that wait returned, and one of these rules holds:
+
+- `submitted-at-edit`: the changed line is on the stack that submitted the
+  task, or on the stack that submitted one of its parents.
+- `ran-at-edit`: the awaited task itself ran the changed line.
+
+The second run must repeat the crash, and it never decides any other verdict.
+The isolated clean run is still required. Without a join the crash stays
+inconclusive, and the reason says where the changed line ran. Other waits,
+such as `BlockingQueue.poll`, are not traced. Neither is a fault which
+prevents a handoff, because then there is no task to record. Tracing needs
+Java 17 or later and a JDK that still contains `jdk.internal.org.objectweb.asm`.
 
 An assertion catch requires a written assertion in the named test. Kotlin `runTest`
 continuation frames count when their owner names the selected method and their

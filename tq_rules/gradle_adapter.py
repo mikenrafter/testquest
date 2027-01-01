@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 
 from . import catches
@@ -282,8 +283,39 @@ def failed_compilation(result, module):
             and any(compiler_diagnostic(line) for line in lines))
 
 
-def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
-        compile_task=None, controls=(), candidate=None):
+def run(argv, directory, path, selector, environment, *, compiled=False, report=None, candidate=None,
+        **options):
+    """Run one test. Trace a second run only when a fault crashed without the changed line on its stack."""
+    from . import handoffs
+
+    report = {} if report is None else report
+    outcome, reason = run_once(argv, directory, path, selector, environment, compiled=compiled, report=report,
+                               candidate=candidate, **options)
+    kind, _ = report.pop("unattributed_crash", (None, None))
+    if not kind or Path(candidate["path"]).suffix != ".kt":
+        return outcome, reason
+    try:
+        trace = handoffs.instrument(argv, environment, candidate)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        return outcome, f"Handoff tracing unavailable ({error}). {reason}"
+    traced = {}
+    second, detail = run_once(trace.argv, directory, path, selector, environment, compiled=compiled, report=traced,
+                              candidate=candidate, **options)
+    traced_kind, detail = traced.get("unattributed_crash", (None, detail))
+    if traced_kind != kind:
+        return outcome, f"Traced run did not repeat the crash ({traced_kind or second}: {detail[:500]}). {reason}"
+    root = Path(directory).resolve()
+    joined = handoffs.join(detail, trace.token, exception_stacks(detail),
+                           lambda frame: selected_frame(frame, Path(path), selector),
+                           lambda frame: changed_frame(root, candidate, frame), source_frames)
+    if joined:
+        report["handoff"] = joined
+        return "caught-crash-handoff", handoffs.without_markers(detail, trace.token)
+    return outcome, f"Handoff trace: {trace.cause()}. {reason}"
+
+
+def run_once(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
+             compile_task=None, controls=(), candidate=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -376,7 +408,10 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
             kind = failure.get("type", "")
             if kind not in ASSERTIONS:
                 if candidate and kind and "Assertion" not in kind:
-                    return crash_result(directory, path, selector, candidate, kind, detail)
+                    outcome, reason = crash_result(directory, path, selector, candidate, kind, detail)
+                    if outcome == "error" and report is not None:
+                        report["unattributed_crash"] = kind, detail
+                    return outcome, reason
                 return "error", f"Gradle named test failed without an assertion: {failure.get('type')}. {detail}"
             frames = [frame for frame in source_frames(detail) if not frame[0].startswith(FRAMEWORKS)]
             if not frames:

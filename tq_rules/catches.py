@@ -293,7 +293,7 @@ def source_evidence(manifest, selector, source_commit, source_tree):
                 source_tree=source_tree, selector=selector,
                 baseline=dict(outcome="not-run", detail=""), attempted=0,
                 compile=dict(passed=0, rejected=0, errors=0), executed=0,
-                assertion_kills=0, crash_kills=0, survivors=0, execution_errors=0, mutants=[])
+                assertion_kills=0, crash_kills=0, handoff_kills=0, survivors=0, execution_errors=0, mutants=[])
 
 
 def script_replay(base, path, selector, manifest, environment, source_commit, source_tree, emit, classifier):
@@ -406,7 +406,7 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     def execute(candidate):
         directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
         mutant = replay_candidate(directory, candidate, selector, run_edit)
-        if clean is None and mutant["outcome"] in {"assertion", "caught-crash"}:
+        if clean is None and mutant["outcome"] in {"assertion", "caught-crash", "caught-crash-handoff"}:
             # Verify before streaming. A sibling in the batch may have prepared
             # JVM state that the named test cannot reproduce on its own.
             with cache.control_lock:
@@ -480,7 +480,8 @@ def baseline_failure(evidence):
 def summarize(evidence, mutants):
     evidence["mutants"] = mutants
     evidence["attempted"] = len(mutants)
-    counters = {"pass": "survivors", "assertion": "assertion_kills", "caught-crash": "crash_kills"}
+    counters = {"pass": "survivors", "assertion": "assertion_kills", "caught-crash": "crash_kills",
+                "caught-crash-handoff": "handoff_kills"}
     for mutant in mutants:
         outcome = mutant["outcome"]
         if outcome in {"compile-rejected", "compile-error"}:
@@ -499,6 +500,10 @@ def summarize(evidence, mutants):
         return "red", "", evidence
     if evidence["crash_kills"]:
         return "caught-crash", "", evidence
+    if evidence["handoff_kills"]:
+        joins = dict.fromkeys(f"{rule}: {m['path']}:{m['line']}" for m in mutants
+                              if m["outcome"] == "caught-crash-handoff" for rule in [m["report"]["handoff"]["rule"]])
+        return "caught-crash-handoff", "; ".join(joins), evidence
     if evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]:
         causes = dict.fromkeys(m["detail"].splitlines()[0] for m in mutants
                                if m["outcome"] in {"error", "compile-error"} and m["detail"])
