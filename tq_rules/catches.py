@@ -237,7 +237,8 @@ class CompilationCache:
         self.locks = {}
         self.results = {}
         self.batches = {}
-        self.passed = {}
+        self.batch_passes = {}
+        self.isolated = {}
 
     def add_control(self, path, selector, command, compile_task):
         from . import gradle_adapter
@@ -255,7 +256,7 @@ class CompilationCache:
 
     def baseline(self, runner, path, selector, task, argv):
         from . import gradle_adapter
-        from .test_runner import Run, runner_environment
+        from .test_runner import runner_environment
 
         key = tuple(runner.template), task
         batch = self.batches.pop(key, [])
@@ -263,10 +264,17 @@ class CompilationCache:
             outcome, _ = gradle_adapter.run(argv, self.control, path, selector, runner_environment(self.control),
                                             compiled=True, baseline=True, controls=batch)
             if outcome == "pass":
-                self.passed[key] = set(batch)
-        if selector in self.passed.get(key, ()):
-            return Run("junit", "pass", "")
-        return runner.run(self.control, path, selector, compiled=True, baseline=True)
+                self.batch_passes[key] = set(batch)
+        if selector in self.batch_passes.get(key, ()):
+            return None  # Safe to try edits, insufficient to credit an assertion.
+        return self.isolated_control(runner, path, selector, task)
+
+    def isolated_control(self, runner, path, selector, task):
+        # The caller holds control_lock across the lookup and the clean Gradle run.
+        key = tuple(runner.template), task, selector
+        if key not in self.isolated:
+            self.isolated[key] = runner.run(self.control, path, selector, compiled=True, baseline=True)
+        return self.isolated[key]
 
     def run(self, command, edit, build):
         key = command, edit
@@ -335,14 +343,24 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             status = "error" if outcome == "rejected" else "inconclusive"
             return status, "Baseline compilation did not pass. " + detail, evidence
         clean = cache.baseline(runner, path, selector, task, argv)
-    evidence["baseline"] = clean.row(selector)
-    if clean.outcome != "pass":
-        status = "error" if clean.outcome in {"failure", "assertion"} else "inconclusive"
-        return status, "Baseline did not pass or could not be attributed. " + clean.detail, evidence
+    if clean is None:
+        evidence["baseline"] = dict(test=selector, classifier="junit", outcome="pass", detail="", isolated=False)
+    else:
+        evidence["baseline"] = dict(clean.row(selector), isolated=True)
+        if clean.outcome != "pass":
+            return baseline_failure(evidence)
 
     def execute(candidate):
         directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
         mutant = replay_candidate(directory, candidate, selector, run_edit)
+        if clean is None and mutant["outcome"] == "assertion":
+            # Verify before streaming. A sibling in the batch may have prepared
+            # JVM state that the named test cannot reproduce on its own.
+            with cache.control_lock:
+                isolated = cache.isolated_control(runner, path, selector, task)
+                evidence["baseline"] = dict(isolated.row(selector), isolated=True)
+            if isolated.outcome != "pass":
+                mutant.update(outcome="error", detail="Isolated baseline did not pass. " + mutant["detail"])
         if emit:
             emit(dict(event="fault", mutant=mutant))
         return mutant
@@ -400,6 +418,12 @@ def replay_candidate(base, candidate, selector, run_edit):
     return mutant
 
 
+def baseline_failure(evidence):
+    baseline = evidence["baseline"]
+    status = "error" if baseline["outcome"] in {"failure", "assertion"} else "inconclusive"
+    return status, "Isolated baseline did not pass or could not be attributed. " + baseline["detail"], evidence
+
+
 def summarize(evidence, mutants):
     evidence["mutants"] = mutants
     evidence["attempted"] = len(mutants)
@@ -415,6 +439,8 @@ def summarize(evidence, mutants):
                 evidence["assertion_kills" if outcome == "assertion" else "survivors"] += 1
             else:
                 evidence["execution_errors"] += 1
+    if evidence["baseline"]["outcome"] != "pass":
+        return baseline_failure(evidence)
     if evidence["assertion_kills"]:
         return "red", "", evidence
     if (evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]):

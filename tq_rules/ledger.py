@@ -350,6 +350,8 @@ def kill(repository, name, worktree, command):
     outcomes = defaultdict(lambda: {"red": set(), "green": set(), "bodies": {}, "provenance": {}})
     for row in rows:
         if row.get("strategy") == "derived-source-v1":
+            if row["derived"]["baseline"]["outcome"] != "pass":
+                continue
             mutants = [(mutant["id"], "red" if mutant["outcome"] == "assertion" else "green",
                         dict(strategy=row["strategy"], note_relation="unverified",
                              operator=row["derived"]["operator_set"] + ":" + mutant["operator"]))
