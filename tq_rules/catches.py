@@ -22,14 +22,44 @@ from .quality_notes import catches_notes, fault_note, notes_by_test
 TIMEOUT = 60
 
 
+def submodules(repository, revision):
+    """Yield (path, commit) for each gitlink the revision pins, or the index pins when revision is None."""
+    listing = (repo.git(repository, "ls-files", "-s", "-z") if revision is None
+               else repo.git(repository, "ls-tree", "-r", "-z", revision))
+    for entry in listing.split(b"\0"):
+        if not entry.startswith(b"160000 "):
+            continue
+        meta, _, name = entry.partition(b"\t")
+        fields = meta.split()
+        commit = fields[1] if revision is None else fields[2]
+        yield Path(os.fsdecode(name)), commit.decode()
+
+
+def has_commit(repository, commit):
+    try:
+        repo.git(repository, "cat-file", "-e", f"{commit}^{{commit}}")
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
 def snapshot(repository, destination, worktree, revision):
+    # A submodule that is not checked out locally stays an empty directory, as git archive leaves it.
+    for relative, commit in submodules(repository, None if worktree else revision):
+        inner = repository / relative
+        if (inner / ".git").exists() and (worktree or has_commit(inner, commit)):
+            (destination / relative).mkdir(parents=True, exist_ok=True)
+            snapshot(inner, destination / relative, worktree, commit)
     if not worktree:
         archive = repo.git(repository, "archive", revision)
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
             files.extractall(destination, filter="data")
         return
 
+    gitlinks = {relative for relative, _ in submodules(repository, None)}
     for relative in repo.tracked(repository):
+        if relative in gitlinks:
+            continue
         source = repository / relative
         if source.parent.resolve() != source.parent:
             raise ValueError(f"Tracked file has a symlinked parent directory: {relative}")
