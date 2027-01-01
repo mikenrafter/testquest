@@ -160,6 +160,70 @@ class ValueTest {
         self.assertEqual((self.repo / self.product).read_bytes(), self.original)
         return rows[0]
 
+    def shared_edit(self, mode):
+        source = (self.repo / self.test_path).read_text().replace("\n}\n", """
+    @Test fun second() {
+        // catches: also observes the same return
+        assertEquals(37, product())
+    }
+}
+""")
+        self.write(str(self.test_path), source)
+        self.write("mode", mode)
+        self.commit("Two selectors reach one source edit")
+
+    def test_shared_edit_reuses_clean_compile_and_rejection_only_within_run(self):
+        self.shared_edit("reject")
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                self.observations.unlink(missing_ok=True)
+                rows = catches.run(self.repo, False, None, parser=parse, jobs=jobs)
+                calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+                self.assertEqual([call["broken"] for call in calls if "--tests" not in call["args"]],
+                                 [False, True])
+                controls = [call["args"][call["args"].index("--tests") + 1]
+                            for call in calls if "--tests" in call["args"] and not call["broken"]]
+                self.assertCountEqual(controls, ["example.ValueTest.value", "example.ValueTest.second"])
+                self.assertEqual(len(calls), 4)
+                mutants = [row["derived"]["mutants"][0] for row in rows]
+                self.assertEqual(sum(m.get("reused_compile", False) for m in mutants), 1)
+                for row, mutant in zip(rows, mutants):
+                    self.assertEqual(mutant["selector"], row["test"])
+                    self.assertEqual(mutant["outcome"], "compile-rejected")
+                    self.assertEqual(row["derived"]["compile"]["rejected"], 1)
+
+    def test_shared_edit_still_executes_both_mutant_tests(self):
+        self.shared_edit("survive")
+        rows = catches.run(self.repo, False, None, parser=parse)
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        self.assertEqual(sum(not c["broken"] and "--tests" not in c["args"] for c in calls), 1)
+        for broken in (False, True):
+            selectors = [c["args"][c["args"].index("--tests") + 1] for c in calls
+                         if c["broken"] == broken and "--tests" in c["args"]]
+            self.assertCountEqual(selectors, ["example.ValueTest.value", "example.ValueTest.second"])
+        self.assertEqual([r["status"] for r in rows], ["green", "green"])
+
+    def test_shared_edit_with_selector_specific_compile_input_is_not_reused(self):
+        self.shared_edit("reject")
+        rows = catches.run(self.repo, False, "./gradlew :app:test -Pcase={test} --tests {test}", parser=parse)
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        self.assertEqual(sum("--tests" not in c["args"] for c in calls), 4)
+        self.assertEqual([r["derived"]["compile"]["rejected"] for r in rows], [1, 1])
+
+    def test_source_mismatch_and_survivor_are_inconclusive(self):
+        from tq_rules import kotlin_mutants
+        selector = "example.ValueTest.value"
+        self.write("mode", "survive")
+        manifest = kotlin_mutants.plan(self.repo, self.test_path, selector)
+        candidate = manifest["mutants"][0]
+        manifest["mutants"].append(dict(candidate, id="mismatch", source_hash="wrong"))
+        status, _, evidence = catches.derived_replay(
+            self.repo, self.test_path, selector, manifest, os.environ.copy())
+        self.assertEqual(status, "inconclusive")
+        self.assertEqual(evidence["survivors"], 1)
+        self.assertEqual(evidence["execution_errors"], 1)
+        self.assertEqual(evidence["mutants"][1]["outcome"], "error")
+
     def test_parallel_faults_use_separate_copies_and_keep_manifest_order(self):
         from threading import Barrier
         from unittest.mock import patch

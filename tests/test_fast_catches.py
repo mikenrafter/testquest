@@ -33,3 +33,9 @@ class FastCatchesTests(TqCase):
         for path in ["missing", "..", "/", "../other"]:
             with self.subTest(path=path), self.assertRaises(ValueError):
                 catches.run(self.repo, False, None, paths=[path])
+
+    def test_help_explains_worker_cost_and_removes_runtime_switch(self):
+        help_text = " ".join(self.tq("catches", "--help").split())
+        self.assertNotIn("--runtime-flags", help_text)
+        self.assertIn("slower", help_text)
+        self.assertIn("small modules", help_text)
