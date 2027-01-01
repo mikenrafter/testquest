@@ -128,6 +128,9 @@ class ValueTest {
                 method = 'other'
             failure = ''
             failing = (broken and mode not in {'survive', 'skipped', 'wrong-test', 'compile-flaky'}) or mode in {'baseline', 'baseline-runtime'}
+            if mode == 'stateful':
+                # The first method initializes state required by the second in this JVM.
+                failing = method == 'second' and args.count('--tests') == 1
             if failing:
                 kind = 'java.lang.IllegalStateException' if mode in {'runtime', 'baseline-runtime'} else 'java.lang.AssertionError'
                 test_lines = Path('app/src/test/kotlin/example/ValueTest.kt').read_text().splitlines()
@@ -256,6 +259,38 @@ class ValueTest {
             self.assertEqual(row["derived"]["baseline"]["test"], row["test"])
             self.assertEqual(row["derived"]["baseline"]["outcome"], "pass")
             self.assertEqual(row["status"], "green")
+
+    def test_batched_control_cannot_credit_an_assertion_that_fails_alone(self):
+        self.shared_edit("stateful")
+        events = []
+        rows = catches.run(self.repo, False, None, parser=parse, emit=events.append)
+        first, second = rows
+        self.assertEqual(first["status"], "green")
+        self.assertEqual(second["status"], "error")
+        self.assertIn("isolated", second["detail"].lower())
+        evidence = second["derived"]
+        self.assertEqual(evidence["baseline"]["outcome"], "failure")
+        self.assertEqual(evidence["assertion_kills"], 0)
+        self.assertEqual(evidence["mutants"][0]["outcome"], "error")
+        faults = [e["mutant"] for e in events if e["event"] == "fault"]
+        self.assertEqual([m["outcome"] for m in faults], ["pass", "error"])
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        self.assertEqual([(c["broken"], c["args"].count("--tests")) for c in calls],
+                         [(False, 0), (False, 2), (True, 1), (True, 1), (False, 1)])
+        self.assertIn(second["test"], calls[-1]["args"])
+
+    def test_parallel_kills_verify_each_batched_selector_once(self):
+        self.shared_edit("assertion")
+        original = "package example\nfun product(): Int = if (true) 37 else 1\n"
+        self.write(str(self.product), original)
+        self.write("product-original.txt", original)
+        self.commit("Two faults on each selector")
+        rows = catches.run(self.repo, False, None, parser=parse, jobs=4, candidate_budget=2)
+        self.assertEqual([r["derived"]["assertion_kills"] for r in rows], [2, 2])
+        calls = [json.loads(line) for line in self.observations.read_text().splitlines()]
+        isolated = [c["args"] for c in calls if not c["broken"] and c["args"].count("--tests") == 1]
+        self.assertCountEqual([args[args.index("--tests") + 1] for args in isolated],
+                              [r["test"] for r in rows])
 
     def test_incomplete_or_failing_batch_rechecks_each_control_individually(self):
         self.shared_edit("batch-missing")
