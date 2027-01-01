@@ -10,6 +10,8 @@ import java.util.function.Supplier;
 public final class Handoff {
     private static final ThreadLocal<Task> active = new ThreadLocal<>();
     private static final Map<Object, Task> tasks = Collections.synchronizedMap(new IdentityHashMap<>());
+    /** Submitted work that has not begun. The tests and the pools keep seeing the very objects that were submitted. */
+    private static final Map<Object, Deque<Task>> handedOff = new IdentityHashMap<>();
     private static final ThreadLocal<Result> result = new ThreadLocal<>();
     private static final String token = System.getProperty("tq.handoff");
     private static final String source = System.getProperty("tq.source");
@@ -47,29 +49,76 @@ public final class Handoff {
         volatile Thread worker;
         volatile boolean started;
 
-        <T> T run(Callable<T> work) throws Exception {
+        volatile boolean isAmbiguous;
+
+        Task begin() {
             Task previous = active.get();
             active.set(this);
             worker = Thread.currentThread();
             started = true;
-            try {
-                return work.call();
-            } finally {
-                worker = null;
-                active.set(previous);
-            }
+            return previous;
         }
 
-        Runnable wrap(Runnable work) {
-            return () -> {
-                try {
-                    run(Executors.callable(work));
-                } catch (RuntimeException | Error failure) {
-                    throw failure;
-                } catch (Exception impossible) {
-                    throw new AssertionError(impossible);
-                }
-            };
+        void end(Task previous) {
+            worker = null;
+            active.set(previous);
+        }
+    }
+
+    private static Task handOff(Object work) {
+        Task task = new Task();
+        synchronized (handedOff) {
+            Deque<Task> waiting = handedOff.computeIfAbsent(work, key -> new ArrayDeque<>());
+            waiting.add(task);
+            // One object submitted again before it ran: nothing tells which submission runs first.
+            if (waiting.size() > 1) for (Task each : waiting) each.isAmbiguous = true;
+        }
+        return task;
+    }
+
+    private static Task begun(Object work) {
+        synchronized (handedOff) {
+            Deque<Task> waiting = handedOff.get(work);
+            if (waiting == null) return null;
+            Task task = waiting.remove();
+            if (waiting.isEmpty()) handedOff.remove(work);
+            return task;
+        }
+    }
+
+    public static void run(Runnable work) {
+        Task task = begun(work);
+        if (task == null) {
+            work.run();
+            return;
+        }
+        Task previous = task.begin();
+        try {
+            work.run();
+        } finally {
+            task.end(previous);
+        }
+    }
+
+    public static Object call(Callable<?> work) throws Exception {
+        Task task = begun(work);
+        if (task == null) return work.call();
+        Task previous = task.begin();
+        try {
+            return work.call();
+        } finally {
+            task.end(previous);
+        }
+    }
+
+    public static Object supply(Supplier<?> work) {
+        Task task = begun(work);
+        if (task == null) return work.get();
+        Task previous = task.begin();
+        try {
+            return work.get();
+        } finally {
+            task.end(previous);
         }
     }
 
@@ -84,13 +133,14 @@ public final class Handoff {
     }
 
     public static Runnable dispatch(Runnable work) {
-        return new Task().wrap(work);
+        handOff(work);
+        return work;
     }
 
     public static void execute(Executor executor, Runnable work) {
-        Task task = new Task();
+        Task task = handOff(work);
         if (work instanceof Future<?>) tasks.put(work, task);
-        executor.execute(task.wrap(work));
+        executor.execute(work);
     }
 
     private static <F extends Future<?>> F track(F future, Task task) {
@@ -99,65 +149,62 @@ public final class Handoff {
     }
 
     public static <T> Future<T> submit(ExecutorService executor, Callable<T> work) {
-        Task task = new Task();
-        return track(executor.submit(() -> task.run(work)), task);
+        Task task = handOff(work);
+        return track(executor.submit(work), task);
     }
 
     public static Future<?> submit(ExecutorService executor, Runnable work) {
-        Task task = new Task();
-        return track(executor.submit(task.wrap(work)), task);
+        Task task = handOff(work);
+        return track(executor.submit(work), task);
     }
 
     public static <T> Future<T> submit(ExecutorService executor, Runnable work, T value) {
-        Task task = new Task();
-        return track(executor.submit(task.wrap(work), value), task);
+        Task task = handOff(work);
+        return track(executor.submit(work, value), task);
     }
 
     public static CompletableFuture<Void> runAsync(Runnable work, Executor executor) {
-        Task task = new Task();
-        return track(CompletableFuture.runAsync(task.wrap(work), executor), task);
+        Task task = handOff(work);
+        return track(CompletableFuture.runAsync(work, executor), task);
     }
 
     public static CompletableFuture<Void> runAsync(Runnable work) {
-        Task task = new Task();
-        return track(CompletableFuture.runAsync(task.wrap(work)), task);
-    }
-
-    private static <T> Supplier<T> wrap(Task task, Supplier<T> work) {
-        return () -> {
-            try {
-                return task.run(work::get);
-            } catch (RuntimeException | Error failure) {
-                throw failure;
-            } catch (Exception impossible) {
-                throw new AssertionError(impossible);
-            }
-        };
+        Task task = handOff(work);
+        return track(CompletableFuture.runAsync(work), task);
     }
 
     public static <T> CompletableFuture<T> supplyAsync(Supplier<T> work, Executor executor) {
-        Task task = new Task();
-        return track(CompletableFuture.supplyAsync(wrap(task, work), executor), task);
+        Task task = handOff(work);
+        return track(CompletableFuture.supplyAsync(work, executor), task);
     }
 
     public static <T> CompletableFuture<T> supplyAsync(Supplier<T> work) {
-        Task task = new Task();
-        return track(CompletableFuture.supplyAsync(wrap(task, work)), task);
+        Task task = handOff(work);
+        return track(CompletableFuture.supplyAsync(work), task);
     }
 
-    private record Result(Object value, Task task) {}
+    /** The list that the last wait on this thread returned. It is consumed while single() takes it straight from there. */
+    private record Result(Object value, Task task, boolean isConsumed) {
+        /** Empty lists are often one shared object, which says nothing about where a list came from. */
+        boolean isOwn() {
+            return value instanceof ArrayList<?> || value instanceof LinkedList<?> || value instanceof CopyOnWriteArrayList<?>;
+        }
+    }
 
-    /**
-     * Remember the list that this wait returned, until the next one. Every empty immutable list is one shared object, so
-     * hand out a new one: otherwise any other empty list would pass for the answer of this task.
-     */
     private static Object returned(Future<?> future, Object value) {
         Task task = tasks.get(future);
-        if (task != null && (value == List.of() || value == Collections.emptyList()
-                || value != null && value.getClass().getName().equals("kotlin.collections.EmptyList")))
-            value = new ArrayList<>();
-        result.set(task != null && value instanceof List<?> ? new Result(value, task) : null);
+        result.set(task != null && value instanceof List<?> ? new Result(value, task, false) : null);
         return value;
+    }
+
+    public static void consumes() {
+        Result last = result.get();
+        if (last != null) result.set(new Result(last.value(), last.task(), true));
+    }
+
+    public static void consumed() {
+        Result last = result.get();
+        if (last != null) result.set(new Result(last.value(), last.task(), false));
     }
 
     public static Object get(Future<?> future) throws Exception {
@@ -190,7 +237,8 @@ public final class Handoff {
     public static void single(Throwable failure, Object receiver) {
         Result wait = result.get();
         result.remove();
-        if (failure instanceof NoSuchElementException && wait != null && receiver == wait.value())
+        if (failure instanceof NoSuchElementException && wait != null && receiver == wait.value()
+                && (wait.isConsumed() || wait.isOwn()))
             link(failure, wait.task());
     }
 
@@ -203,6 +251,7 @@ public final class Handoff {
     // failure in another test cannot provide evidence via a process-wide log.
     private static void link(Throwable failure, Task task) {
         if (task == null || !task.started) return;
+        for (Task each = task; each != null; each = each.parent) if (each.isAmbiguous) return;
         StringBuilder text = new StringBuilder();
         if (failure instanceof TimeoutException) {
             Thread worker = task.worker;

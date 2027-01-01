@@ -1,7 +1,8 @@
 """Trace which task each failed wait was for, in a second run of a fault that crashed.
 
 TraceAgent.java rewrites the call sites and Handoff.java records the tasks. The
-agent wraps tasks, so its run supplies evidence for a crash and never a verdict.
+agent changes timing and stacks, so its run supplies evidence for a crash and
+never a verdict.
 """
 import atexit
 import base64
@@ -34,6 +35,7 @@ def agent(javac):
         raise ValueError("javac failed: " + build.stderr.strip())
     with zipfile.ZipFile(root / "hooks.jar", "w") as hooks, zipfile.ZipFile(root / "agent.jar", "w") as jar:
         jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPremain-Class: tq.trace.TraceAgent\n"
+                     "Can-Retransform-Classes: true\n"
                      "Boot-Class-Path: hooks.jar\n\n")
         for path in root.rglob("*.class"):
             destination = hooks if path.name.startswith("Handoff") else jar

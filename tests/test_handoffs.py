@@ -64,6 +64,9 @@ class Handoffs(TqCase):
                 }
                 fun wrapped(work: Runnable): String {
                     val ok = true
+                    return if (ok || keeps(work)) "same" else "other"
+                }
+                fun keeps(work: Runnable): Boolean {
                     var seen: Runnable? = null
                     val queue = object : ThreadPoolExecutor(1, 1, 1, TimeUnit.SECONDS, LinkedBlockingQueue()) {
                         override fun beforeExecute(thread: Thread, task: Runnable) { seen = task }
@@ -71,8 +74,12 @@ class Handoffs(TqCase):
                     (queue as Executor).execute(work)
                     queue.shutdown()
                     check(queue.awaitTermination(5, TimeUnit.SECONDS))
-                    return if (ok || seen === work) "same" else "other"
+                    return seen === work
                 }
+                val adding = object : ThreadPoolExecutor(1, 1, 1, TimeUnit.SECONDS, LinkedBlockingQueue()) {
+                    override fun <T> submit(work: Callable<T>): Future<T> = super.submit(work)
+                }
+                fun ownPool() = adding.submit(Callable { if (true) listOf(1) else listOf<Int>() })
                 fun coroutine(): Future<List<Int>> {
                     val next = CompletableFuture<Future<List<Int>>>()
                     CoroutineScope(Dispatchers.Default).launch { next.complete(list(true)) }
@@ -104,6 +111,15 @@ class Handoffs(TqCase):
                 @Test fun wrapped() { assertEquals("same", Product.wrapped(Runnable { })) }
                 @Test fun otherEmpty() {
                     if (Product.submit().get().isEmpty()) emptyList<Int>().single()
+                }
+                @Test fun ownPool() { Product.ownPool().get().single() }
+                @Test fun sameAnswer() {
+                    val next = Product.submit()
+                    if (next.get().isEmpty()) (if (next.get() === next.get()) mutableListOf<Int>() else next.get()).single()
+                }
+                @Test fun sameTask() {
+                    val next = Product.submit()
+                    if (next.get().isEmpty()) (if (Product.keeps(Runnable { })) mutableListOf<Int>() else next.get()).single()
                 }
                 @Test fun otherList() {
                     val result = Product.submit().get()
@@ -143,7 +159,7 @@ class Handoffs(TqCase):
     # why: product code starts work through each of these, not only through submit.
     # catches: leaving Executor.execute, either way to start a thread, or coroutine dispatch untraced.
     def test_other_dispatchers(self):
-        for name in ("execute", "thread", "kotlinThread", "coroutine"):
+        for name in ("execute", "thread", "kotlinThread", "coroutine", "ownPool"):
             with self.subTest(name=name):
                 status, _, evidence = self.replay(name)
                 mutant, = evidence["mutants"]
@@ -162,21 +178,24 @@ class Handoffs(TqCase):
         self.assertEqual(mutant["report"]["handoff"]["rule"], "ran-at-edit")
 
     # why: an edit that merely ran before the failure is no proof, and the reader needs the cause.
-    # catches: crediting the test thread's or a parent task's own run of the edit, or comparing the
-    #   shared emptyList() object and so taking any empty list for the task's answer.
+    # catches: crediting the test thread's or a parent task's own run of the edit, comparing the shared
+    #   emptyList() object and so taking any empty list for the task's answer, or handing the test a new
+    #   list or the pool a new task, which sends the traced run down another branch.
     def test_unrelated_wait_and_list(self):
         for name, function, cause in (
                 ("unrelated", None, "the changed line ran outside any handed-off task and handed off none"),
                 ("parent", None, "the failing wait was not waiting for it"),
                 ("otherList", "submit", "the failing wait was not waiting for it"),
-                ("otherEmpty", "submit", "the failing wait was not waiting for it")):
+                ("otherEmpty", "submit", "the failing wait was not waiting for it"),
+                ("sameAnswer", "submit", "the failing wait was not waiting for it"),
+                ("sameTask", "submit", "the failing wait was not waiting for it")):
             with self.subTest(name=name):
                 status, reason, evidence = self.replay(name, function)
                 self.assertEqual(status, "inconclusive", evidence["mutants"][0]["detail"][:1200])
                 self.assertIn(cause, reason)
 
-    # why: the agent wraps tasks, so its own effect must never become an assertion kill.
-    # catches: judging the edit by the traced run. Under the agent this pool sees another Runnable.
+    # why: the agent adds work of its own, so its effect must never become an assertion kill.
+    # catches: judging the edit by a traced run that hands this pool another Runnable.
     def test_ordinary_verdict_is_untraced(self):
         status, _, evidence = self.replay("wrapped")
         self.assertEqual(status, "green", evidence["mutants"][0]["detail"][:1200])
