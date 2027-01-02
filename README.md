@@ -195,8 +195,11 @@ is 600 seconds per invocation. Set `TQ_GRADLE_TIMEOUT` to change it.
 #### JVM fault sets
 
 `tq catches` compiles compatible Kotlin and Java edits together per Gradle
-test task. It compares the emitted class names and enclosing methods with
-the shared clean build before it runs any tests. If a guard changes them,
+test task. Before running tests, it compares the compiler output with the
+shared clean build. The check covers class names, nesting and enclosing
+methods, field and method names, descriptors and access flags. It also
+compares each `invokedynamic` bootstrap method and its arguments, including
+repeated call sites. If a guard changes any of these,
 the edits in that file get separate source builds. The remaining guards
 get one retry. A second mismatch sends those edits to source builds too.
 `guarded_compiles` counts attempts for the batch, excluding the clean build

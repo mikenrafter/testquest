@@ -24,6 +24,46 @@ INIT = """
 initscript {
     dependencies { classpath fileTree(dir: new File(gradle.gradleHomeDir, "lib"), include: "asm-*.jar") }
 }
+// Bootstrap arguments are ordered and typed. A method handle can change even
+// when the surrounding class, declared methods and number of calls all match.
+class TqNames {
+    static Object constant(Object value) {
+        if (value instanceof org.objectweb.asm.Handle) {
+            return ['handle', value.tag, value.owner, value.name, value.desc, value.isInterface()]
+        }
+        if (value instanceof org.objectweb.asm.Type) return ['type', value.descriptor]
+        if (value instanceof org.objectweb.asm.ConstantDynamic) {
+            def args = (0..<value.bootstrapMethodArgumentCount).collect {
+                constant(value.getBootstrapMethodArgument(it))
+            }
+            return ['dynamic', value.name, value.descriptor, constant(value.bootstrapMethod), args]
+        }
+        if (value instanceof Float) return ['float', Float.floatToRawIntBits(value)]
+        if (value instanceof Double) return ['double', Double.doubleToRawLongBits(value)]
+        return [value.getClass().name, value]
+    }
+
+    static List inventory(node) {
+        def entries = []
+        node.innerClasses.each {
+            entries.add(['inner', it.name, it.outerName, it.innerName, it.access])
+        }
+        node.nestMembers?.each { entries.add(['nest', it]) }
+        node.fields.each { entries.add(['field', it.name, it.desc, it.access]) }
+        node.methods.each { method ->
+            entries.add(['method', method.name, method.desc, method.access])
+            for (insn in method.instructions) {
+                if (insn instanceof org.objectweb.asm.tree.InvokeDynamicInsnNode) {
+                    entries.add(['indy', method.name, method.desc, insn.name, insn.desc,
+                        constant(insn.bsm), insn.bsmArgs.collect { constant(it) }])
+                }
+            }
+        }
+        // Sort the records, retaining duplicate sites and altMetafactory flags.
+        return entries.collect { groovy.json.JsonOutput.toJson(it) }.sort()
+    }
+}
+
 gradle.projectsEvaluated {
     if (gradle.parent != null) return
     def dir = new File(System.getProperty('tq.batch'))
@@ -44,7 +84,7 @@ gradle.projectsEvaluated {
             compiler.outputs.files.asFileTree.matching { include '**/*.class' }.each { file ->
                 def node = new org.objectweb.asm.tree.ClassNode()
                 def reader = new org.objectweb.asm.ClassReader(file.bytes)
-                reader.accept(node, reader.SKIP_CODE | reader.SKIP_FRAMES)
+                reader.accept(node, reader.SKIP_FRAMES)
                 def key = compiler.path + ':' + node.name
                 def pkg = node.name.substring(0, node.name.lastIndexOf('/') + 1)
                 def source = node.sourceFile ? compiler.path + ':' + pkg + node.sourceFile : null
@@ -52,11 +92,15 @@ gradle.projectsEvaluated {
                 if (!baseline && plan.helpers.containsKey(name)) {
                     if (source) paths[source] = plan.helpers[name]
                 } else {
-                    classes[key] = [source,
+                    classes.get(key, []).add([source,
                         node.outerClass ? compiler.path + ':' + node.outerClass : null,
-                        node.outerMethod, node.outerMethodDesc]
+                        node.outerMethod, node.outerMethodDesc, node.nestHostClass, node.access,
+                        TqNames.inventory(node)])
                 }
             }
+        }
+        classes.values().each { rows ->
+            if (rows.size() > 1) rows.sort { groovy.json.JsonOutput.toJson(it) }
         }
         if (baseline) {
             clean.text = groovy.json.JsonOutput.toJson(classes)
@@ -68,8 +112,10 @@ gradle.projectsEvaluated {
         (originalClasses.keySet() + classes.keySet()).each { key ->
             if (originalClasses[key] == classes[key]) return
             def files = [originalClasses, classes].collectMany { inventory ->
-                def row = inventory[key]
-                row ? [row[0], row[1] ? inventory[row[1]]?.getAt(0) : null] : []
+                (inventory[key] ?: []).collectMany { row ->
+                    def outer = row[1] ? inventory[row[1]] : null
+                    [row[0]] + (outer ?: []).collect { it[0] }
+                }
             }.findResults { it ? paths[it] : null }
             changed.addAll(files ?: sources)
         }
