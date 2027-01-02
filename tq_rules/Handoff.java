@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 /** Loaded by the bootstrap loader so Gradle's isolated test loaders share the same task identities. */
@@ -30,6 +31,148 @@ public final class Handoff {
         }
     }
 
+    private static final AtomicInteger numbers = new AtomicInteger();
+    private static final Map<Object, Source> sources = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    /** A queue or future that project code created, and what its queue still holds. */
+    private static final class Source {
+        final int id = numbers.incrementAndGet();
+        final Map<Integer, Object> held = new LinkedHashMap<>();
+
+        synchronized int offer(Object item) {
+            int number = numbers.incrementAndGet();
+            held.put(number, item);
+            return number;
+        }
+
+        synchronized void withdraw(int number) {
+            held.remove(number);
+        }
+
+        /** The number of the oldest offer of this very object, or -1 if no traced call offered it. */
+        synchronized int take(Object item) {
+            for (Map.Entry<Integer, Object> each : held.entrySet())
+                if (each.getValue() == item) {
+                    held.remove(each.getKey());
+                    return each.getKey();
+                }
+            return -1;
+        }
+    }
+
+    /** One line per event, in order. handoffs.py reads them as {@code Events} and compares two runs. */
+    private static synchronized void event(Object... fields) {
+        StringJoiner row = new StringJoiner("\t", "", "\n");
+        for (Object field : fields)
+            if (field instanceof StackTraceElement[] stack) {
+                StringJoiner frames = new StringJoiner("|");
+                for (StackTraceElement frame : stack) frames.add(frame.toString());
+                row.add(frames.toString());
+            } else row.add(String.valueOf(field));
+        try {
+            Files.writeString(Path.of(System.getProperty("tq.notes")), row.toString(),
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (java.io.IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+        }
+    }
+
+    private static StackTraceElement[] here() {
+        return Thread.currentThread().getStackTrace();
+    }
+
+    private static int currentTask() {
+        Task task = current();
+        return task == null ? 0 : task.id;
+    }
+
+    public static void created(Object source) {
+        Source made = new Source();
+        sources.put(source, made);
+        event("source", made.id, source instanceof Future<?> ? "future" : "queue", here());
+    }
+
+    private interface Offer {
+        boolean make() throws InterruptedException;
+    }
+
+    private static boolean offer(Object queue, Object item, Offer offer) throws InterruptedException {
+        Source source = sources.get(queue);
+        if (source == null) return offer.make();
+        int number = source.offer(item);
+        event("offer", source.id, number, currentTask(), here());
+        boolean isTaken = false;
+        try {
+            return isTaken = offer.make();
+        } finally {
+            if (!isTaken) {
+                source.withdraw(number);
+                event("refused", source.id, number);
+            }
+        }
+    }
+
+    public static boolean add(Collection<Object> queue, Object item) {
+        if (!sources.containsKey(queue)) return queue.add(item);
+        try {
+            return offer(queue, item, () -> queue.add(item));
+        } catch (InterruptedException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    public static boolean offer(BlockingQueue<Object> queue, Object item) {
+        try {
+            return offer(queue, item, () -> queue.offer(item));
+        } catch (InterruptedException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    public static boolean offer(BlockingQueue<Object> queue, Object item, long duration, TimeUnit unit)
+            throws InterruptedException {
+        return offer(queue, item, () -> queue.offer(item, duration, unit));
+    }
+
+    public static void put(BlockingQueue<Object> queue, Object item) throws InterruptedException {
+        offer(queue, item, () -> {
+            queue.put(item);
+            return true;
+        });
+    }
+
+    public static boolean complete(CompletableFuture<Object> future, Object value) {
+        Source source = sources.get(future);
+        if (source != null) event("complete", source.id, currentTask(), here());
+        return future.complete(value);
+    }
+
+    /** A wait that never ends leaves no read, so record it before it blocks. */
+    private static int waiting(Object from) {
+        Source source = sources.get(from);
+        if (source == null) return 0;
+        int number = numbers.incrementAndGet();
+        event("wait", number, source.id, Thread.currentThread().getId(), here());
+        return number;
+    }
+
+    private static Object read(int wait, Object queue, Object item) {
+        if (wait != 0) event("read", wait, item == null ? 0 : sources.get(queue).take(item));
+        return item;
+    }
+
+    public static Object poll(BlockingQueue<?> queue) {
+        return read(waiting(queue), queue, queue.poll());
+    }
+
+    public static Object poll(BlockingQueue<?> queue, long duration, TimeUnit unit) throws InterruptedException {
+        return read(waiting(queue), queue, queue.poll(duration, unit));
+    }
+
+    public static Object take(BlockingQueue<?> queue) throws InterruptedException {
+        return read(waiting(queue), queue, queue.take());
+    }
+
     private static boolean atEdit(StackTraceElement[] stack) {
         for (StackTraceElement frame : stack)
             if (frame.getLineNumber() == line && source.equals(frame.getFileName())) return true;
@@ -42,7 +185,12 @@ public final class Handoff {
     }
 
     private static final class Task {
-        Task() { if (atEdit(submit)) note("submitted"); }
+        Task() {
+            if (atEdit(submit)) note("submitted");
+            event("task", id, parent == null ? 0 : parent.id, submit);
+        }
+
+        final int id = numbers.incrementAndGet();
         final Task parent = current();
         final StackTraceElement[] submit = Thread.currentThread().getStackTrace();
         volatile StackTraceElement[] hit;
@@ -184,32 +332,34 @@ public final class Handoff {
     }
 
     /** The list that the last wait on this thread returned. It is consumed while single() takes it straight from there. */
-    private record Result(Object value, Task task, boolean isConsumed) {
+    private record Result(Object value, Task task, int waitNumber, boolean isConsumed) {
         /** Empty lists are often one shared object, which says nothing about where a list came from. */
         boolean isOwn() {
             return value instanceof ArrayList<?> || value instanceof LinkedList<?> || value instanceof CopyOnWriteArrayList<?>;
         }
     }
 
-    private static Object returned(Future<?> future, Object value) {
+    private static Object returned(Future<?> future, int wait, Object value) {
         Task task = tasks.get(future);
-        result.set(task != null && value instanceof List<?> ? new Result(value, task, false) : null);
+        if (wait != 0) event("read", wait, 1);
+        result.set((task != null || wait != 0) && value instanceof List<?> ? new Result(value, task, wait, false) : null);
         return value;
     }
 
     public static void consumes() {
         Result last = result.get();
-        if (last != null) result.set(new Result(last.value(), last.task(), true));
+        if (last != null) result.set(new Result(last.value(), last.task(), last.waitNumber(), true));
     }
 
     public static void consumed() {
         Result last = result.get();
-        if (last != null) result.set(new Result(last.value(), last.task(), false));
+        if (last != null) result.set(new Result(last.value(), last.task(), last.waitNumber(), false));
     }
 
     public static Object get(Future<?> future) throws Exception {
+        int wait = waiting(future);
         try {
-            return returned(future, future.get());
+            return returned(future, wait, future.get());
         } catch (ExecutionException failure) {
             link(failure, tasks.get(future));
             throw failure;
@@ -217,8 +367,9 @@ public final class Handoff {
     }
 
     public static Object get(Future<?> future, long duration, TimeUnit unit) throws Exception {
+        int wait = waiting(future);
         try {
-            return returned(future, future.get(duration, unit));
+            return returned(future, wait, future.get(duration, unit));
         } catch (ExecutionException | TimeoutException failure) {
             link(failure, tasks.get(future));
             throw failure;
@@ -226,8 +377,9 @@ public final class Handoff {
     }
 
     public static Object join(CompletableFuture<?> future) {
+        int wait = waiting(future);
         try {
-            return returned(future, future.join());
+            return returned(future, wait, future.join());
         } catch (CompletionException failure) {
             link(failure, tasks.get(future));
             throw failure;
@@ -238,8 +390,10 @@ public final class Handoff {
         Result wait = result.get();
         result.remove();
         if (failure instanceof NoSuchElementException && wait != null && receiver == wait.value()
-                && (wait.isConsumed() || wait.isOwn()))
+                && (wait.isConsumed() || wait.isOwn())) {
             link(failure, wait.task());
+            if (wait.waitNumber() != 0) event("empty", wait.waitNumber(), failure.getStackTrace());
+        }
     }
 
     private static void frames(StringBuilder text, String section, StackTraceElement[] stack) {

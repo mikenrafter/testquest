@@ -239,6 +239,7 @@ class CompilationCache:
         self.batches = {}
         self.batch_passes = {}
         self.isolated = {}
+        self.clean_traces = {}
 
     def add_control(self, path, selector, command, compile_task):
         from . import gradle_adapter
@@ -275,6 +276,24 @@ class CompilationCache:
         if key not in self.isolated:
             self.isolated[key] = runner.run(self.control, path, selector, compiled=True, baseline=True)
         return self.isolated[key]
+
+    def clean_trace(self, runner, path, selector, task):
+        """Trace the clean test once, whatever number of its faults ask for it. Raise each of them the same error."""
+        from . import gradle_adapter
+        from .test_runner import runner_environment
+
+        key = tuple(runner.template), task, selector
+        with self.control_lock:
+            if key not in self.clean_traces:
+                argv = [part.replace("{test}", selector) for part in runner.template]
+                try:
+                    self.clean_traces[key] = gradle_adapter.trace_clean(argv, self.control, path, selector,
+                                                                        runner_environment(self.control))
+                except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    self.clean_traces[key] = error
+        if isinstance(self.clean_traces[key], Exception):
+            raise self.clean_traces[key]
+        return self.clean_traces[key]
 
     def run(self, command, edit, build):
         key = command, edit
@@ -382,7 +401,8 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             else:
                 gate = task
             result = runner.run(directory, path, selector, compiled=True, report=report,
-                                compile_task=gate, candidate=edit)
+                                compile_task=gate, candidate=edit,
+                                clean_trace=partial(cache.clean_trace, runner, path, selector, task))
             return result.outcome, result.detail
 
         return cache.run(compile_command, edit["id"], build)

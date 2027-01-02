@@ -272,19 +272,29 @@ When a Kotlin fault crashes without such a stack, `tq` runs the test a second
 time with a Java agent that records where tasks were handed off. It covers
 `Thread.start`, `Executor.execute`, `ExecutorService.submit`, the
 `CompletableFuture` async calls and coroutine dispatch. A handoff counts when
-the crash came from `Future.get`, `CompletableFuture.join`, or `single()` on
-the list which that wait returned, and one of these rules holds:
+the crash came from an empty or failed wait, or from `single()` on the empty
+list which a wait returned, and one of these rules holds:
 
 - `submitted-at-edit`: the changed line is on the stack that submitted the
   task, or on the stack that submitted one of its parents.
 - `ran-at-edit`: the awaited task itself ran the changed line.
+- `missing-handoff`: in the clean run, the code that the fault replaced queued
+  the awaited work, and the faulty run never queued it. This rule covers
+  `BlockingQueue.poll` and `take`, and futures that project code creates with
+  `CompletableFuture()`.
+
+For the last rule `tq` also traces the clean test, once for all its faults. It
+matches the awaited queue or future by where it was created, and queued work
+by where it was queued. If either match is ambiguous, or the faulty run hands
+off work from a place where the clean run does not, the crash stays
+inconclusive. The traced runs compile nothing.
 
 The second run must repeat the crash, and it never decides any other verdict.
 The isolated clean run is still required. Without a join the crash stays
-inconclusive, and the reason says where the changed line ran. Other waits,
-such as `BlockingQueue.poll`, are not traced. Neither is a fault which
-prevents a handoff, because then there is no task to record. Tracing needs
-Java 17 or later and a JDK that still contains `jdk.internal.org.objectweb.asm`.
+inconclusive, and the reason says where the changed line ran and which check
+failed. Other waits, such as a latch or a loop that polls a flag, are not
+traced. Tracing needs Java 17 or later and a JDK that still contains
+`jdk.internal.org.objectweb.asm`.
 
 An assertion catch requires a written assertion in the named test. Kotlin `runTest`
 continuation frames count when their owner names the selected method and their

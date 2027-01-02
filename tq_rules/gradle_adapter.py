@@ -284,7 +284,7 @@ def failed_compilation(result, module):
 
 
 def run(argv, directory, path, selector, environment, *, compiled=False, report=None, candidate=None,
-        **options):
+        clean_trace=None, **options):
     """Run one test. Trace a second run only when a fault crashed without the changed line on its stack."""
     from . import handoffs
 
@@ -305,13 +305,45 @@ def run(argv, directory, path, selector, environment, *, compiled=False, report=
     if traced_kind != kind:
         return outcome, f"Traced run did not repeat the crash ({traced_kind or second}: {detail[:500]}). {reason}"
     root = Path(directory).resolve()
-    joined = handoffs.join(detail, trace.token, exception_stacks(detail),
-                           lambda frame: selected_frame(frame, Path(path), selector),
-                           lambda frame: changed_frame(root, candidate, frame), source_frames)
+
+    def is_test(frame):
+        return selected_frame(frame, Path(path), selector)
+
+    def is_edit(frame):
+        return changed_frame(root, candidate, frame)
+
+    def was_edit(frame):
+        last = candidate["line"] + candidate["before"].count("\n")
+        return candidate["line"] <= frame[3] <= last and changed_frame(root, dict(candidate, line=frame[3]), frame)
+
+    joined = handoffs.join(detail, trace.token, exception_stacks(detail), is_test, is_edit, source_frames)
+    cause = trace.cause()
+    if not joined and clean_trace:
+        try:
+            clean = clean_trace()
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            cause += f"; clean trace unavailable ({error})"
+        else:
+            crashes = [frames for frames in exception_stacks(detail)
+                       if any(is_test(frame) for frame in frames if frame)]
+            faulty = handoffs.Events(trace.lines(), source_frames, handoffs.moved_by(candidate))
+            joined, reason_against = handoffs.missing(faulty, clean, crashes, is_edit, was_edit)
+            cause += f"; {reason_against}"
     if joined:
         report["handoff"] = joined
         return "caught-crash-handoff", handoffs.without_markers(detail, trace.token)
-    return outcome, f"Handoff trace: {trace.cause()}. {reason}"
+    return outcome, f"Handoff trace: {cause}. {reason}"
+
+
+def trace_clean(argv, directory, path, selector, environment):
+    """Trace the compiled clean copy. Raise ValueError unless the test passes under the agent too."""
+    from . import handoffs
+
+    trace = handoffs.instrument(argv, environment)
+    outcome, detail = run_once(trace.argv, directory, path, selector, environment, compiled=True, baseline=True)
+    if outcome != "pass":
+        raise ValueError(f"the test ended with {outcome}: {detail[:300]}")
+    return handoffs.Events(trace.lines(), source_frames)
 
 
 def run_once(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,

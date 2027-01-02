@@ -6,6 +6,7 @@ never a verdict.
 """
 import atexit
 import base64
+from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 import os
@@ -32,7 +33,8 @@ def agent(javac):
     build = subprocess.run([javac, "-source", "17", "-target", "17", *EXPORTS, "-d", root, *sources],
                            capture_output=True, text=True, timeout=30)
     if build.returncode:
-        raise ValueError("javac failed: " + build.stderr.strip())
+        errors = [line for line in build.stderr.splitlines() if "error:" in line]
+        raise ValueError("javac failed: " + "; ".join(errors or [build.stderr.strip()]))
     with zipfile.ZipFile(root / "hooks.jar", "w") as hooks, zipfile.ZipFile(root / "agent.jar", "w") as jar:
         jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPremain-Class: tq.trace.TraceAgent\n"
                      "Can-Retransform-Classes: true\n"
@@ -66,9 +68,15 @@ class Trace:
     token: str
     notes: Path
 
+    def lines(self):
+        return self.notes.read_text().splitlines() if self.notes.exists() else []
+
     def cause(self):
         """Say why no wait could be joined to the changed line."""
-        facts = set(self.notes.read_text().split()) if self.notes.exists() else set()
+        facts = {line for line in self.lines() if "\t" not in line}
+        failed = sorted(fact for fact in facts if fact.startswith("failed "))
+        if failed:
+            return f"the agent {failed[0]}"
         if "loaded" not in facts:
             return "the agent saw no code for the changed line"
         facts.remove("loaded")
@@ -82,8 +90,8 @@ class Trace:
                 + ", but the failing wait was not waiting for it")
 
 
-def instrument(argv, environment, candidate):
-    """Return a Trace, or raise ValueError or OSError when this JDK cannot build the agent."""
+def instrument(argv, environment, candidate=None):
+    """Return a Trace of the edit, or of clean code without one, or raise ValueError or OSError when this JDK cannot build the agent."""
     home = environment.get("JAVA_HOME")
     javac = shutil.which("javac", path=str(Path(home) / "bin") if home else environment.get("PATH"))
     if not javac:
@@ -91,8 +99,9 @@ def instrument(argv, environment, candidate):
     init = agent(javac)
     token = uuid.uuid4().hex
     notes = init.parent / token
+    source, line = (Path(candidate["path"]).name, candidate["line"]) if candidate else ("", -1)
     return Trace([argv[0], "--init-script", str(init), f"-Dtq.agent=-javaagent:{init.parent / 'agent.jar'}",
-                  f"-Dtq.source={Path(candidate['path']).name}", f"-Dtq.line={candidate['line']}",
+                  f"-Dtq.source={source}", f"-Dtq.line={line}",
                   f"-Dtq.handoff={token}", f"-Dtq.notes={notes}", *argv[1:]], token, notes)
 
 
@@ -118,3 +127,133 @@ def join(detail, token, stacks, is_test, is_edit, source_frames):
 
 def without_markers(detail, token):
     return re.sub(MARKER % token + r"\n?", "", detail)
+
+
+LIBRARIES = ("java.", "javax.", "jdk.", "sun.", "kotlin.", "kotlinx.", "junit.", "org.junit.", "org.gradle.",
+             "worker.", "tq.trace.")
+
+
+class Events:
+    """The waits of one traced run and the work handed off for them. A wait, offer or task names its stack."""
+
+    def __init__(self, lines, source_frames, moved=lambda frame: frame):
+        self.sources, self.tasks, self.waits, self.offers, self.completions = {}, {}, {}, [], []
+        self.refused = set()
+
+        def stack(text):
+            return list(source_frames("\n".join("at " + frame for frame in text.split("|"))))
+
+        self.place = lambda frames: tuple(
+            (moved(f)[0].rpartition(".")[0], *moved(f)[2:]) for f in frames if not f[0].startswith(LIBRARIES))
+        for index, line in enumerate(line for line in lines if "\t" in line):
+            kind, *fields = line.split("\t")
+            if kind == "source":
+                self.sources[fields[0]] = dict(kind=fields[1], place=self.place(stack(fields[2])))
+            elif kind == "task":
+                self.tasks[fields[0]] = dict(index=index, parent=fields[1], stack=stack(fields[2]))
+            elif kind == "offer":
+                self.offers.append(dict(index=index, source=fields[0], item=fields[1], task=fields[2],
+                                        stack=stack(fields[3])))
+            elif kind == "refused":
+                self.refused.add(fields[0])
+            elif kind == "complete":
+                self.completions.append(dict(index=index, source=fields[0], task=fields[1], stack=stack(fields[2])))
+            elif kind == "wait":
+                self.waits[fields[0]] = dict(source=fields[1], thread=fields[2], stack=stack(fields[3]), item=None,
+                                             end=None)
+            elif kind == "read":
+                self.waits[fields[0]].update(item=fields[1], end=index)
+            elif kind == "empty":
+                self.waits[fields[0]].update(item="0", end=index, stack=stack(fields[1]))
+
+    def chain(self, work):
+        """Each stack that led to this work, up through the tasks that handed it off."""
+        stacks = [work["stack"]]
+        task = self.tasks.get(work.get("task", work.get("parent")))
+        while task:
+            stacks.append(task["stack"])
+            task = self.tasks.get(task["parent"])
+        return stacks
+
+    def reads(self, source):
+        rows = [wait for wait in self.waits.values() if wait["source"] == source and wait["item"] not in {None, "0"}]
+        return sorted(rows, key=lambda wait: wait["end"])
+
+
+def moved_by(candidate):
+    """Map a frame of the faulty copy to its line in the clean source."""
+    last = candidate["line"] + candidate["after"].count("\n")
+    shift = candidate["before"].count("\n") - candidate["after"].count("\n")
+    name = Path(candidate["path"]).name
+
+    def moved(frame):
+        owner, method, filename, number = frame
+        return owner, method, filename, number + shift if filename == name and number > last else number
+    return moved
+
+
+def missing(faulty, clean, crashes, is_edit, was_edit):
+    """Join a crash to work that the changed line handed off in the clean run and nothing did in the faulty one.
+
+    Return (join, None) or (None, why not). The crash must sit in the call path of an empty wait. Its queue or
+    future is the one made in the same place in both runs, where no other was made. A queue's wait number k is
+    its k-th item, so the clean run's first k items hold exactly one that the faulty run never got.
+    """
+    def raw(frames):
+        return tuple(frame for frame in frames if not frame[0].startswith(LIBRARIES))
+
+    def edited(stacks, check):
+        return next((frame for frames in stacks for frame in frames if check(frame)), None)
+
+    crashed = {raw(frame for frame in frames if frame) for frames in crashes}
+    wait = next((wait for wait in reversed(faulty.waits.values()) if raw(wait["stack"]) in crashed), None)
+    if not wait or wait["item"] not in {None, "0"}:
+        return None, "the crash was not in a traced wait"
+    source = wait["source"]
+    made = faulty.sources[source]
+    twins = [[key for key, row in run.sources.items() if row == made] for run in (faulty, clean)]
+    if not made["place"] or any(len(rows) != 1 for rows in twins):
+        return None, "the awaited queue or future has no single match in the clean run"
+    twin = twins[1][0]
+    if source in faulty.refused or twin in clean.refused:
+        return None, "the awaited queue refused an item"
+
+    def before(rows):
+        return [row for row in rows if wait["end"] is None or row["index"] < wait["end"]]
+
+    clean_places = {clean.place(task["stack"]) for task in clean.tasks.values()}
+    tasks = before(faulty.tasks.values())
+    offers = before(row for row in faulty.offers if row["source"] == source)
+    if edited((row["stack"] for row in [*tasks, *offers]), is_edit):
+        return None, "the changed line still handed off work"
+    if any(place and place not in clean_places for place in (faulty.place(task["stack"]) for task in tasks)):
+        return None, "the faulty run handed off work where the clean run did not"
+    if made["kind"] == "queue":
+        read = [row for row in faulty.reads(source) if row["end"] < (wait["end"] or float("inf"))]
+        got = clean.reads(twin)[:len(read) + 1]
+        known = {row["item"]: row for row in clean.offers}
+        if len(got) <= len(read):
+            return None, "the clean run did not fill that wait either"
+        if ({row["item"] for row in read} != {row["item"] for row in offers} or any(r["item"] not in known for r in got)
+                or len({r["thread"] for r in got}) != 1 or any(r["thread"] != wait["thread"] for r in read)):
+            return None, "the awaited queue was also used in ways that are not traced"
+        items = [known[row["item"]] for row in got]
+        places = Counter(faulty.place(row["stack"]) for row in offers)
+        lost = Counter(clean.place(row["stack"]) for row in items)
+        if places - lost:
+            return None, "the faulty run handed off work where the clean run did not"
+        lost = lost - places
+        work = [row for row in items if clean.place(row["stack"]) in lost]
+    else:
+        if any(row["task"] != "0" for row in before(row for row in faulty.completions if row["source"] == source)):
+            return None, "a task of the faulty run completed the awaited future"
+        work = [row for row in clean.completions if row["source"] == twin][:1]
+        if not work or work[0]["task"] == "0":
+            return None, "no traced task of the clean run completed the awaited future"
+    # A completion is not a handoff. The task that made it was handed off.
+    stacks = [clean.chain(row)[made["kind"] == "future":] for row in work]
+    frames = [edited(rows, was_edit) for rows in stacks]
+    if not all(frames):
+        return None, "the clean run queued the awaited work from another line"
+    trace = "\n\n".join("\n".join(f"at {o}.{m}({f}:{n})" for o, m, f, n in raw(rows)) for rows in stacks[0])
+    return dict(rule="missing-handoff", hops=len(stacks[0]), frame=frames[0], trace=trace), None

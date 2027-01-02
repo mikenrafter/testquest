@@ -4,6 +4,7 @@ import java.lang.instrument.*;
 import java.security.ProtectionDomain;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.*;
 import jdk.internal.org.objectweb.asm.*;
 import jdk.internal.org.objectweb.asm.tree.*;
 import static jdk.internal.org.objectweb.asm.Opcodes.*;
@@ -19,7 +20,10 @@ public final class TraceAgent implements ClassFileTransformer {
 
     public static void premain(String options, Instrumentation instrumentation) throws Exception {
         instrumentation.addTransformer(new TraceAgent(), true);
-        // The pools that run the tasks are loaded already, and the agent needs to see where they do.
+        // These run the submitted work. The JVM never shows an agent a class that loads during a transformation,
+        // as one of them could while rewrite() looks at types, so load them all first.
+        for (Class<?> runner : List.of(ThreadPoolExecutor.class, FutureTask.class, Executors.class,
+                CompletableFuture.class, ForkJoinPool.class, ForkJoinTask.class)) runner.getDeclaredClasses();
         for (Class<?> type : instrumentation.getAllLoadedClasses())
             if (type.getName().startsWith("java.util.concurrent.") && instrumentation.isModifiableClass(type))
                 instrumentation.retransformClasses(type);
@@ -69,6 +73,25 @@ public final class TraceAgent implements ClassFileTransformer {
         return true;
     }
 
+    private static boolean isA(String type, String parent) throws ClassNotFoundException {
+        return Class.forName(parent.replace('/', '.'), false, null)
+                .isAssignableFrom(Class.forName(type.replace('/', '.'), false, null));
+    }
+
+    /** Record each queue and future that this class makes. A call to its own super constructor makes none. */
+    private boolean rewriteCreation(InsnList code, MethodInsnNode site, String superName) {
+        if (!site.name.equals("<init>") || !site.owner.startsWith(CONCURRENT) || site.owner.equals(superName)) return false;
+        try {
+            if (!isA(site.owner, CONCURRENT + "BlockingQueue") && !isA(site.owner, CONCURRENT + "CompletableFuture"))
+                return false;
+        } catch (ClassNotFoundException ignored) {
+            return false;
+        }
+        code.insert(site, call("created", "(Ljava/lang/Object;)V"));
+        code.insert(site, new InsnNode(DUP));
+        return true;
+    }
+
     private boolean rewrite(InsnList code, MethodInsnNode site) {
         // A super call must stay one: as a hook it would call the override again, without end.
         if (site.getOpcode() == INVOKESPECIAL) return false;
@@ -83,12 +106,14 @@ public final class TraceAgent implements ClassFileTransformer {
             code.insertBefore(site, call("dispatch", "(Ljava/lang/Runnable;)Ljava/lang/Runnable;"));
             return true;
         }
-        if (!site.owner.startsWith(CONCURRENT)) return false;
+        if (!site.owner.startsWith("java/util/")) return false;
         String receiver = switch (name) {
-            case "submit" -> "ExecutorService";
-            case "execute" -> "Executor";
-            case "get" -> "Future";
-            case "join" -> "CompletableFuture";
+            case "submit" -> CONCURRENT + "ExecutorService";
+            case "execute" -> CONCURRENT + "Executor";
+            case "get" -> CONCURRENT + "Future";
+            case "join", "complete" -> CONCURRENT + "CompletableFuture";
+            case "poll", "take", "offer", "put" -> CONCURRENT + "BlockingQueue";
+            case "add" -> "java/util/Collection";
             case "runAsync", "supplyAsync" -> "";
             default -> null;
         };
@@ -99,12 +124,11 @@ public final class TraceAgent implements ClassFileTransformer {
             if (site.getOpcode() == INVOKESTATIC) return false;
             // In particular, ConcurrentMap.get and AtomicReference.get are not waits.
             try {
-                Class<?> type = Class.forName(site.owner.replace('/', '.'), false, null);
-                if (!Class.forName("java.util.concurrent." + receiver).isAssignableFrom(type)) return false;
+                if (!isA(site.owner, receiver)) return false;
             } catch (ClassNotFoundException ignored) {
                 return false;
             }
-            desc = "(L" + CONCURRENT + receiver + ";" + desc.substring(1);
+            desc = "(L" + receiver + ";" + desc.substring(1);
         }
         if (!bridges.contains(name + desc)) return false;
         code.set(site, call(name, desc));
@@ -121,8 +145,18 @@ public final class TraceAgent implements ClassFileTransformer {
         }
     }
 
+    /** The JVM drops what a transformer throws and runs the class untraced, so say it in the notes. */
     public byte[] transform(ClassLoader loader, String name, Class<?> redefining,
                             ProtectionDomain domain, byte[] bytes) {
+        try {
+            return trace(loader, name, domain, bytes);
+        } catch (RuntimeException | LinkageError failure) {
+            Handoff.note("failed " + name + ": " + failure);
+            return null;
+        }
+    }
+
+    private byte[] trace(ClassLoader loader, String name, ProtectionDomain domain, byte[] bytes) {
         if (name == null || name.startsWith("tq/trace/")) return null;
         boolean jdk = name.startsWith(CONCURRENT);
         if (loader == null && !jdk) return null;
@@ -153,6 +187,7 @@ public final class TraceAgent implements ClassFileTransformer {
                 } else if (op instanceof MethodInsnNode site) {
                     boolean isProject = !jdk && !coroutine;
                     modified |= rewriteBegin(code, site) || isProject && rewriteSingle(code, site)
+                            || isProject && rewriteCreation(code, site, type.superName)
                             || (isProject || coroutine && site.name.equals("dispatch")) && rewrite(code, site);
                 }
             }
