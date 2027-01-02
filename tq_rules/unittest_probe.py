@@ -3,13 +3,16 @@ import ast
 import json
 from pathlib import Path
 import sys
+import traceback
 import unittest
 
 
 class Probe(unittest.TestResult):
-    def __init__(self, selector, path):
+    def __init__(self, selector, path, changed):
         super().__init__()
         self.selector, self.path = selector, path
+        self.changed = changed
+        self.crash = None
         self.test_code = None
         self.started = []
         self.passed = []
@@ -30,6 +33,33 @@ class Probe(unittest.TestResult):
 
     def addSuccess(self, test):
         self.passed.append(test.id())
+
+    def addError(self, test, err):
+        if self.changed and not issubclass(err[0], AssertionError):
+            self.crash = self.inspect_crash(err)
+        super().addError(test, err)
+
+    def inspect_crash(self, err):
+        if issubclass(err[0], TimeoutError):
+            return "error", "timeout, no frame on the changed line"
+        trace = "".join(traceback.format_exception(*err))
+        exc, tb = err[1:]
+        if not any(frame.f_code is self.test_code for frame, _ in traceback.walk_tb(tb)):
+            exc = None  # A setup or cleanup crash, whatever caused it.
+        seen = set()
+        while exc is not None and id(exc) not in seen:
+            seen.add(id(exc))
+            if not isinstance(exc, (AssertionError, TimeoutError)):
+                frames = list(traceback.walk_tb(tb))
+                # A helper may catch the exception, so a cause need not reach the test. If it does,
+                # only what the test called counts.
+                start = next((i for i, (frame, _) in enumerate(frames) if frame.f_code is self.test_code), 0)
+                for frame, number in frames[start:]:
+                    if (Path(frame.f_code.co_filename).resolve(), number) == self.changed:
+                        return "caught-crash", trace
+            exc = exc.__cause__ if exc.__cause__ is not None else exc.__context__
+            tb = exc.__traceback__ if exc is not None else None
+        return "error", f"{err[0].__name__}, no frame on the changed line in the named test. {trace}"
 
     def addFailure(self, test, err):
         self.inspect_failure(err)
@@ -59,9 +89,13 @@ class Probe(unittest.TestResult):
                         return
 
     def verdict(self):
-        if (self.started != [self.selector] or self.testsRun != 1 or self.skipped or self.errors
+        if (self.started != [self.selector] or self.testsRun != 1 or self.skipped
                 or self.expectedFailures or self.unexpectedSuccesses):
             return "error", "Missing, skipped, extra or errored unittest. " + str(self.errors[-1:] or self.skipped)
+        if self.errors:
+            if len(self.errors) == 1 and self.crash and not self.failures and not self.passed:
+                return self.crash
+            return "error", "Errored unittest. " + str(self.errors[-1:])
         if self.failures and len(self.assertions) == len(self.failures):
             return "assertion", f"{self.path.name} assertions at {self.assertions}"
         if self.passed == [self.selector] and not self.failures:
@@ -69,9 +103,51 @@ class Probe(unittest.TestResult):
         return "error", "Unattributed unittest failure or incomplete result."
 
 
+class PytestProbe:
+    """Read pytest's structured reports before terminal formatting drops frames."""
+
+    def __init__(self, result, nodeid):
+        self.result, self.nodeid = result, nodeid
+        self.reports = []
+        self.error = None
+
+    def pytest_runtest_makereport(self, item, call):
+        if call.when == "call" and item.nodeid == self.nodeid and call.excinfo:
+            code = getattr(item.obj, "__code__", None)
+            if code and Path(code.co_filename).resolve() == self.result.path:
+                self.result.test_code = code
+                exc = call.excinfo.value
+                self.error = (type(exc), exc, exc.__traceback__)
+
+    def pytest_runtest_logreport(self, report):
+        self.reports.append((report.nodeid, report.when, report.outcome))
+
+    def run(self):
+        import pytest
+        status = pytest.main([self.nodeid], plugins=[self])
+        expected = [(self.nodeid, phase, "passed") for phase in ("setup", "call", "teardown")]
+        if status == 0 and self.reports == expected:
+            return "pass", ""
+        expected[1] = (self.nodeid, "call", "failed")
+        if status != 1 or self.reports != expected or not self.error:
+            return "error", "Missing, skipped, extra or errored pytest result. " + str(self.reports)
+        if issubclass(self.error[0], AssertionError):
+            self.result.inspect_failure(self.error)
+            if self.result.assertions:
+                return "assertion", f"{self.result.path.name} assertions at {self.result.assertions}"
+        elif self.result.changed:
+            return self.result.inspect_crash(self.error)
+        return "error", "".join(traceback.format_exception(*self.error))
+
+
 if __name__ == "__main__":
-    selector, path = sys.argv[1:]
+    classifier, selector, path, *edit = sys.argv[1:]
     sys.path.insert(0, str(Path.cwd()))
-    result = Probe(selector, Path(path).resolve())
-    unittest.defaultTestLoader.loadTestsFromName(selector).run(result)
-    print(json.dumps([selector, *result.verdict()]))
+    changed = (Path(edit[0]).resolve(), int(edit[1])) if edit else None
+    result = Probe(selector, Path(path).resolve(), changed)
+    if classifier == "pytest":
+        verdict = PytestProbe(result, "::".join([path, *selector.split(".")[-2:]])).run()
+    else:
+        unittest.defaultTestLoader.loadTestsFromName(selector).run(result)
+        verdict = result.verdict()
+    print(json.dumps([selector, *verdict]))

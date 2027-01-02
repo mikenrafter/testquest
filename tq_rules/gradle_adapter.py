@@ -1,9 +1,11 @@
-"""Verify one Gradle test using fresh JUnit XML and a written assertion site."""
+"""Verify one Gradle test using fresh JUnit XML and source frames."""
 import fcntl
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 
 from . import catches
@@ -33,6 +35,92 @@ def source_frames(detail):
         filename, colon, number = location.rpartition(":")
         if opening and dot and colon and number.isdecimal():
             yield owner.rpartition("/")[2], method, filename, int(number)
+
+
+def selected_frame(frame, path, selector):
+    owner, function, filename, _ = frame
+    class_name, method = selector.rsplit(".", 1)
+    prefix = class_name + "$" + method + "$"
+    direct = owner == class_name and function == method
+    continuation = (function == "invokeSuspend" and owner.startswith(prefix)
+                    and all(part.isdecimal() for part in owner[len(prefix):].split("$")))
+    return filename == path.name and (direct or continuation)
+
+
+def changed_frame(directory, candidate, frame):
+    """Resolve JVM SourceFile + owner to one Kotlin path, never a basename alone."""
+    from .kotlin_mutants import source_file
+
+    owner, _, filename, number = frame
+    source = directory / candidate["path"]
+    if source.suffix != ".kt" or filename != source.name or number != candidate["line"]:
+        return False
+    package, _, klass = owner.rpartition(".")
+    try:
+        matches = [p for p in directory.rglob(source.name)
+                   if p.is_file() and source_file(directory, p, directory).package == package]
+    except (OSError, ValueError):
+        return False
+    if matches != [source]:
+        return False
+    # Kotlin emits a file facade for top-level functions and $ suffixes for
+    # nested classes, lambdas and coroutine continuations.
+    target = candidate["target"].removeprefix(package + ".")
+    enclosing = target.rpartition(".")[0].replace(".", "$")
+    facade = re.search(r'(?m)^\s*@file:\s*(?:kotlin\.jvm\.)?JvmName\s*\(\s*"([^"]+)"\s*\)',
+                       source.read_text(encoding="utf-8"))
+    expected = enclosing or (facade[1] if facade else source.stem[:1].upper() + source.stem[1:] + "Kt")
+    return klass == expected or klass.startswith(expected + "$")
+
+
+def exception_stacks(detail):
+    """Expand Java's shared tails against the parent, never a preceding sibling."""
+    frames, parent = [], []
+    levels = [(-1, frames)]
+    for line in detail.splitlines():
+        text = line.strip()
+        if text.startswith('"'):
+            break
+        if text.startswith(("Caused by:", "Suppressed:")):
+            yield frames
+            depth = len(line) - len(line.lstrip())
+            suppressed = text.startswith("Suppressed:")
+            while levels[-1][0] > depth or (suppressed and levels[-1][0] == depth):
+                levels.pop()
+            parent = levels[-1][1]
+            frames = []
+            if suppressed:
+                levels.append((depth, frames))
+            else:
+                levels[-1] = levels[-1][0], frames
+        elif text.startswith("at "):
+            frames.append(next(source_frames(text), None))  # Native frames also count in N.
+        elif shared := re.fullmatch(r"\.\.\. (\d+) more", text):
+            count = int(shared[1])
+            if 0 < count <= len(parent):
+                frames.extend(parent[-count:])
+    yield frames
+
+
+def crash_result(directory, path, selector, candidate, kind, detail):
+    timeout = "timeout" in kind.lower() or "timedout" in kind.lower()
+    reason = "timeout" if timeout else kind
+    # A TimeoutException's own stack is not a sample of the stalled thread.
+    # Only inspect thread stacks included in this exact timeout failure.
+    if timeout:
+        stacks = re.split(r'(?m)^\s*"[^"\n]+"\s+#\d+[^\n]*\n', detail)[1:]
+    else:
+        stacks = [detail]
+    for frames in (chain for stack in stacks for chain in exception_stacks(stack)):
+        matched = False
+        for frame in filter(None, frames):
+            if selected_frame(frame, path, selector):
+                if matched:
+                    return "caught-crash", detail
+                break
+            matched = matched or changed_frame(directory, candidate, frame)
+    location = f"{candidate['path']}:{candidate['line']}"
+    return "error", f"{reason}, no frame on the changed line in the named test ({location}). {detail}"
 
 
 def command(path, task=None):
@@ -195,8 +283,81 @@ def failed_compilation(result, module):
             and any(compiler_diagnostic(line) for line in lines))
 
 
-def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
-        compile_task=None, controls=(), captured=None):
+def run(argv, directory, path, selector, environment, *, compiled=False, report=None, candidate=None,
+        clean_trace=None, **options):
+    """Run one test. Trace a second run only when a fault crashed without the changed line on its stack."""
+    report = {} if report is None else report
+    outcome, reason = run_once(argv, directory, path, selector, environment, compiled=compiled, report=report,
+                               candidate=candidate, **options)
+    kind, _ = report.pop("unattributed_crash", (None, None))
+    if not kind or Path(candidate["path"]).suffix != ".kt":
+        return outcome, reason
+    return trace_crash(argv, directory, path, selector, environment, candidate, report, kind, reason,
+                       clean_trace, compiled=compiled, **options)
+
+
+def trace_crash(argv, directory, path, selector, environment, candidate, report, kind, reason,
+                clean_trace, **options):
+    """Diagnose an off-line crash on the edited source, never on the captured XML."""
+    from . import handoffs
+
+    outcome = "error"
+    try:
+        trace = handoffs.instrument(argv, environment, candidate)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        return outcome, f"Handoff tracing unavailable ({error}). {reason}"
+    traced = {}
+    second, detail = run_once(trace.argv, directory, path, selector, environment, report=traced,
+                              candidate=candidate, **options)
+    traced_kind, detail = traced.get("unattributed_crash", (None, detail))
+    if traced_kind != kind:
+        return outcome, f"Traced run did not repeat the crash ({traced_kind or second}: {detail[:500]}). {reason}"
+    root = Path(directory).resolve()
+
+    def is_test(frame):
+        return selected_frame(frame, Path(path), selector)
+
+    def is_edit(frame):
+        return changed_frame(root, candidate, frame)
+
+    def was_edit(frame):
+        last = candidate["line"] + candidate["before"].count("\n")
+        return candidate["line"] <= frame[3] <= last and changed_frame(root, dict(candidate, line=frame[3]), frame)
+
+    joined = handoffs.join(detail, trace.token, exception_stacks(detail), is_test, is_edit, source_frames)
+    cause = trace.cause()
+    if not joined and clean_trace:
+        try:
+            clean = clean_trace()
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            cause += f"; clean trace unavailable ({error})"
+        else:
+            crashes = [frames for frames in exception_stacks(detail)
+                       if any(is_test(frame) for frame in frames if frame)]
+            faulty = handoffs.Events(trace.lines(), source_frames, handoffs.moved_by(candidate))
+            joined, reason_against = handoffs.missing(faulty, clean, crashes, handoffs.marked_waits(detail, trace.token),
+                                                      is_edit, was_edit)
+            cause += f"; {reason_against}"
+    if joined:
+        # A lead for a person, never a verdict. Only derived_replay can promote it, when asked to.
+        report["handoff"] = joined
+        return outcome, f"trace: {handoffs.DIAGNOSES[joined['rule']]} ({joined['rule']}, not credited). {reason}"
+    return outcome, f"Handoff trace: {cause}. {reason}"
+
+
+def trace_clean(argv, directory, path, selector, environment):
+    """Trace the compiled clean copy. Raise ValueError unless the test passes under the agent too."""
+    from . import handoffs
+
+    trace = handoffs.instrument(argv, environment)
+    outcome, detail = run_once(trace.argv, directory, path, selector, environment, compiled=True, baseline=True)
+    if outcome != "pass":
+        raise ValueError(f"the test ended with {outcome}: {detail[:300]}")
+    return handoffs.Events(trace.lines(), source_frames)
+
+
+def run_once(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
+             compile_task=None, controls=(), candidate=None, captured=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -239,6 +400,8 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
                 result, error = catches.invoke([*argv, rerun, "--no-build-cache"],
                                                directory, environment, timeout=timeout)
                 if result is None:
+                    if candidate and "timed out" in error:
+                        return "error", "timeout, no frame on the changed line. " + error
                     return "error", error
             else:
                 # A batch already ran this selector in a dedicated Test task.
@@ -282,24 +445,28 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
             if baseline and result.returncode == 1 and (failures or errors):
                 return "failure", "\n".join("".join(entry.itertext()).strip() for entry in [*failures, *errors])
             if errors:
-                return "error", "Gradle named test was skipped or errored."
+                if candidate is None or failures or len(errors) != 1 or errors[0].get("type") in ASSERTIONS:
+                    return "error", "Gradle named test was skipped or errored."
+                failures = errors
             if result.returncode == 0 and not failures:
                 return "pass", ""
             if result.returncode != 1 or len(failures) != 1:
                 return "error", f"Gradle exit {result.returncode} disagrees with the named test result."
             failure = failures[0]
             detail = "".join(failure.itertext()).strip()
-            if failure.get("type") not in ASSERTIONS:
+            kind = failure.get("type", "")
+            if kind not in ASSERTIONS:
+                if candidate and kind and "Assertion" not in kind:
+                    outcome, reason = crash_result(directory, path, selector, candidate, kind, detail)
+                    if outcome == "error" and report is not None:
+                        report["unattributed_crash"] = kind, detail
+                    return outcome, reason
                 return "error", f"Gradle named test failed without an assertion: {failure.get('type')}. {detail}"
             frames = [frame for frame in source_frames(detail) if not frame[0].startswith(FRAMEWORKS)]
             if not frames:
                 return "error", "Gradle assertion has no attributable source frame."
-            owner, function, filename, number = frames[0]
-            direct = owner == class_name and function == method
-            continuation = (function == "invokeSuspend" and owner.startswith(class_name + "$" + method + "$")
-                            and all(part.isdecimal() for part in owner[len(class_name + "$" + method + "$"):].split("$")))
-            if (not (direct or continuation) or filename != path.name
-                    or int(number) not in assertion_sites(directory, path, selector)):
+            if (not selected_frame(frames[0], path, selector)
+                    or frames[0][3] not in assertion_sites(directory, path, selector)):
                 return "error", "Gradle failure is not at a written assertion in the selected test. " + detail
             return "assertion", detail
     except (OSError, ValueError, ET.ParseError, IndexError) as error:

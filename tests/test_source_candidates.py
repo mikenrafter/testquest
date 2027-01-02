@@ -1,6 +1,8 @@
 """Candidate paths exercised by Android source checks and host proofs."""
 from pathlib import Path
 import sys
+import importlib.util
+import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_tq import TqCase
@@ -122,9 +124,10 @@ class CandidateTests(TqCase):
 
 class ScriptTests(TqCase):
     def run_script(self, shebang="#!/usr/bin/env python3", check="self.assertTrue(proof['ok'](2))",
-                   body="return n >= 2"):
+                   body="return n >= 2", command=None):
         self.git("init", "-q")
         self.write("tools/proof", shebang + f"\ndef ok(n):\n    {body}\n")
+        check = check.replace("\n", "\n" + " " * 20)
         self.write("tools/test_proof.py", f"""
             from pathlib import Path
             import runpy
@@ -138,7 +141,50 @@ class ScriptTests(TqCase):
                     self.fail()
         """)
         self.commit("Add host proof")
-        return catches.run(self.repo, False, None)[0]
+        return catches.run(self.repo, False, command)[0]
+
+    def wrapped_script(self, cause):
+        row = self.run_script(body="return 1 / (n >= 2)",
+                              check="try:\n    proof['ok'](2)\nexcept ZeroDivisionError as e:\n"
+                                    "    raise RuntimeError('wrapped')" + cause)
+        self.assertEqual(row["status"], "caught-crash", row)
+
+    def test_explicit_script_cause(self):
+        self.wrapped_script(" from e")
+
+    def test_implicit_script_context(self):
+        self.wrapped_script("")
+
+    # why: a helper often turns a product exception into its own, and then only the outer traceback holds the test.
+    # catches: asking each link of the cause or context chain for the test's frame.
+    def test_helper_wraps_the_edited_exception(self):
+        for cause in (" from e", ""):
+            with self.subTest(cause=cause):
+                helper = ("def helper():\n    try:\n        proof['ok'](2)\n    except ZeroDivisionError as e:\n"
+                          "        raise RuntimeError('wrapped')" + cause + "\nhelper()")
+                row = self.run_script(body="return 1 / (n >= 2)", check=helper)
+                self.assertEqual(row["status"], "caught-crash", row)
+
+    # why: a crash in a cleanup is not a crash of the test, even when its cause went through the edit.
+    # catches: looking for the edited line in the chain without asking the outermost traceback for the test.
+    def test_wrapped_crash_in_a_cleanup_is_not_a_catch(self):
+        row = self.run_script(body="return 1 / (n >= 2)", check=(
+            "def cleanup():\n    try:\n        proof['ok'](2)\n    except ZeroDivisionError as e:\n"
+            "        raise RuntimeError('wrapped') from e\nself.addCleanup(cleanup)"))
+        self.assertEqual(row["status"], "inconclusive", row)
+        self.assertIn("no frame on the changed line in the named test", row["detail"])
+
+    def test_crash_inside_the_edited_script(self):
+        row = self.run_script(body="return 1 / (n >= 2)")
+        self.assertEqual(row["status"], "caught-crash", row)
+        self.assertEqual(row["derived"]["crash_kills"], 1)
+        self.assertEqual(row["derived"]["assertion_kills"], 0)
+
+    @unittest.skipUnless(importlib.util.find_spec("pytest"), "requires pytest")
+    def test_pytest_crash_in_script(self):
+        row = self.run_script(body="return 1 / (n >= 2)", command="python3 -m pytest {test}")
+        self.assertEqual(row["status"], "caught-crash", row)
+        self.assertEqual(row["derived"]["baseline"]["classifier"], "pytest")
 
     def test_exact_script_assertion(self):
         row = self.run_script()
@@ -172,6 +218,7 @@ class ScriptTests(TqCase):
 
     def test_script_exception_is_not_a_kill(self):
         row = self.run_script(check="proof['ok'](2) or 1/0")
+        self.assertIn("no frame on the changed line", row["detail"])
         self.assertEqual(row["status"], "inconclusive", row)
         self.assertEqual(row["derived"]["assertion_kills"], 0)
 

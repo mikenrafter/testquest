@@ -68,6 +68,38 @@ class JqwikGradleTests(TqCase):
 
 @unittest.skipUnless(os.environ.get("TQ_KOTLIN_GRADLE"), "set TQ_KOTLIN_GRADLE=1 with Gradle and a JDK on PATH")
 class StatefulGradleTests(TqCase):
+    def test_inline_lambda_crash_at_the_edited_comparison(self):
+        self.git("init", "-q")
+        self.write("settings.gradle", "rootProject.name = 'lambda'")
+        self.write("build.gradle", """
+            plugins { id 'org.jetbrains.kotlin.jvm' version '2.0.21' }
+            repositories { mavenCentral() }
+            dependencies { testImplementation 'junit:junit:4.13.2' }
+        """)
+        self.write("src/main/kotlin/example/Product.kt", """
+            package example
+            fun product(n: Int) {
+                listOf(n).forEach { check(it >= 1) }
+            }
+        """)
+        self.write("src/test/kotlin/example/ValueTest.kt", """
+            package example
+            import org.junit.Test
+            class ValueTest {
+                @Test fun boundary() {
+                    // catches: rejecting the boundary
+                    product(1)
+                }
+            }
+        """)
+        self.commit("Inline a precondition in a Kotlin lambda")
+        row, = catches.run(self.repo, False, "gradle --console=plain --max-workers=2 :test --tests {test}",
+                           parser=parse)
+        self.assertEqual(row["status"], "caught-crash", row)
+        crash, = [m for m in row["derived"]["mutants"] if m["outcome"] == "caught-crash"]
+        self.assertEqual(crash["operator"], "comparison-boundary")
+        self.assertIn("example.ProductKt.product(Product.kt:3)", crash["detail"])
+
     def test_static_state_from_a_sibling_cannot_earn_a_kill(self):
         # The clean suite passes in name order. B alone always fails at its own assertion.
         self.git("init", "-q")
@@ -170,7 +202,7 @@ class ValueTest {
                 method = 'other'
             failure = ''
             failing = (broken and mode not in {'survive', 'skipped', 'wrong-test', 'compile-flaky'}) or mode in {'baseline', 'baseline-runtime'}
-            if mode in {'stateful', 'stateful-mixed'}:
+            if mode in {'stateful', 'stateful-mixed', 'stateful-crash'}:
                 # The first method initializes state required by the second in this JVM.
                 failing = method == 'second' and args.count('--tests') == 1
                 if mode == 'stateful-mixed' and b'if' not in product:
@@ -182,6 +214,30 @@ class ValueTest {
                 number = next(i for i, line in enumerate(test_lines, 1) if i > start and line.strip().startswith('assertEquals('))
                 site = 'Product.kt:2' if mode == 'away' else 'ValueTest.kt:' + str(number)
                 detail = 'expected 37\\n\\tat ' + owner + '.' + method + '(' + site + ')'
+                if mode in {'crash', 'stateful-crash', 'other-package', 'off-by-one', 'setup',
+                            'timed-out', 'dump', 'ordinary-timeout', 'split', 'wrong-owner', 'setup-product'}:
+                    kind = 'java.lang.IllegalStateException'
+                    site = 'example.ProductKt.product(Product.kt:2)'
+                    if mode == 'other-package':
+                        site = 'other.ProductKt.product(Product.kt:2)'
+                    if mode == 'off-by-one':
+                        site = 'example.ProductKt.product(Product.kt:3)'
+                    if mode == 'wrong-owner':
+                        site = 'example.Helper.product(Product.kt:2)'
+                    if mode == 'split':
+                        detail = 'Suppressed: another failure' + chr(10) + detail
+                    if mode in {'setup', 'setup-product'}:
+                        if mode == 'setup':
+                            site = 'example.Helper.start(Helper.kt:2)'
+                        detail = 'at example.ValueTest.setup(ValueTest.kt:4)'
+                    if mode in {'timed-out', 'dump', 'ordinary-timeout'}:
+                        kind = 'java.util.concurrent.TimeoutException'
+                        if mode == 'dump':
+                            detail = '"Test worker" #1 RUNNABLE\\n\\tat ' + site + '\\n' + detail
+                        elif mode == 'ordinary-timeout':
+                            detail = 'at ' + site + '\\n' + detail
+                    else:
+                        detail = 'at app//example.Helper.fail(Helper.kt:9)\\n\\tat app//' + site + '\\n' + detail
                 if mode == 'loader-prefix':
                     detail = 'at app//org.junit.Assert.fail(Assert.java:88)' + chr(10) + detail.replace('at ', 'at app//')
                 failure = '<failure type="' + kind + '">' + escape(detail) + '</failure>'
@@ -236,6 +292,50 @@ class ValueTest {
         self.write(str(self.test_path), source)
         self.write("mode", mode)
         self.commit("Two selectors reach one source edit")
+
+    def test_crash_requires_the_exact_production_site_and_named_test(self):
+        for mode in ("other-package", "off-by-one", "setup", "setup-product", "wrong-owner", "split", "runtime"):
+            with self.subTest(mode=mode):
+                row = self.replay(mode)
+                self.assertEqual(row["status"], "inconclusive")
+                self.assertIn("no frame on the changed line", row["detail"])
+        row = self.replay("crash")
+        self.assertEqual(row["status"], "caught-crash")
+        evidence = row["derived"]
+        self.assertEqual((evidence["crash_kills"], evidence["assertion_kills"]), (1, 0))
+        self.assertEqual((evidence["executed"], evidence["execution_errors"]), (1, 0))
+        self.assertTrue(evidence["baseline"]["isolated"])
+        self.assertEqual(evidence["mutants"][0]["outcome"], "caught-crash")
+
+    def test_same_package_and_filename_in_another_module_is_ambiguous(self):
+        self.write("second/src/main/kotlin/example/Product.kt", self.original.decode())
+        self.assertEqual(self.replay("crash")["status"], "inconclusive")
+
+    def test_only_a_timeout_dump_can_earn_a_crash_kill(self):
+        for mode in ("timed-out", "ordinary-timeout"):
+            with self.subTest(mode=mode):
+                row = self.replay(mode)
+                self.assertEqual(row["status"], "inconclusive")
+                self.assertIn("timeout, no frame on the changed line", row["detail"])
+        self.assertEqual(self.replay("dump")["status"], "caught-crash")
+
+    def test_mixed_catches_keep_separate_counts(self):
+        evidence = catches.source_evidence({"operator_set": "test"}, "C.f", None, None)
+        evidence["baseline"] = dict(outcome="pass", isolated=True)
+        mutants = [dict(compiled=True, outcome=outcome) for outcome in ("pass", "caught-crash", "assertion")]
+        status, _, result = catches.summarize(evidence, mutants)
+        self.assertEqual(status, "red")
+        self.assertEqual((result["survivors"], result["crash_kills"], result["assertion_kills"]), (1, 1, 1))
+
+    def test_batched_control_cannot_credit_a_crash_that_fails_alone(self):
+        self.shared_edit("stateful-crash")
+        events = []
+        _, second = catches.run(self.repo, False, None, parser=parse, emit=events.append)
+        self.assertEqual(second["status"], "error")
+        self.assertEqual(second["derived"]["baseline"]["outcome"], "failure")
+        self.assertEqual(second["derived"]["crash_kills"], 0)
+        self.assertEqual([e["mutant"]["outcome"] for e in events if e["event"] == "fault"],
+                         ["pass", "error"])
 
     def test_shared_edit_reuses_clean_compile_and_rejection_only_within_run(self):
         self.shared_edit("reject")
@@ -522,6 +622,7 @@ class ValueTest {
         import os
         with patch.dict(os.environ, {"TQ_GRADLE_TIMEOUT": "1"}):
             row = self.replay("timeout")
+        self.assertIn("timeout, no frame on the changed line", row["detail"])
         self.assertEqual(row["status"], "inconclusive")
         self.assertTrue(all(not mutant["report"]["fresh_xml"] for mutant in row["derived"]["mutants"]))
 

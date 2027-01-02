@@ -22,6 +22,7 @@ from .quality_notes import catches_notes, fault_note, notes_by_test
 
 
 TIMEOUT = 60
+EXPERIMENTAL_HANDOFF = "caught-crash-handoff (experimental)"
 
 
 def submodules(repository, revision):
@@ -239,6 +240,7 @@ class CompilationCache:
         self.batches = {}
         self.batch_passes = {}
         self.isolated = {}
+        self.clean_traces = {}
 
     def add_control(self, path, selector, command, compile_task):
         from . import gradle_adapter
@@ -266,7 +268,7 @@ class CompilationCache:
             if outcome == "pass":
                 self.batch_passes[key] = set(batch)
         if selector in self.batch_passes.get(key, ()):
-            return None  # Safe to try edits, insufficient to credit an assertion.
+            return None  # Safe to try edits, insufficient to credit a kill.
         return self.isolated_control(runner, path, selector, task)
 
     def isolated_control(self, runner, path, selector, task):
@@ -275,6 +277,24 @@ class CompilationCache:
         if key not in self.isolated:
             self.isolated[key] = runner.run(self.control, path, selector, compiled=True, baseline=True)
         return self.isolated[key]
+
+    def clean_trace(self, runner, path, selector, task):
+        """Trace the clean test once, whatever number of its faults ask for it. Raise each of them the same error."""
+        from . import gradle_adapter
+        from .test_runner import runner_environment
+
+        key = tuple(runner.template), task, selector
+        with self.control_lock:
+            if key not in self.clean_traces:
+                argv = [part.replace("{test}", selector) for part in runner.template]
+                try:
+                    self.clean_traces[key] = gradle_adapter.trace_clean(argv, self.control, path, selector,
+                                                                        runner_environment(self.control))
+                except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    self.clean_traces[key] = error
+        if isinstance(self.clean_traces[key], Exception):
+            raise self.clean_traces[key]
+        return self.clean_traces[key]
 
     def run(self, command, edit, build):
         key = command, edit
@@ -293,41 +313,45 @@ def source_evidence(manifest, selector, source_commit, source_tree):
                 source_tree=source_tree, selector=selector,
                 baseline=dict(outcome="not-run", detail=""), attempted=0,
                 compile=dict(passed=0, rejected=0, errors=0), executed=0,
-                assertion_kills=0, survivors=0, execution_errors=0, mutants=[])
+                assertion_kills=0, crash_kills=0, survivors=0, execution_errors=0, mutants=[])
 
 
-def script_replay(base, path, selector, manifest, environment, source_commit, source_tree, emit):
+def script_replay(base, path, selector, manifest, environment, source_commit, source_tree, emit, classifier):
     import json
 
     evidence = source_evidence(manifest, selector, source_commit, source_tree)
     if not manifest["mutants"]:
         return "inconclusive", "; ".join(manifest["gaps"]), evidence
     probe = Path(__file__).resolve().with_name("unittest_probe.py")
-    argv = [sys.executable, "-I", "-B", str(probe), selector, str(path)]
+    argv = [sys.executable, "-I", "-B", str(probe), classifier, selector, str(path)]
     evidence["test_command"] = argv
 
-    def run(directory):
-        result, error = invoke(argv, directory, environment)
+    def run(directory, edit=None):
+        args = [edit["path"], str(edit["line"])] if edit else []
+        result, error = invoke([*argv, *args], directory, environment)
         if result is None:
+            if "timed out" in error:
+                return "error", "timeout, no frame on the changed line. " + error
             return "error", error
         if result.returncode == 0:
             try:
                 name, outcome, detail = json.loads(result.stdout.splitlines()[-1])
-                if name == selector and outcome in {"pass", "assertion", "error"}:
+                if name == selector and outcome in {"pass", "assertion", "caught-crash", "error"}:
                     return outcome, detail
             except (IndexError, TypeError, ValueError):
                 pass
-        return "error", "No exact unittest result. " + result.stderr.strip()
+        return "error", f"No exact {classifier} result. " + result.stderr.strip()
 
     def run_edit(directory, edit, report):
-        outcome, detail = run(directory)
+        outcome, detail = run(directory, edit)
         report.clear()
-        report.update(selector=selector, classifier="unittest", exactly_one=outcome in {"pass", "assertion"})
+        report.update(selector=selector, classifier=classifier,
+                      exactly_one=outcome in {"pass", "assertion", "caught-crash"})
         return outcome, detail, False
 
     with tempfile.TemporaryDirectory(dir=base.parent) as temp:
         outcome, detail = run(shutil.copytree(base, Path(temp) / "clean", symlinks=True))
-    evidence["baseline"] = dict(test=selector, classifier="unittest", outcome=outcome, detail=detail, isolated=True)
+    evidence["baseline"] = dict(test=selector, classifier=classifier, outcome=outcome, detail=detail, isolated=True)
     if outcome != "pass":
         return baseline_failure(evidence)
     mutants = []
@@ -341,7 +365,8 @@ def script_replay(base, path, selector, manifest, environment, source_commit, so
 
 
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
-                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None, batch=None):
+                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None,
+                   batch=None, handoff_credit=False):
     from . import gradle_adapter
     from .test_runner import Runner
 
@@ -366,7 +391,9 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
         return gradle_adapter.compile_source_set(argv, directory, path, selector, environment,
                                                  explicit=compile_task)
 
-    def run_edit(directory, edit, report):
+    clean_trace = partial(cache.clean_trace, runner, path, selector, task)
+
+    def run_edit(directory, edit, report, *, crash=None):
         def build():
             # An arbitrary user-defined task may not be a dependency of the test.
             # --continue can run independent tests even after compilation failed.
@@ -377,10 +404,16 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                 gate = None
             else:
                 gate = task
-            result = runner.run(directory, path, selector, compiled=True, report=report, compile_task=gate)
+            if crash:
+                from .test_runner import runner_environment
+                return gradle_adapter.trace_crash(argv, directory, path, selector, runner_environment(directory),
+                                                  edit, report, *crash, clean_trace, compiled=True, compile_task=gate)
+            result = runner.run(directory, path, selector, compiled=True, report=report,
+                                compile_task=gate, candidate=edit,
+                                clean_trace=clean_trace)
             return result.outcome, result.detail
 
-        return cache.run(compile_command, edit, build)
+        return cache.run(compile_command, edit["id"], build)
 
     # Keep mutant class files out of the clean Gradle build. Its compile
     # and named tests share a directory even when several workers are active.
@@ -407,18 +440,32 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
         if clean.outcome != "pass":
             return baseline_failure(evidence)
 
+    def replay(candidate, **options):
+        directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
+        return replay_candidate(directory, candidate, selector, partial(run_edit, **options))
+
     def execute(candidate):
         fallback = batch.fallback(selector, candidate["id"]) if batch else None
         if batch and not fallback:
             mutant = batch.result(selector, candidate["id"])
+            kind, _ = mutant["report"].pop("unattributed_crash", (None, None))
+            if kind:
+                traced = replay(candidate, crash=(kind, mutant["detail"]))
+                if traced["compiled"]:
+                    mutant["detail"] = traced["detail"]
+                    if "handoff" in traced["report"]:
+                        mutant["report"]["handoff"] = traced["report"]["handoff"]
+                else:
+                    mutant["detail"] = f"Handoff tracing unavailable ({traced['detail']}). " + mutant["detail"]
         else:
-            directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
-            mutant = replay_candidate(directory, candidate, selector, run_edit)
+            mutant = replay(candidate)
             if batch:
                 mutant["fallback"] = fallback
             elif "fallback" in manifest:
                 mutant["fallback"] = manifest["fallback"]
-        if clean is None and mutant["outcome"] == "assertion":
+        if handoff_credit and mutant["outcome"] == "error" and mutant.get("report", {}).get("handoff"):
+            mutant["outcome"] = EXPERIMENTAL_HANDOFF
+        if clean is None and mutant["outcome"] in {"assertion", "caught-crash", EXPERIMENTAL_HANDOFF}:
             # Verify before streaming. A sibling in the batch may have prepared
             # JVM state that the named test cannot reproduce on its own.
             with cache.control_lock:
@@ -462,7 +509,7 @@ def replay_candidate(base, candidate, selector, run_edit):
                            + original[candidate["end"]:])
         stage = "compile"
         report = dict(selector=selector, fresh_xml=False, exactly_one=False)
-        outcome, detail, reused = run_edit(base, candidate["id"], report)
+        outcome, detail, reused = run_edit(base, candidate, report)
         mutant.update(outcome=outcome, detail=detail)
         if reused:
             mutant["reused_compile"] = True
@@ -492,6 +539,7 @@ def baseline_failure(evidence):
 def summarize(evidence, mutants):
     evidence["mutants"] = mutants
     evidence["attempted"] = len(mutants)
+    counters = {"pass": "survivors", "assertion": "assertion_kills", "caught-crash": "crash_kills"}
     for mutant in mutants:
         outcome = mutant["outcome"]
         if outcome in {"compile-rejected", "compile-error"}:
@@ -499,21 +547,31 @@ def summarize(evidence, mutants):
         else:
             if mutant["compiled"]:
                 evidence["compile"]["passed"] += 1
-            if outcome in {"pass", "assertion"}:
+            if outcome in counters:
                 evidence["executed"] += 1
-                evidence["assertion_kills" if outcome == "assertion" else "survivors"] += 1
+                evidence[counters[outcome]] += 1
             else:
                 evidence["execution_errors"] += 1
     if evidence["baseline"]["outcome"] != "pass":
         return baseline_failure(evidence)
     if evidence["assertion_kills"]:
         return "red", "", evidence
-    if (evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]):
-        return "inconclusive", "No assertion kill with complete execution evidence; sensitivity is unresolved.", evidence
+    if evidence["crash_kills"]:
+        return "caught-crash", "", evidence
+    experimental = [mutant for mutant in mutants if mutant["outcome"] == EXPERIMENTAL_HANDOFF]
+    if experimental:
+        joins = dict.fromkeys(f"{rule}: {m['path']}:{m['line']}" for m in experimental
+                              for rule in [m["report"]["handoff"]["rule"]])
+        return EXPERIMENTAL_HANDOFF, "; ".join(joins), evidence
+    if evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]:
+        causes = dict.fromkeys(m["detail"].splitlines()[0] for m in mutants
+                               if m["outcome"] in {"error", "compile-error"} and m["detail"])
+        return "inconclusive", "; ".join(causes) or "No source fault executed.", evidence
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
-        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1, fault_sets="source"):
+        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1,
+        fault_sets="source", handoff_credit=False):
     if jobs < 1:
         raise ValueError("--jobs must be at least 1")
     repository = repo.root(repository)
@@ -594,10 +652,15 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
         notes.sort(key=lambda note: note[:4])
         groups = {}
         scripts = {}
+        script_runner = None
+        if (template[1:] in (["-m", "unittest", "{test}"], ["-m", "pytest", "{test}"])
+                and Path(template[0]).name in {"python", "python3", Path(sys.executable).name}):
+            script_runner = template[2]
+        elif template == ["pytest", "{test}"]:
+            script_runner = "pytest"
         for index, note in enumerate(notes):
             path, _, test, _, patch, declaration = note
-            if (path.suffix == ".py" and not patch and template[1:] == ["-m", "unittest", "{test}"]
-                    and Path(template[0]).name in {"python", "python3", Path(sys.executable).name}):
+            if path.suffix == ".py" and not patch and script_runner:
                 from .script_mutants import plan as script_plan
                 script = script_plan(base, path, test, candidate_budget)
                 if script:
@@ -678,7 +741,8 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             elif index in scripts:
                 if previous is None:
                     status, detail, derived = script_replay(
-                        base, path, test, scripts[index], environment, source_commit, source_tree, publish)
+                        base, path, test, scripts[index], environment, source_commit, source_tree, publish,
+                        script_runner)
                 else:
                     status, detail, derived = previous["status"], previous["detail"], previous["derived"]
             elif path.suffix == ".kt":
@@ -688,7 +752,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     status, detail, derived = derived_replay(
                         directory, path, test, manifest, environment, command, compile_task=compile_task,
                         source_commit=source_commit, source_tree=source_tree, emit=publish,
-                        jobs=width, snapshot_base=base, cache=cache,
+                        jobs=width, snapshot_base=base, cache=cache, handoff_credit=handoff_credit,
                         batch=toggles.derived.get(index) if toggles else None)
                 else:
                     status, detail, derived = previous["status"], previous["detail"], previous["derived"]

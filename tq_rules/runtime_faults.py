@@ -403,8 +403,12 @@ class Batch:
             state = status.read_text() if status.exists() else ""
             if state in {"SUCCESS", "FAILURE"}:
                 command = [part.replace("{test}", test) for part in self.template]
-                outcome, detail = gradle_adapter.run(
+                # Only derived singles identify one source line. Trace on an edited
+                # copy later, never on the shared guarded build or a group.
+                edit = self.candidates[ids[0]] if len(ids) == 1 else None
+                outcome, detail = gradle_adapter.run_once(
                     command, self.directory, self.paths[test], test, self.plan.environment,
+                    candidate=edit if edit and "target" in edit else None,
                     baseline=not ids, report=report, captured=(self.root / str(i), state == "FAILURE"))
             elif failed and (ids == "all" or len(ids) > 1):
                 if (self.root / f"started-{i}").is_file():
@@ -435,7 +439,7 @@ class Batch:
 
     def result(self, test, key):
         run, report = self.results[test, (key,)]
-        return dict(self.candidates[key], selector=test, compiled=True, report=report,
+        return dict(self.candidates[key], selector=test, compiled=True, report=report.copy(),
                     outcome=run.outcome, detail=run.detail, active=[key])
 
     def sets(self, test):

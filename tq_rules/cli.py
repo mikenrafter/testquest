@@ -72,6 +72,9 @@ def main():
                         help="JVM faults alone (default), plus same-file pairs or all together, "
                              "or source replay with a separate build per edit.")
     replay.add_argument("--compile-task", help="Explicit Gradle compile task for a custom unit-test task.")
+    replay.add_argument("--experimental-handoff-credit", action="store_true",
+                        help="Label a crash that a traced task handoff links to the edit as caught. The link can be "
+                             "wrong, so these rows never count in totals or the ledger.")
     replay.add_argument("--jobs", type=int, default=1,
                         help="Maximum replay workers (default 1). Extra build copies can make "
                              "parallel replay slower on small modules.")
@@ -129,6 +132,7 @@ def main():
                                build_command=options.build_cmd, parser=parse,
                                candidate_budget=options.candidate_budget, compile_task=options.compile_task,
                                selectors=options.test, paths=options.path, jobs=options.jobs, fault_sets=options.fault_sets,
+                               handoff_credit=options.experimental_handoff_credit,
                                emit=print_event if options.jsonl else None)
             if options.jsonl:
                 return replay_exit_code(rows)
