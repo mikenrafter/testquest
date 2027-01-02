@@ -94,7 +94,11 @@ class ToggleTests(TqCase):
             with self.subTest(mode=mode):
                 self.check_gradle_set(mode, crash=True)
 
-    def check_gradle_set(self, mode, crash):
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
+    def test_continue_preserves_each_crashed_set(self):
+        self.check_gradle_set("all", crash=True, continuing=True)
+
+    def check_gradle_set(self, mode, crash, continuing=False):
         self.write("settings.gradle", "rootProject.name = 'flags'")
         self.write("build.gradle", """
             plugins { id 'java' }
@@ -119,13 +123,19 @@ class ToggleTests(TqCase):
                     if (V.value() == 9) Runtime.getRuntime().halt(42);
                     assertEquals(7, V.value());
                 }
+                @Test void later() {
+                    assertEquals(7, V.value());
+                }
             }
         """)
         selector = "example.VTest.value"
         a, b = [edit(path, source, old, new) for old, new in (("3", "4"), ("4", "5" if crash else "3"))]
         plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
-                                   "gradle --offline :test --tests {test}", None, mode)
+                                   "gradle --offline :test --tests {test}" + (" --continue" if continuing else ""),
+                                   None, mode)
         batch = plan.register(test, selector, [a, b])
+        if continuing:
+            plan.register(test, "example.VTest.later", [a, b])
         with patch.object(catches, "invoke", wraps=catches.invoke) as invoke:
             plan.prepare()
         self.assertEqual(invoke.call_count, 1)
@@ -134,6 +144,10 @@ class ToggleTests(TqCase):
         self.assertEqual(batch.control(selector).outcome, "pass")
         for candidate in (a, b):
             self.assertEqual(batch.result(selector, candidate["id"])["outcome"], "assertion")
+        if continuing:
+            later, = batch.sets("example.VTest.later")
+            self.assertEqual(later["failed_tests"], ["example.VTest.later"])
+            self.assertEqual(later["outcome"], "assertion")
         pair, = batch.sets(selector)
         self.assertEqual(set(pair["active"]), {a["id"], b["id"]})
         self.assertEqual(pair["failed_tests"], [selector] if crash else [])
