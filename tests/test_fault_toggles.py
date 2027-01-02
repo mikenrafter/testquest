@@ -424,7 +424,7 @@ class ToggleTests(TqCase):
         def timeout(*args, **kwargs):
             runs = json.loads((batch.root / "plan.json").read_text())["runs"]
             for i, run in enumerate(runs):
-                (batch.root / "started").write_text(str(i))
+                (batch.root / f"started-{i}").touch()
                 if run["flags"] == "all":
                     return None, "Gradle timed out"
                 (batch.root / f"status-{i}").write_text("SUCCESS")

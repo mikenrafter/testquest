@@ -60,7 +60,7 @@ gradle.projectsEvaluated {
         def suiteStatus = null
         task.doFirst {
             flags.text = run.flags
-            new File(dir, 'started').text = i.toString()
+            new File(dir, "started-$i").createNewFile()
         }
         task.afterSuite { desc, result ->
             if (!desc.parent) suiteStatus = result.resultType.name()
@@ -140,8 +140,6 @@ class Batch:
         result, error = catches.invoke(argv, self.directory, self.plan.environment, timeout=timeout)
         failed = result is None or result.returncode != 0
         failure = error if result is None else (result.stderr or result.stdout or "").strip()[-1200:]
-        started = self.root / "started"
-        last = started.read_text() if started.is_file() else ""
         if not (self.root / "status-0").exists():
             reason = ("Guarded Gradle batch failed. Check the test task or narrow the edit. " + failure
                       if failed else "Gradle did not confirm the control. Use a JUnit test task with XML reports")
@@ -157,7 +155,7 @@ class Batch:
                     command, self.directory, self.paths[test], test, self.plan.environment,
                     baseline=not ids, report=report, captured=(self.root / str(i), state == "FAILURE"))
             elif failed and (ids == "all" or len(ids) > 1):
-                if last == str(i):
+                if (self.root / f"started-{i}").is_file():
                     outcome, detail = "crashed", failure
                 else:
                     outcome, detail = "not-run", "Gradle stopped before this set completed."
