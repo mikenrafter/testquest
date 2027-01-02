@@ -57,12 +57,19 @@ gradle.projectsEvaluated {
         previous = task
         aggregate.dependsOn(task)
         def flags = new File(dir, 'flags')
-        task.doFirst { flags.text = run.flags }
+        def suiteStatus = null
+        task.doFirst {
+            flags.text = run.flags
+            new File(dir, 'started').text = i.toString()
+        }
         task.afterSuite { desc, result ->
-            if (!desc.parent) {
-                if (flags.text != run.flags) throw new GradleException('tq switches changed')
-                new File(dir, "status-$i").text = result.resultType.name()
-            }
+            if (!desc.parent) suiteStatus = result.resultType.name()
+        }
+        // A worker can die after reporting a suite. Confirm only after the
+        // Test action has finished writing its XML and returned normally.
+        task.doLast {
+            if (flags.text != run.flags) throw new GradleException('tq switches changed')
+            if (suiteStatus != null) new File(dir, "status-$i").text = suiteStatus
         }
     }
 }
@@ -90,6 +97,9 @@ class Batch:
             for key in candidates:
                 if key in enabled:
                     yield selector, (key,)
+        # A fatal combination must not prevent a later selector's control or
+        # single-fault executions. Only combinations follow this point.
+        for selector, candidates in self.selected.items():
             if self.plan.mode == "pairs":
                 for pair in combinations(sorted(enabled), 2):
                     a, b = pair
@@ -128,13 +138,13 @@ class Batch:
         if timeout <= 0:
             raise ValueError("TQ_GRADLE_TIMEOUT must be positive.")
         result, error = catches.invoke(argv, self.directory, self.plan.environment, timeout=timeout)
-        if not result or result.returncode:
-            detail = error if not result else (result.stderr or result.stdout).strip()
-            reason = "Guarded Gradle batch failed. Check the test task or narrow the edit. " + detail[:800]
-            self.refused.update(dict.fromkeys(self.candidates.keys() - self.refused.keys(), reason))
-            return
+        failed = result is None or result.returncode != 0
+        failure = error if result is None else (result.stderr or result.stdout or "").strip()[-1200:]
+        started = self.root / "started"
+        last = started.read_text() if started.is_file() else ""
         if not (self.root / "status-0").exists():
-            reason = "Gradle did not confirm the control. Use a JUnit test task with XML reports"
+            reason = ("Guarded Gradle batch failed. Check the test task or narrow the edit. " + failure
+                      if failed else "Gradle did not confirm the control. Use a JUnit test task with XML reports")
             self.refused.update(dict.fromkeys(self.candidates.keys() - self.refused.keys(), reason))
             return
         for i, (test, ids) in enumerate(selections):
@@ -146,13 +156,19 @@ class Batch:
                 outcome, detail = gradle_adapter.run(
                     command, self.directory, self.paths[test], test, self.plan.environment,
                     baseline=not ids, report=report, captured=(self.root / str(i), state == "FAILURE"))
+            elif failed and (ids == "all" or len(ids) > 1):
+                if last == str(i):
+                    outcome, detail = "crashed", failure
+                else:
+                    outcome, detail = "not-run", "Gradle stopped before this set completed."
             else:
                 outcome, detail = "error", "Gradle did not confirm a complete test execution."
             run = Run("junit", outcome, detail)
             if ids == "all" or len(ids) > 1:
                 active = sorted(self.candidates.keys() - self.refused.keys()) if ids == "all" else list(ids)
+                failed_test = state == "FAILURE" or outcome == "crashed"
                 self.groups[test].append(dict(attribution="set", active=active, outcome=outcome, detail=detail,
-                                              test=test, failed_tests=[test] if state == "FAILURE" else []))
+                                              test=test, failed_tests=[test] if failed_test else []))
             else:
                 self.results[test, ids] = run, report
 
