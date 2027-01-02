@@ -138,9 +138,11 @@ class ToggleTests(TqCase):
             plan.register(test, "example.VTest.later", [a, b])
         with patch.object(catches, "invoke", wraps=catches.invoke) as invoke:
             plan.prepare()
-        self.assertEqual(invoke.call_count, 1)
+        self.assertEqual(invoke.call_count, 2, batch.refused)
+        self.assertEqual(batch.guarded_compiles, 1)
         self.assertFalse(batch.refused)
         self.assertEqual((batch.directory / "count").read_text(), "1")
+        self.assertTrue(batch.results, batch.refused)
         self.assertEqual(batch.control(selector).outcome, "pass")
         for candidate in (a, b):
             self.assertEqual(batch.result(selector, candidate["id"])["outcome"], "assertion")
@@ -204,6 +206,8 @@ class ToggleTests(TqCase):
 
         def invoke(argv, directory, *args, **kwargs):
             import json
+            if ":tqClasses" in argv:
+                return subprocess.CompletedProcess(argv, 0), ""
             calls.append(argv)
             self.assertIn(":tqReplay", argv)
             runs = json.loads((batch.root / "plan.json").read_text())["runs"]
@@ -421,7 +425,10 @@ class ToggleTests(TqCase):
         for test in selectors:
             batch = plan.register(Path("src/test/java/VTest.java"), test, edits)
 
-        def timeout(*args, **kwargs):
+        def timeout(argv, *args, **kwargs):
+            if ":tqClasses" in argv:
+                import subprocess
+                return subprocess.CompletedProcess(argv, 0), ""
             runs = json.loads((batch.root / "plan.json").read_text())["runs"]
             for i, run in enumerate(runs):
                 (batch.root / f"started-{i}").touch()
@@ -475,7 +482,7 @@ class ToggleTests(TqCase):
         unsafe = "src/main/kotlin/V.kt"
         source = self.write(unsafe, """
             inline fun <reified T> probe(t: T): Int {
-                val result = object { val item = t }
+                val result = object { val item = t; val type = T::class.java }
                 println(result.javaClass.name)
                 return result.item.hashCode()
             }
@@ -501,9 +508,66 @@ class ToggleTests(TqCase):
                                    "gradle --offline :test --tests {test}", None, "single")
         batch = plan.register(test, selector, [a, b])
         plan.prepare()
+        self.assertTrue(batch.results, batch.refused)
         self.assertEqual(batch.control(selector).outcome, "pass")
         self.assertIn(a["id"], batch.refused)
         self.assertIn("guard changed emitted classes", batch.refused[a["id"]])
         self.assertEqual((batch.directory / unsafe).read_text(), source)
         self.assertEqual(batch.result(selector, b["id"])["outcome"], "assertion")
         self.assertEqual(batch.guarded_compiles, 2)
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
+    def test_same_anonymous_class_name_in_another_method_is_a_mismatch(self):
+        self.write("settings.gradle", "")
+        self.write("build.gradle", "plugins { id 'java' }")
+        path = "src/main/java/V.java"
+        source = self.write(path, """
+            class V {
+                Object first() { return new Object() {}; }
+                Object other() { return null; }
+                int value() { return 3; }
+            }
+        """).read_text()
+        candidate = edit(path, source, "3", "4")
+        plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
+                                   "gradle --offline :test --tests {test}", None, "single")
+        batch = plan.register(Path("src/test/java/VTest.java"), "VTest.value", [candidate])
+        rewrite = runtime_faults.guard
+
+        def move_class(*args):
+            guarded, refused = rewrite(*args)
+            # javac still emits V$1.class. Only its EnclosingMethod changes.
+            return guarded.replace("first()", "moved()"), refused
+
+        with patch.object(runtime_faults, "guard", move_class):
+            plan.prepare()
+        self.assertIn("guard changed emitted classes", batch.refused[candidate["id"]])
+        self.assertEqual(batch.guarded_compiles, 1)
+        self.assertFalse(batch.results)
+
+    def test_retry_limit_falls_back_instead_of_testing_an_unverified_copy(self):
+        import json
+        import subprocess
+
+        self.write("settings.gradle", "")
+        edits = []
+        for name in ("A", "B", "C"):
+            path = f"src/main/java/{name}.java"
+            source = self.write(path, f"class {name} {{ int value() {{ return 3; }} }}").read_text()
+            edits.append(edit(path, source, "3", "4"))
+        plan = runtime_faults.Plan(self.repo, self.scratch, {}, "gradle :test --tests {test}", None, "all")
+        batch = plan.register(Path("src/test/java/VTest.java"), "VTest.value", edits)
+        changes = iter(["src/main/java/A.java", "src/main/java/B.java"])
+
+        def invoke(argv, *args, **kwargs):
+            if ":tqClasses" in argv:
+                return subprocess.CompletedProcess(argv, 0), ""
+            (batch.root / "changed.json").write_text(json.dumps([next(changes)]))
+            return subprocess.CompletedProcess(argv, 1), ""
+
+        with patch.object(catches, "invoke", invoke):
+            plan.prepare()
+        self.assertEqual(batch.guarded_compiles, 2)
+        self.assertEqual(set(batch.refused), {e["id"] for e in edits})
+        self.assertIn("retry limit", batch.refused[edits[-1]["id"]])
+        self.assertFalse(batch.results)
