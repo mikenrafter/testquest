@@ -271,3 +271,15 @@ class ToggleTests(TqCase):
         self.assertEqual({c["after"] for c in batch.candidates.values()}, {"4", "5"})
         self.assertEqual(len(list(batch.selections())), 3)
         self.assertEqual((self.repo / product).read_text(), source)
+
+    def test_selector_dependent_build_gets_a_fallback_reason(self):
+        self.write("settings.gradle", "")
+        test = Path("src/test/kotlin/VTest.kt")
+        cmd = "gradle :test -Pcase={test} --tests {test}"
+        candidate = edit("V.kt", "fun f() = 1", "1", "2")
+        notes = [(test, 1, "VTest.value", "", None, None)]
+        manifests = {0: dict(mutants=[candidate])}
+        plan = runtime_faults.prepare(self.repo, self.scratch, {}, cmd, None, "single",
+                                      notes, manifests, [], None)
+        self.assertFalse(plan.batches)
+        self.assertIn("--tests", manifests[0]["fallback"])
