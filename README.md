@@ -189,21 +189,31 @@ command is:
 ```
 
 Use `TQ_GRADLE_TASK=:app:test` for a different task, or pass a direct Gradle
-command with `--cmd './gradlew :app:test --tests {test}'`. The default timeout
-is 600 seconds per invocation. Set `TQ_GRADLE_TIMEOUT` to change it.
+command with `--cmd './gradlew :app:test --tests {test}'`. Each invocation
+gets 600 seconds by default. In a shared build, each generated test task
+gets its own 600 seconds. Set `TQ_GRADLE_TIMEOUT` to change this limit.
 
 #### JVM fault sets
 
 `tq catches` compiles compatible Kotlin and Java edits together per Gradle
 test task. Before running tests, it compares the compiler output with the
-shared clean build. The check covers class names, nesting and enclosing
-methods, field and method names, descriptors and access flags. It also
-compares each `invokedynamic` bootstrap method and its arguments, including
-repeated call sites. If a guard changes any of these,
-the edits in that file get separate source builds. The remaining guards
-get one retry. A second mismatch sends those edits to source builds too.
+shared clean build. It compares class names, nesting, enclosing methods,
+superclasses and interfaces. It checks member names and descriptors,
+access flags, generic signatures, annotations and each `invokedynamic`
+bootstrap method and its arguments, including repeated call sites.
+
+If a guard changes the inventory or the compiler reports an error in a
+guarded file, the edits in that file get separate source builds. The
+remaining guards get one retry. If the retry fails or tq cannot identify
+the affected files, all remaining edits get separate builds.
 `guarded_compiles` counts attempts for the batch, excluding the clean build
 and separate source builds.
+
+The inventory does not compare method bodies, line tables or Kotlin
+metadata, including source line mappings. Multi-line replacements can
+shift later line numbers. Classpath scanners can see the extra `TqFlags`
+class for each guarded file. If `--compile-task` omits guarded sources,
+every batch reports an inventory mismatch.
 
 Each selected test runs alone with every fault off.
 The control must pass before any fault earns credit. Each execution starts
@@ -230,13 +240,17 @@ Each `fault_sets` entry reports the active IDs, the test, its outcome and
 `failed_tests`. Derived notes store these entries under `derived`.
 Single faults run before combinations and are the only results that count
 in the ledger. If a test worker exits or times out, its set is `crashed`.
-Sets that never started are `not-run`. Gradle's `--continue` can run later
-sets without losing an earlier crash.
+Sets that never started are `not-run`. tq uses Gradle's `--continue` to
+run later tasks after a failure. If the batch cannot confirm a single
+fault, tq replays it from source. If it cannot confirm a control, tq runs
+that control and its single faults from source. Completed results for
+other tests still count.
 
-A constant, static initializer or edit that could change type inference
-may need its own build. The single-fault result gives the reason in
-`fallback`. To make the edit switchable, change one expression inside
-a method and preserve its type. Separate builds stay out of combinations.
+Constants, static initializers, edits in Kotlin inline functions and edits
+that could change smart casts or type inference may need their own builds.
+The single-fault result gives the reason in `fallback`. To make the edit
+switchable, change one expression inside a method and preserve its type.
+Separate builds stay out of combinations.
 
 #### Separate source builds
 
