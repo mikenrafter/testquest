@@ -17,16 +17,68 @@ def guard(source, candidates, flags):
     return rewrite(source, candidates, flags)
 
 
-# One Gradle invocation. The original test task supplies the classpath, JVM
+# The original test task supplies the classpath, JVM
 # options and framework. Distinct Test tasks isolate static state and reports.
 # They must be ordered because child JVMs also read the selection file.
 INIT = """
+initscript {
+    dependencies { classpath fileTree(dir: new File(gradle.gradleHomeDir, "lib"), include: "asm-*.jar") }
+}
 gradle.projectsEvaluated {
     if (gradle.parent != null) return
     def dir = new File(System.getProperty('tq.batch'))
     def plan = new groovy.json.JsonSlurper().parse(new File(dir, 'plan.json'))
     def original = gradle.rootProject.tasks.getByPath(plan.task)
     def project = original.project
+    // Inspect the class files from this compilation, before any test JVM starts.
+    // SourceFile alone can refer to the *definition* of an inlined function.
+    // EnclosingMethod also identifies the caller that emitted the new class.
+    def check = project.tasks.create('tqClasses')
+    check.dependsOn(plan.compile)
+    check.doLast {
+        def classes = [:]
+        def paths = [:]
+        def clean = new File(plan.clean)
+        def baseline = System.getProperty('tq.inventory') == 'clean'
+        gradle.taskGraph.allTasks.findAll { it.name.startsWith('compile') }.each { compiler ->
+            compiler.outputs.files.asFileTree.matching { include '**/*.class' }.each { file ->
+                def node = new org.objectweb.asm.tree.ClassNode()
+                def reader = new org.objectweb.asm.ClassReader(file.bytes)
+                reader.accept(node, reader.SKIP_CODE | reader.SKIP_FRAMES)
+                def key = compiler.path + ':' + node.name
+                def pkg = node.name.substring(0, node.name.lastIndexOf('/') + 1)
+                def source = node.sourceFile ? compiler.path + ':' + pkg + node.sourceFile : null
+                def name = node.name.tokenize('/').last()
+                if (!baseline && plan.helpers.containsKey(name)) {
+                    if (source) paths[source] = plan.helpers[name]
+                } else {
+                    classes[key] = [source,
+                        node.outerClass ? compiler.path + ':' + node.outerClass : null,
+                        node.outerMethod, node.outerMethodDesc]
+                }
+            }
+        }
+        if (baseline) {
+            clean.text = groovy.json.JsonOutput.toJson(classes)
+            return
+        }
+        def originalClasses = new groovy.json.JsonSlurper().parse(clean)
+        def sources = plan.helpers.values() as Set
+        def changed = sources - paths.values()
+        (originalClasses.keySet() + classes.keySet()).each { key ->
+            if (originalClasses[key] == classes[key]) return
+            def files = [originalClasses, classes].collectMany { inventory ->
+                def row = inventory[key]
+                row ? [row[0], row[1] ? inventory[row[1]]?.getAt(0) : null] : []
+            }.findResults { it ? paths[it] : null }
+            changed.addAll(files ?: sources)
+        }
+        if (changed) {
+            new File(dir, 'changed.json').text = groovy.json.JsonOutput.toJson(changed)
+            throw new GradleException('guard changed emitted classes')
+        }
+    }
+    if (System.getProperty('tq.inventory') == 'clean') return
     def aggregate = project.tasks.create('tqReplay')
     def previous = null
     plan.runs.eachWithIndex { run, i ->
@@ -36,6 +88,7 @@ gradle.projectsEvaluated {
         task.testClassesDirs = original.testClassesDirs
         task.classpath = original.classpath
         task.javaLauncher.set(original.javaLauncher)
+        task.dependsOn(check)
         task.dependsOn(original.dependsOn)
         if (original.options instanceof org.gradle.api.tasks.testing.junitplatform.JUnitPlatformOptions) {
             task.useJUnitPlatform { copyFrom(original.options) }
@@ -87,6 +140,7 @@ class Batch:
         self.refused = {}
         self.results = {}
         self.groups = defaultdict(list)
+        self.guarded_compiles = 0
 
     def selections(self):
         enabled = self.candidates.keys() - self.refused.keys()
@@ -123,27 +177,75 @@ class Batch:
             source, refused = guard(product.read_bytes().decode(), edits, self.root / "flags")
             self.refused.update(refused)
             product.write_bytes(source.encode())
-        selections = list(self.selections())
-        if not selections:
+        if not self.candidates.keys() - self.refused.keys():
             return
-        runs = [dict(test=test, flags="all" if ids == "all" else ",".join(ids)) for test, ids in selections]
-        test_task = next(arg for arg in self.template[1:] if gradle_adapter.task_name(arg))
-        (self.root / "plan.json").write_text(json.dumps(dict(task=":" + test_task.lstrip(":"), runs=runs)))
+        plan = self.plan
         script = self.root / "init.gradle"
         script.write_text(INIT)
-        argv = list(gradle_adapter.compile_command(self.template, "{test}", self.task))
-        argv.extend([self.task.rpartition(":")[0] + ":tqReplay", "--no-configuration-cache",
-                     f"--init-script={script}", f"-Dtq.batch={self.root}"])
-        timeout = int(self.plan.environment.get("TQ_GRADLE_TIMEOUT", "600"))
+        command = gradle_adapter.compile_command(self.template, "{test}", self.task)
+        prefix = self.task.rpartition(":")[0]
+        options = ["--no-configuration-cache", f"--init-script={script}", f"-Dtq.batch={self.root}"]
+        timeout = int(plan.environment.get("TQ_GRADLE_TIMEOUT", "600"))
         if timeout <= 0:
             raise ValueError("TQ_GRADLE_TIMEOUT must be positive.")
-        result, error = catches.invoke(argv, self.directory, self.plan.environment, timeout=timeout)
+        test_task = next(arg for arg in self.template[1:] if gradle_adapter.task_name(arg))
+        clean = plan.inventories.setdefault(command, self.root / "clean.json")
+        request = dict(task=":" + test_task.lstrip(":"), compile=self.task, clean=str(clean))
+        config = self.root / "plan.json"
+        config.write_text(json.dumps(request))
+
+        def inventory():
+            argv = [*command, prefix + ":tqClasses", *options, "-Dtq.inventory=clean"]
+            result, error = catches.invoke(argv, plan.cache.control, plan.environment, timeout=timeout)
+            if result is None or result.returncode:
+                return "error", error if result is None else (result.stderr or result.stdout)[-1200:]
+            return "pass", ""
+
+        if plan.cache.control is None:
+            plan.cache.control = shutil.copytree(plan.base, self.root / "control", symlinks=True)
+        outcome, detail, _ = plan.cache.run(command, None, inventory)
+        if outcome != "pass":
+            self.refuse_remaining("Clean class inventory failed. Check the Gradle compile task. " + detail)
+            return
+
+        from .fault_guards import helper_name
+        changed = self.root / "changed.json"
+        for attempt in range(2):
+            selections = list(self.selections())
+            if not selections:
+                return
+            helpers = {helper_name(path): path for path, edits in files.items()
+                       if any(edit["id"] not in self.refused for edit in edits)}
+            runs = [dict(test=test, flags="all" if ids == "all" else ",".join(ids)) for test, ids in selections]
+            config.write_text(json.dumps(dict(request, runs=runs, helpers=helpers)))
+            argv = [*command, prefix + ":tqReplay", *options]
+            self.guarded_compiles += 1
+            result, error = catches.invoke(argv, self.directory, plan.environment, timeout=timeout)
+            if not changed.exists():
+                self.collect(selections, result, error)
+                return
+            names = set(json.loads(changed.read_text()))
+            changed.unlink()
+            reason = "guard changed emitted classes. Edit a smaller expression that does not duplicate a call"
+            if attempt:
+                self.refuse_remaining(reason + " (retry limit reached)")
+                return
+            for path, edits in files.items():
+                if path in names:
+                    shutil.copyfile(plan.base / path, self.directory / path)
+                    for edit in edits:
+                        self.refused.setdefault(edit["id"], reason)
+
+    def refuse_remaining(self, reason):
+        self.refused.update(dict.fromkeys(self.candidates.keys() - self.refused.keys(), reason))
+
+    def collect(self, selections, result, error):
         failed = result is None or result.returncode != 0
         failure = error if result is None else (result.stderr or result.stdout or "").strip()[-1200:]
         if not (self.root / "status-0").exists():
             reason = ("Guarded Gradle batch failed. Check the test task or narrow the edit. " + failure
                       if failed else "Gradle did not confirm the control. Use a JUnit test task with XML reports")
-            self.refused.update(dict.fromkeys(self.candidates.keys() - self.refused.keys(), reason))
+            self.refuse_remaining(reason)
             return
         for i, (test, ids) in enumerate(selections):
             report = dict(selector=test, fresh_xml=False, exactly_one=False)
@@ -233,10 +335,12 @@ def materialize(base, temp, environment, *, patch=None, pin=None):
 
 
 class Plan:
-    def __init__(self, base, temp, environment, command, compile_task, mode):
+    def __init__(self, base, temp, environment, command, compile_task, mode, cache=None):
         self.base, self.temp = base, temp
         self.environment, self.command = environment, command
         self.compile_task, self.mode = compile_task, mode
+        self.cache = cache or catches.CompilationCache(None)
+        self.inventories = {}
         self.batches = {}
         self.derived = {}
         self.explicit = {}
@@ -292,6 +396,8 @@ class Plan:
         return {"assertion": "red", "pass": "green"}.get(result["outcome"], "error"), result["detail"]
 
     def annotate(self, row, key, selector):
+        if key in self.explicit:
+            row["guarded_compiles"] = self.explicit[key][0].guarded_compiles
         if key in self.reasons:
             row["fallback"] = self.reasons[key]
         elif key in self.explicit:
@@ -299,10 +405,10 @@ class Plan:
             row.update(active=[fault], fault_sets=batch.sets(selector))
 
 
-def prepare(base, temp, environment, command, compile_task, mode, notes, manifests, pins, build):
+def prepare(base, temp, environment, command, compile_task, mode, notes, manifests, pins, build, cache=None):
     if mode == "source":
         return None
-    plan = Plan(base, temp, environment, command, compile_task, mode)
+    plan = Plan(base, temp, environment, command, compile_task, mode, cache)
     for index, manifest in manifests.items():
         path, _, selector = notes[index][:3]
         if manifest["mutants"]:

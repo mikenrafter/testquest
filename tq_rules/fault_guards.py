@@ -151,6 +151,10 @@ private object {name} {{
 """
 
 
+def helper_name(path):
+    return "TqFlags" + hashlib.sha256(path.encode()).hexdigest()[:16]
+
+
 def guard(source, candidates, flags):
     """Use original byte coordinates throughout, nesting overlapping choices.
 
@@ -161,7 +165,7 @@ def guard(source, candidates, flags):
     syntax = parse_syntax(source, "java" if java else "kotlin")
     blob = source.encode()
     digest = hashlib.sha256(blob).hexdigest()
-    name = "TqFlags" + hashlib.sha256(candidates[0]["path"].encode()).hexdigest()[:16]
+    name = helper_name(candidates[0]["path"])
     sites, refused = defaultdict(list), {}
     bodies = [body for fn in query(syntax.root, "method_declaration" if java else "function_declaration")
               if (body := body_of(fn)) is not None]

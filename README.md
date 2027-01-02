@@ -194,8 +194,15 @@ is 600 seconds per invocation. Set `TQ_GRADLE_TIMEOUT` to change it.
 
 #### JVM fault sets
 
-`tq catches` compiles compatible Kotlin and Java edits together once per
-Gradle test task. It runs each selected test alone with every fault off.
+`tq catches` compiles compatible Kotlin and Java edits together per Gradle
+test task. It compares the emitted class names and enclosing methods with
+the shared clean build before it runs any tests. If a guard changes them,
+the edits in that file get separate source builds. The remaining guards
+get one retry. A second mismatch sends those edits to source builds too.
+`guarded_compiles` counts attempts for the batch, excluding the clean build
+and separate source builds.
+
+Each selected test runs alone with every fault off.
 The control must pass before any fault earns credit. Each execution starts
 a fresh test JVM and writes its own JUnit XML.
 
@@ -218,7 +225,10 @@ expression have no effect while the replacement is active.
 
 Each `fault_sets` entry reports the active IDs, the test, its outcome and
 `failed_tests`. Derived notes store these entries under `derived`.
-Set results describe the combination. Only single faults count in the ledger.
+Single faults run before combinations and are the only results that count
+in the ledger. If a test worker exits or times out, its set is `crashed`.
+Sets that never started are `not-run`. Gradle's `--continue` can run later
+sets without losing an earlier crash.
 
 A constant, static initializer or edit that could change type inference
 may need its own build. The single-fault result gives the reason in

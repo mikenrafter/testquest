@@ -384,6 +384,8 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
 
     # Keep mutant class files out of the clean Gradle build. Its compile
     # and named tests share a directory even when several workers are active.
+    if batch:
+        evidence["guarded_compiles"] = batch.guarded_compiles
     if batch and batch.results:
         clean = batch.control(selector)
         evidence["fault_sets"] = batch.sets(selector)
@@ -618,7 +620,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                         cache.add_control(path, test, command, compile_task)
         from . import runtime_faults
         toggles = runtime_faults.prepare(base, temp, environment, command, compile_task, fault_sets,
-                                         notes, manifests, pins, build_template)
+                                         notes, manifests, pins, build_template, cache)
         workers = local()
         results = [None] * len(notes)
         width = max(1, jobs // max(1, len(groups)))
