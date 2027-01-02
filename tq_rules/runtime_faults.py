@@ -64,8 +64,10 @@ class TqNames {
     static void annotations(entries, owner, node) {
         for (def visibility in ['visible', 'invisible']) {
             node[visibility + 'Annotations']?.each { a ->
-                // Kotlin metadata serializes implementation details of the rewrite.
-                if (a.desc != 'Lkotlin/Metadata;') {
+                // SMAP embeds line numbers, including the file length after adding TqFlags.
+                if (a.desc == 'Lkotlin/jvm/internal/SourceDebugExtension;') {
+                    entries.add(['annotation', owner, visibility, a.desc])
+                } else if (a.desc != 'Lkotlin/Metadata;') {
                     entries.add(['annotation', owner, visibility, annotationValue(a)])
                 }
             }
