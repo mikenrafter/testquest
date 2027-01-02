@@ -449,3 +449,61 @@ class ToggleTests(TqCase):
         pending, = batch.sets(selectors[1])
         self.assertEqual(pending["outcome"], "not-run")
         self.assertEqual(pending["failed_tests"], [])
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE") and shutil.which("kotlinc"), "needs Gradle and kotlinc")
+    def test_inline_reified_call_changes_emitted_classes(self):
+        self.write("settings.gradle", "")
+        self.write("build.gradle", """
+            plugins { id 'java' }
+            repositories { mavenCentral() }
+            dependencies {
+                testImplementation platform('org.junit:junit-bom:5.11.4')
+                testImplementation 'org.junit.jupiter:junit-jupiter'
+                implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
+            }
+            def classesDir = file('build/classes/kotlin/main')
+            def kotlin = tasks.register('compileKotlin', Exec) {
+                inputs.dir 'src/main/kotlin'
+                outputs.dir classesDir
+                doFirst { delete classesDir }
+                commandLine 'kotlinc', 'src/main/kotlin', '-d', classesDir
+            }
+            sourceSets.main.output.dir(classesDir, builtBy: kotlin)
+            compileTestJava.dependsOn kotlin
+            test { useJUnitPlatform() }
+        """)
+        unsafe = "src/main/kotlin/V.kt"
+        source = self.write(unsafe, """
+            inline fun <reified T> probe(t: T): Int {
+                val result = object { val item = t }
+                println(result.javaClass.name)
+                return result.item.hashCode()
+            }
+            fun value() = probe(0) < 3
+        """).read_text()
+        safe = "src/main/java/Safe.java"
+        other = self.write(safe, "class Safe { static int value() { return 7; } }").read_text()
+        test = Path("src/test/java/VTest.java")
+        self.write(str(test), """
+            import org.junit.jupiter.api.Test;
+            import static org.junit.jupiter.api.Assertions.*;
+            class VTest {
+                @Test void value() {
+                    assertTrue(VKt.value());
+                    assertEquals(7, Safe.value());
+                }
+            }
+        """)
+        selector = "VTest.value"
+        a = dict(edit(unsafe, source, "< 3", "<= 3"), operator="comparison-boundary")
+        b = edit(safe, other, "7", "8")
+        plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
+                                   "gradle --offline :test --tests {test}", None, "single")
+        batch = plan.register(test, selector, [a, b])
+        plan.prepare()
+        self.assertEqual(batch.control(selector).outcome, "pass")
+        self.assertIn(a["id"], batch.refused)
+        self.assertIn("guard changed emitted classes", batch.refused[a["id"]])
+        self.assertEqual((batch.directory / unsafe).read_text(), source)
+        self.assertEqual(batch.result(selector, b["id"])["outcome"], "assertion")
+        self.assertEqual(batch.guarded_compiles, 2)
