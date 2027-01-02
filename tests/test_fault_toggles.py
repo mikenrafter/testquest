@@ -207,6 +207,7 @@ class ToggleTests(TqCase):
         def invoke(argv, directory, *args, **kwargs):
             import json
             if ":tqClasses" in argv:
+                (batch.root / "clean.json").write_text("{}")
                 return subprocess.CompletedProcess(argv, 0), ""
             calls.append(argv)
             self.assertIn(":tqReplay", argv)
@@ -427,6 +428,7 @@ class ToggleTests(TqCase):
 
         def timeout(argv, *args, **kwargs):
             if ":tqClasses" in argv:
+                (batch.root / "clean.json").write_text("{}")
                 import subprocess
                 return subprocess.CompletedProcess(argv, 0), ""
             runs = json.loads((batch.root / "plan.json").read_text())["runs"]
@@ -726,6 +728,7 @@ class ToggleTests(TqCase):
 
         def invoke(argv, *args, **kwargs):
             if ":tqClasses" in argv:
+                (batch.root / "clean.json").write_text("{}")
                 return subprocess.CompletedProcess(argv, 0), ""
             (batch.root / "changed.json").write_text(json.dumps([next(changes)]))
             return subprocess.CompletedProcess(argv, 1), ""
@@ -756,6 +759,7 @@ class ToggleTests(TqCase):
 
         def hang(argv, *args, **kwargs):
             if ":tqClasses" in argv:
+                (batch.root / "clean.json").write_text("{}")
                 return subprocess.CompletedProcess(argv, 0), ""
             for i, run in enumerate(json.loads((batch.root / "plan.json").read_text())["runs"]):
                 (batch.root / f"started-{i}").touch()

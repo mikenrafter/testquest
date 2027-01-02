@@ -302,7 +302,12 @@ class Batch:
                 continue
             source, refused = guard(product.read_bytes().decode(), edits, self.root / "flags")
             self.refused.update(refused)
-            product.write_bytes(source.encode())
+            try:
+                product.write_bytes(source.encode())
+            except PermissionError as error:
+                # A read-only copy must not prevent replay of the other notes.
+                self.refuse_remaining(f"Cannot write guarded source: {error}")
+                return
         if not self.candidates.keys() - self.refused.keys():
             return
         plan = self.plan
@@ -332,6 +337,9 @@ class Batch:
         outcome, detail, _ = plan.cache.run(command, None, inventory)
         if outcome != "pass":
             self.refuse_remaining("Clean class inventory failed. Check the Gradle compile task. " + detail)
+            return
+        if not clean.is_file():
+            self.refuse_remaining("Gradle did not write the clean class inventory. Check the tqClasses task.")
             return
 
         from .fault_guards import helper_name
