@@ -100,7 +100,7 @@ public final class Handoff {
         Source source = sources.get(queue);
         if (source == null) return offer.make();
         int number = source.offer(item);
-        event("offer", source.id, number, currentTask(), here());
+        event("offer", source.id, number, currentTask(), Thread.currentThread().getId(), here());
         boolean isTaken = false;
         try {
             return isTaken = offer.make();
@@ -143,7 +143,7 @@ public final class Handoff {
 
     public static boolean complete(CompletableFuture<Object> future, Object value) {
         Source source = sources.get(future);
-        if (source != null) event("complete", source.id, currentTask(), here());
+        if (source != null) event("complete", source.id, currentTask(), Thread.currentThread().getId(), here());
         return future.complete(value);
     }
 
@@ -166,11 +166,21 @@ public final class Handoff {
     }
 
     public static Object poll(BlockingQueue<?> queue, long duration, TimeUnit unit) throws InterruptedException {
-        return read(waiting(queue), queue, queue.poll(duration, unit));
+        int wait = waiting(queue);
+        try {
+            return read(wait, queue, queue.poll(duration, unit));
+        } finally {
+            if (wait != 0) event("over", wait);
+        }
     }
 
     public static Object take(BlockingQueue<?> queue) throws InterruptedException {
-        return read(waiting(queue), queue, queue.take());
+        int wait = waiting(queue);
+        try {
+            return read(wait, queue, queue.take());
+        } finally {
+            if (wait != 0) event("over", wait);
+        }
     }
 
     private static boolean atEdit(StackTraceElement[] stack) {
@@ -198,6 +208,8 @@ public final class Handoff {
         volatile boolean started;
 
         volatile boolean isAmbiguous;
+        /** A coroutine returns to its dispatcher whenever it suspends, so the end of a dispatch ends nothing. */
+        volatile boolean isSegment;
 
         Task begin() {
             Task previous = active.get();
@@ -210,6 +222,7 @@ public final class Handoff {
         void end(Task previous) {
             worker = null;
             active.set(previous);
+            if (!isSegment) event("end", id);
         }
     }
 
@@ -281,7 +294,7 @@ public final class Handoff {
     }
 
     public static Runnable dispatch(Runnable work) {
-        handOff(work);
+        handOff(work).isSegment = true;
         return work;
     }
 
@@ -309,6 +322,17 @@ public final class Handoff {
     public static <T> Future<T> submit(ExecutorService executor, Runnable work, T value) {
         Task task = handOff(work);
         return track(executor.submit(work, value), task);
+    }
+
+    public static ScheduledFuture<?> schedule(ScheduledExecutorService executor, Runnable work, long delay, TimeUnit unit) {
+        Task task = handOff(work);
+        return track(executor.schedule(work, delay, unit), task);
+    }
+
+    public static <T> ScheduledFuture<T> schedule(ScheduledExecutorService executor, Callable<T> work, long delay,
+                                                  TimeUnit unit) {
+        Task task = handOff(work);
+        return track(executor.schedule(work, delay, unit), task);
     }
 
     public static CompletableFuture<Void> runAsync(Runnable work, Executor executor) {
@@ -363,6 +387,8 @@ public final class Handoff {
         } catch (ExecutionException failure) {
             link(failure, tasks.get(future));
             throw failure;
+        } finally {
+            if (wait != 0) event("over", wait);
         }
     }
 
@@ -373,6 +399,8 @@ public final class Handoff {
         } catch (ExecutionException | TimeoutException failure) {
             link(failure, tasks.get(future));
             throw failure;
+        } finally {
+            if (wait != 0) event("over", wait);
         }
     }
 
@@ -383,6 +411,8 @@ public final class Handoff {
         } catch (CompletionException failure) {
             link(failure, tasks.get(future));
             throw failure;
+        } finally {
+            if (wait != 0) event("over", wait);
         }
     }
 

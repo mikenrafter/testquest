@@ -110,6 +110,7 @@ public final class TraceAgent implements ClassFileTransformer {
         String receiver = switch (name) {
             case "submit" -> CONCURRENT + "ExecutorService";
             case "execute" -> CONCURRENT + "Executor";
+            case "schedule" -> CONCURRENT + "ScheduledExecutorService";
             case "get" -> CONCURRENT + "Future";
             case "join", "complete" -> CONCURRENT + "CompletableFuture";
             case "poll", "take", "offer", "put" -> CONCURRENT + "BlockingQueue";

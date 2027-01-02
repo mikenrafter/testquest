@@ -138,7 +138,7 @@ class Events:
 
     def __init__(self, lines, source_frames, moved=lambda frame: frame):
         self.sources, self.tasks, self.waits, self.offers, self.completions = {}, {}, {}, [], []
-        self.refused = set()
+        self.refused, self.ended = set(), set()
 
         def stack(text):
             return list(source_frames("\n".join("at " + frame for frame in text.split("|"))))
@@ -153,11 +153,16 @@ class Events:
                 self.tasks[fields[0]] = dict(index=index, parent=fields[1], stack=stack(fields[2]))
             elif kind == "offer":
                 self.offers.append(dict(index=index, source=fields[0], item=fields[1], task=fields[2],
-                                        stack=stack(fields[3])))
+                                        thread=fields[3], stack=stack(fields[4])))
             elif kind == "refused":
                 self.refused.add(fields[0])
             elif kind == "complete":
-                self.completions.append(dict(index=index, source=fields[0], task=fields[1], stack=stack(fields[2])))
+                self.completions.append(dict(index=index, source=fields[0], task=fields[1], thread=fields[2],
+                                             stack=stack(fields[3])))
+            elif kind == "end":
+                self.ended.add(fields[0])
+            elif kind == "over":
+                self.waits[fields[0]]["end"] = self.waits[fields[0]]["end"] or index
             elif kind == "wait":
                 self.waits[fields[0]] = dict(source=fields[1], thread=fields[2], stack=stack(fields[3]), item=None,
                                              end=None)
@@ -166,14 +171,17 @@ class Events:
             elif kind == "empty":
                 self.waits[fields[0]].update(item="0", end=index, stack=stack(fields[1]))
 
-    def chain(self, work):
-        """Each stack that led to this work, up through the tasks that handed it off."""
-        stacks = [work["stack"]]
-        task = self.tasks.get(work.get("task", work.get("parent")))
+    def handoffs(self, work):
+        """The stack of each task that led to this work, nearest first."""
+        stacks, task = [], self.tasks.get(work["task"])
         while task:
             stacks.append(task["stack"])
             task = self.tasks.get(task["parent"])
         return stacks
+
+    def unfinished(self):
+        """Where the tasks came from that never ended, as far as the trace can tell."""
+        return {self.place(task["stack"]) for key, task in self.tasks.items() if key not in self.ended}
 
     def reads(self, source):
         rows = [wait for wait in self.waits.values() if wait["source"] == source and wait["item"] not in {None, "0"}]
@@ -193,11 +201,14 @@ def moved_by(candidate):
 
 
 def missing(faulty, clean, crashes, is_edit, was_edit):
-    """Join a crash to work that the changed line handed off in the clean run and nothing did in the faulty one.
+    """Join a crash to work that the changed line handed off in the clean run and nothing ever did in the faulty one.
 
     Return (join, None) or (None, why not). The crash must sit in the call path of an empty wait. Its queue or
     future is the one made in the same place in both runs, where no other was made. A queue's wait number k is
     its k-th item, so the clean run's first k items hold exactly one that the faulty run never got.
+
+    Late work is not missing work. Nothing may reach the queue or future after the wait, up to the end of the
+    JVM. If a task queued the work in the clean run, its like must be absent from the faulty run or have ended.
     """
     def raw(frames):
         return tuple(frame for frame in frames if not frame[0].startswith(LIBRARIES))
@@ -218,18 +229,19 @@ def missing(faulty, clean, crashes, is_edit, was_edit):
     if source in faulty.refused or twin in clean.refused:
         return None, "the awaited queue refused an item"
 
-    def before(rows):
-        return [row for row in rows if wait["end"] is None or row["index"] < wait["end"]]
-
+    end = wait["end"] or float("inf")
     clean_places = {clean.place(task["stack"]) for task in clean.tasks.values()}
-    tasks = before(faulty.tasks.values())
-    offers = before(row for row in faulty.offers if row["source"] == source)
-    if edited((row["stack"] for row in [*tasks, *offers]), is_edit):
-        return None, "the changed line still handed off work"
+    tasks = faulty.tasks.values()
+    offers, completions = ([row for row in rows if row["source"] == source]
+                           for rows in (faulty.offers, faulty.completions))
     if any(place and place not in clean_places for place in (faulty.place(task["stack"]) for task in tasks)):
         return None, "the faulty run handed off work where the clean run did not"
+    if any(row["index"] > end for row in [*offers, *completions]):
+        return None, "the faulty run queued the awaited work too late"
+    if edited((row["stack"] for row in [*tasks, *offers]), is_edit):
+        return None, "the changed line still handed off work"
     if made["kind"] == "queue":
-        read = [row for row in faulty.reads(source) if row["end"] < (wait["end"] or float("inf"))]
+        read = [row for row in faulty.reads(source) if row["end"] < end]
         got = clean.reads(twin)[:len(read) + 1]
         known = {row["item"]: row for row in clean.offers}
         if len(got) <= len(read):
@@ -245,13 +257,21 @@ def missing(faulty, clean, crashes, is_edit, was_edit):
         lost = lost - places
         work = [row for row in items if clean.place(row["stack"]) in lost]
     else:
-        if any(row["task"] != "0" for row in before(row for row in faulty.completions if row["source"] == source)):
+        if any(row["task"] != "0" for row in completions):
             return None, "a task of the faulty run completed the awaited future"
         work = [row for row in clean.completions if row["source"] == twin][:1]
         if not work or work[0]["task"] == "0":
             return None, "no traced task of the clean run completed the awaited future"
+        got = []
+    unfinished = faulty.unfinished()
+    for row in work:
+        if row["task"] == "0" and row["thread"] != got[0]["thread"]:
+            return None, "the clean run queued the awaited work on a thread that is not traced"
+        # A coroutine that a timer resumes has no project frame, so nothing tells which task it belongs to.
+        if any(not place or place in unfinished for place in map(clean.place, clean.handoffs(row))):
+            return None, "a task of the faulty run may still have been about to queue the awaited work"
     # A completion is not a handoff. The task that made it was handed off.
-    stacks = [clean.chain(row)[made["kind"] == "future":] for row in work]
+    stacks = [[row["stack"]] * (made["kind"] == "queue") + clean.handoffs(row) for row in work]
     frames = [edited(rows, was_edit) for rows in stacks]
     if not all(frames):
         return None, "the clean run queued the awaited work from another line"

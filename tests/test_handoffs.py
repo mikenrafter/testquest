@@ -92,6 +92,36 @@ class Handoffs(TqCase):
                     if (true) queue.add { }
                     else pool.execute { Thread.sleep(2000); queue.add { } }
                 }
+                fun workerPost(queue: BlockingQueue<() -> Unit>) {
+                    pool.execute {
+                        if (true) queue.add { }
+                    }
+                }
+                fun lag(queue: BlockingQueue<() -> Unit>) {
+                    pool.execute {
+                        Thread.sleep(if (true) 0L else 600L); queue.add { }
+                    }
+                }
+                fun stall(queue: BlockingQueue<() -> Unit>) {
+                    pool.execute {
+                        Thread.sleep(if (true) 0L else 60_000L); queue.add { }
+                    }
+                }
+                fun suspended(queue: BlockingQueue<() -> Unit>) {
+                    CoroutineScope(Dispatchers.Default).launch {
+                        delay(if (true) 1L else 60_000L); queue.add { }
+                    }
+                }
+                val timer = Executors.newScheduledThreadPool(1)
+                fun scheduled(queue: BlockingQueue<() -> Unit>) {
+                    if (true) queue.add { }
+                    else timer.schedule({ queue.add { } }, 60, TimeUnit.SECONDS)
+                }
+                fun lagFuture(done: CompletableFuture<Int>) {
+                    val work = Runnable { done.complete(1) }
+                    if (true) pool.execute(work)
+                    pool.execute { Thread.sleep(600); work.run() }
+                }
                 fun twoPosts(queue: LinkedBlockingQueue<() -> Unit>) {
                     run {
                         queue += { }
@@ -161,6 +191,12 @@ class Handoffs(TqCase):
                 }
                 @Test fun post() { Product.post(queue); work(1) }
                 @Test(timeout = 2000) fun take() { Product.post(queue); queue.take()() }
+                @Test fun workerPost() { Product.workerPost(queue); work(1) }
+                @Test fun lag() { Product.lag(queue); try { work(1) } finally { Thread.sleep(600) } }
+                @Test fun stall() { Product.stall(queue); work(1) }
+                @Test fun suspended() { Product.suspended(queue); work(1) }
+                @Test fun scheduled() { Product.scheduled(queue); work(1) }
+                @Test fun lagFuture() = try { finished(Product::lagFuture) } finally { Thread.sleep(600) }
                 @Test fun twoPosts() { Product.twoPosts(queue); work(2) }
                 @Test fun otherPost() { Product.otherPost(queue); work(1) }
                 @Test fun latePost() { Product.latePost(queue); work(1) }
@@ -273,6 +309,7 @@ class Handoffs(TqCase):
         block = self.product.read_text().split("fun twoPosts", 1)[1]
         block = block[block.index("run {"):block.index("}\n", block.index("{ }") + 4) + 1]
         for name, edits in (("post", None), ("take", [self.edit("post")]), ("finish", None), ("fill", None),
+                            ("workerPost", None),
                             ("twoPosts", [self.edit("twoPosts", block, "Unit")])):
             with self.subTest(name=name):
                 status, reason, evidence = self.replay(name, edits=edits)
@@ -295,6 +332,18 @@ class Handoffs(TqCase):
                 ("ignoredPoll", "post", "the crash was not in a traced wait")):
             with self.subTest(name=name):
                 status, reason, evidence = self.replay(name, function)
+                self.assertEqual(status, "inconclusive", evidence["mutants"][0]["detail"][:1200])
+                self.assertIn(cause, reason)
+
+    # why: a fault that only delays the work has not prevented the handoff.
+    # catches: reading the faulty run up to the failed wait, when the offer comes later, or taking silence
+    #   for proof while the task that would queue the work still runs, sleeps or waits for its time.
+    def test_late_handoff_is_not_missing(self):
+        late, pending = "the faulty run queued the awaited work too late", "may still have been about to queue"
+        for name, cause in (("lag", late), ("lagFuture", late), ("stall", pending), ("suspended", pending),
+                            ("scheduled", "the faulty run handed off work where the clean run did not")):
+            with self.subTest(name=name):
+                status, reason, evidence = self.replay(name)
                 self.assertEqual(status, "inconclusive", evidence["mutants"][0]["detail"][:1200])
                 self.assertIn(cause, reason)
 
