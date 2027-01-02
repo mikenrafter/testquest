@@ -40,24 +40,43 @@ def _reason(node, body, candidate):
     return None
 
 
-def _inferred_safe(body, node, replacement):
-    """A conditional must not turn an inferred Int into Long or Any."""
-    if not body.text().startswith("=") or any(c.kind() == ":" for c in body.parent().children()):
-        return True
-    # A literal whose type is stable needs no annotation on the outer function.
-    probe = parse_syntax("fun tq() = " + replacement.decode(), "kotlin")
-    if probe.errors():
+def _static_type(node):
+    """Only accept types established by the expression itself, without context."""
+    kind = node.kind()
+    if kind in {"boolean_literal", "true", "false", "comparison_expression", "equality_expression"}:
+        return "boolean"
+    if kind == "binary_expression" and any(
+            c.kind() in {"<", "<=", ">", ">=", "==", "!="} for c in node.children()):
+        return "boolean"
+    if kind in {"long_literal", "string_literal", "character_literal"}:
+        return kind
+    if kind in {"integer_literal", "decimal_integer_literal"}:
+        digits = node.text().replace("_", "")
+        if digits.endswith(("L", "l")):
+            return "long_literal"
+        if digits.isdecimal() and len(digits) <= 10 and int(digits) <= 2147483647:
+            return "int"
+    return None
+
+
+def _same_type(node, replacement, java):
+    # Even inside a block with an explicit return type, a local initializer or
+    # argument can change the overload selected by the rest of the method.
+    original = _static_type(node)
+    if original is None:
         return False
-    functions = query(probe.root, "function_declaration")
-    if len(functions) != 1 or not (probe_body := body_of(functions[0])):
+    text = replacement.decode().strip()
+    if java:
+        probe = parse_syntax("class V { Object f() { return " + text + "; } }", "java")
+        bodies = query(probe.root, "return_statement")
+    else:
+        probe = parse_syntax("fun tq() = " + text, "kotlin")
+        bodies = query(probe.root, "function_body")
+    if probe.errors() or len(bodies) != 1:
         return False
-    values = children(probe_body)
-    if not values or values[0].kind() != node.kind():
-        return False
-    if node.kind() == "integer_literal":
-        return all(int(value.replace("_", "")) <= 2147483647 for value in (node.text(), values[0].text()))
-    return node.kind() in {"long_literal", "string_literal", "character_literal", "boolean_literal",
-                           "comparison_expression", "equality_expression"}
+    values = children(bodies[0])
+    return (len(values) == 1 and values[0].text() == text
+            and _static_type(values[0]) == original)
 
 
 def _replacement_creates_class(blob, edit, java):
@@ -148,11 +167,6 @@ def guard(source, candidates, flags):
             continue
         left, right = span(node)
         replacement = blob[left:start] + edit["after"].encode() + blob[end:right]
-        type_preserving = {"comparison-boundary", "boolean-swap", "negate-condition", "drop-call"}
-        if (not java and edit.get("operator") not in type_preserving
-                and not _inferred_safe(body, node, replacement)):
-            refused[key] = "inferred result could change type. Declare the type or edit a same-type literal"
-            continue
         if node.kind() in {"function_body", "block", "statements", "variable_declaration",
                            "local_variable_declaration", "property_declaration"} or not replacement.strip():
             refused[key] = "edit spans declarations or removes a value. Replace a single expression"
@@ -161,6 +175,17 @@ def guard(source, candidates, flags):
         duplicates = (start, end) != (left, right) and query(node, *kinds)
         if duplicates or (edit.get("operator") != "negate-condition" and _replacement_creates_class(blob, edit, java)):
             refused[key] = "branch would duplicate generated classes. Edit inside the lambda or class"
+            continue
+        # Derived boolean, statement and typed return operators are constructed
+        # for those contexts. Arbitrary patch and pin expressions have no such proof.
+        operator = edit.get("operator")
+        known = operator in {"comparison-boundary", "boolean-swap", "negate-condition", "drop-call"}
+        declared = operator == "default-return" and edit.get("type_basis") == "declared"
+        boolean_body = (not java and node.parent() == body and body.text().startswith("=")
+                        and any(c.kind() == ":" for c in body.parent().children())
+                        and children(body.parent())[-2].text() == "Boolean" and replacement in {b"false", b"true"})
+        if not (known or declared or boolean_body or _same_type(node, replacement, java)):
+            refused[key] = "cannot prove equal expression types. Use same-type literals to preserve overloads"
             continue
         sites[left, right].append((key, replacement, edit.get("operator"), node.kind()))
 
