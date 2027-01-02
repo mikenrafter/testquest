@@ -283,3 +283,58 @@ class ToggleTests(TqCase):
                                       notes, manifests, [], None)
         self.assertFalse(plan.batches)
         self.assertIn("--tests", manifests[0]["fallback"])
+
+    def compare_variants(self, path, source, before, after, *, mode=None, reason):
+        """Compile in separate directories so stale classes cannot mask a change."""
+        flags = self.scratch / "flags"
+        candidate = edit(path, source, before, after)
+        guarded, refused = runtime_faults.guard(source, [candidate], flags)
+
+        def compile_and_run(name, text, active=""):
+            directory = self.repo / name
+            directory.mkdir()
+            (directory / path).write_text(text)
+            flags.write_text(active)
+            if path.endswith(".java"):
+                compiler, command = ["javac", path], ["java", "V"]
+            else:
+                compiler = ["kotlinc", path, "-d", "."]
+                if mode:
+                    compiler.append("-Xlambdas=" + mode)
+                command = ["kotlin", "-classpath", ".", "VKt"]
+            subprocess.run(compiler, cwd=directory, check=True, timeout=90)
+            return subprocess.check_output(command, cwd=directory, text=True, timeout=30)
+
+        clean = compile_and_run("clean", source)
+        mutant = compile_and_run("mutant", source.replace(before, after, 1))
+        self.assertNotEqual(clean, mutant)
+        if refused:
+            self.assertEqual(guarded, source)
+            self.assertIn(reason, refused[candidate["id"]])
+        else:
+            self.assertEqual(clean, compile_and_run("control", guarded))
+            self.assertEqual(mutant, compile_and_run("active", guarded, candidate["id"]))
+
+    @unittest.skipUnless(shutil.which("javac"), "needs a JDK")
+    def test_java_inferred_local_resolves_same_overload_as_source(self):
+        self.compare_variants("V.java", """
+            class V {
+                static String pick(CharSequence s) { return "pass"; }
+                static String pick(StringBuilder s) { return "fail"; }
+                public static void main(String[] args) {
+                    var value = "clean";
+                    System.out.print(pick(value));
+                }
+            }
+        """, '"clean"', 'new StringBuilder("dirty")', reason="type")
+
+    @unittest.skipUnless(shutil.which("kotlinc"), "needs kotlinc")
+    def test_kotlin_inferred_local_resolves_same_overload_as_source(self):
+        self.compare_variants("V.kt", """
+            fun pick(s: CharSequence) = "pass"
+            fun pick(s: StringBuilder) = "fail"
+            fun main() {
+                val value = "clean"
+                print(pick(value))
+            }
+        """, '"clean"', 'StringBuilder("dirty")', reason="type")
