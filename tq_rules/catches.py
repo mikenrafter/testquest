@@ -341,7 +341,7 @@ def script_replay(base, path, selector, manifest, environment, source_commit, so
 
 
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
-                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None):
+                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None, batch=None):
     from . import gradle_adapter
     from .test_runner import Runner
 
@@ -384,13 +384,17 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
 
     # Keep mutant class files out of the clean Gradle build. Its compile
     # and named tests share a directory even when several workers are active.
-    with cache.control_lock:
-        outcome, detail, _ = cache.run(compile_command, None, partial(compile_source, cache.control))
-        if outcome != "pass":
-            evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
-            status = "error" if outcome == "rejected" else "inconclusive"
-            return status, "Baseline compilation did not pass. " + detail, evidence
-        clean = cache.baseline(runner, path, selector, task, argv)
+    if batch and batch.results:
+        clean = batch.control(selector)
+        evidence["fault_sets"] = batch.sets(selector)
+    else:
+        with cache.control_lock:
+            outcome, detail, _ = cache.run(compile_command, None, partial(compile_source, cache.control))
+            if outcome != "pass":
+                evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
+                status = "error" if outcome == "rejected" else "inconclusive"
+                return status, "Baseline compilation did not pass. " + detail, evidence
+            clean = cache.baseline(runner, path, selector, task, argv)
     if clean is None:
         evidence["baseline"] = dict(test=selector, classifier="junit", outcome="pass", detail="", isolated=False)
     else:
@@ -399,8 +403,13 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             return baseline_failure(evidence)
 
     def execute(candidate):
-        directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
-        mutant = replay_candidate(directory, candidate, selector, run_edit)
+        if batch and candidate["id"] not in batch.refused:
+            mutant = batch.result(selector, candidate["id"])
+        else:
+            directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
+            mutant = replay_candidate(directory, candidate, selector, run_edit)
+            if batch:
+                mutant["fallback"] = batch.refused[candidate["id"]]
         if clean is None and mutant["outcome"] == "assertion":
             # Verify before streaming. A sibling in the batch may have prepared
             # JVM state that the named test cannot reproduce on its own.
@@ -496,7 +505,7 @@ def summarize(evidence, mutants):
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
-        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1):
+        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1, fault_sets="source"):
     if jobs < 1:
         raise ValueError("--jobs must be at least 1")
     repository = repo.root(repository)
@@ -605,6 +614,9 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     manifests[indices[0]] = manifest
                     if manifest["mutants"]:
                         cache.add_control(path, test, command, compile_task)
+        from . import runtime_faults
+        toggles = runtime_faults.prepare(base, temp, environment, command, compile_task, fault_sets,
+                                         notes, manifests, pins, build_template)
         workers = local()
         results = [None] * len(notes)
         width = max(1, jobs // max(1, len(groups)))
@@ -621,7 +633,10 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             path, line, test, description, patch, declaration = notes[index]
             qualified, body_hash = declaration.qualified, declaration.body_hash
             derived = None
-            if patch:
+            switched = toggles.replay(index, test) if toggles and patch else None
+            if switched:
+                status, detail = switched
+            elif patch:
                 is_c = path.suffix in C_LANGUAGES
                 if is_c and (build_template is None or command is None):
                     status, detail = "error", "C fault replay requires --build-cmd and a test executable in --cmd."
@@ -665,13 +680,16 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     status, detail, derived = derived_replay(
                         directory, path, test, manifest, environment, command, compile_task=compile_task,
                         source_commit=source_commit, source_tree=source_tree, emit=publish,
-                        jobs=width, snapshot_base=base, cache=cache)
+                        jobs=width, snapshot_base=base, cache=cache,
+                        batch=toggles.derived.get(index) if toggles else None)
                 else:
                     status, detail, derived = previous["status"], previous["detail"], previous["derived"]
             else:
                 status, detail = "unreplayable", ""
             row = dict(path=str(path), line=line, test=test, description=description,
                        status=status, detail=detail)
+            if toggles and patch:
+                toggles.annotate(row, index, test)
             if derived is not None:
                 row.update(strategy="derived-source-v1", note_relation="unverified", derived=derived)
                 if inventory:
@@ -699,7 +717,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
             def execute_pin(entry):
                 directory = base if jobs == 1 else worker_copy(base, temp, workers)
                 completed = []
-                for row in gradle_adapter.pin_rows(directory, entry, command, inventory, unreadable):
+                for row in gradle_adapter.pin_rows(directory, entry, command, inventory, unreadable, toggles):
                     completed.append(row)
                     publish(dict(event="note", row=row))
                 return completed

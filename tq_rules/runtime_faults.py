@@ -1,0 +1,302 @@
+"""Compile one guarded JVM snapshot, then run each selection in a fresh test JVM."""
+from collections import defaultdict
+import hashlib
+from itertools import combinations
+import json
+from pathlib import Path
+import shlex
+import shutil
+import tempfile
+
+from . import catches, gradle_adapter
+from .test_runner import Run
+
+
+def guard(source, candidates, flags):
+    from .fault_guards import guard as rewrite
+    return rewrite(source, candidates, flags)
+
+
+# One Gradle invocation. The original test task supplies the classpath, JVM
+# options and framework. Distinct Test tasks isolate static state and reports.
+# They must be ordered because child JVMs also read the selection file.
+INIT = """
+gradle.projectsEvaluated {
+    if (gradle.parent != null) return
+    def dir = new File(System.getProperty('tq.batch'))
+    def plan = new groovy.json.JsonSlurper().parse(new File(dir, 'plan.json'))
+    def original = gradle.rootProject.tasks.getByPath(plan.task)
+    def project = original.project
+    def aggregate = project.tasks.create('tqReplay')
+    def previous = null
+    plan.runs.eachWithIndex { run, i ->
+        def target = new File(dir, i.toString())
+        def task = project.tasks.create("tqRun$i", Test)
+        original.copyTo(task)
+        task.testClassesDirs = original.testClassesDirs
+        task.classpath = original.classpath
+        task.javaLauncher.set(original.javaLauncher)
+        task.dependsOn(original.dependsOn)
+        if (original.options instanceof org.gradle.api.tasks.testing.junitplatform.JUnitPlatformOptions) {
+            task.useJUnitPlatform { copyFrom(original.options) }
+        } else if (original.options instanceof org.gradle.api.tasks.testing.junit.JUnitOptions) {
+            task.useJUnit {
+                includeCategories(original.options.includeCategories as String[])
+                excludeCategories(original.options.excludeCategories as String[])
+            }
+        } else {
+            throw new GradleException('tq requires a JUnit test task')
+        }
+        task.filter.setIncludePatterns(run.test)
+        task.reports.junitXml.outputLocation.set(target)
+        task.reports.junitXml.required.set(true)
+        task.reports.html.required.set(false)
+        task.ignoreFailures = true
+        task.outputs.upToDateWhen { false }
+        if (previous) task.mustRunAfter(previous)
+        previous = task
+        aggregate.dependsOn(task)
+        def flags = new File(dir, 'flags')
+        task.doFirst { flags.text = run.flags }
+        task.afterSuite { desc, result ->
+            if (!desc.parent) {
+                if (flags.text != run.flags) throw new GradleException('tq switches changed')
+                new File(dir, "status-$i").text = result.resultType.name()
+            }
+        }
+    }
+}
+"""
+
+
+class Batch:
+    def __init__(self, plan, template, task):
+        self.plan, self.template, self.task = plan, template, task
+        self.root = Path(tempfile.mkdtemp(dir=plan.temp, prefix="toggles-")).resolve()
+        self.directory = self.root / "source"
+        self.paths = {}
+        self.candidates = {}
+        self.selected = defaultdict(dict)
+        self.refused = {}
+        self.results = {}
+        self.groups = defaultdict(list)
+
+    def selections(self):
+        enabled = self.candidates.keys() - self.refused.keys()
+        if not enabled:
+            return
+        for selector, candidates in self.selected.items():
+            yield selector, ()
+            for key in candidates:
+                if key in enabled:
+                    yield selector, (key,)
+            if self.plan.mode == "pairs":
+                for pair in combinations(sorted(enabled), 2):
+                    a, b = pair
+                    if ((a in candidates or b in candidates)
+                            and self.candidates[a]["path"] == self.candidates[b]["path"]):
+                        yield selector, pair
+            elif self.plan.mode == "all":
+                yield selector, "all"
+
+    def prepare(self):
+        files = defaultdict(list)
+        for candidate in self.candidates.values():
+            files[candidate["path"]].append(candidate)
+        shutil.copytree(self.plan.base, self.directory, symlinks=True)
+        for path, edits in files.items():
+            product = self.directory / path
+            source, refused = guard(product.read_bytes().decode(), edits, self.root / "flags")
+            self.refused.update(refused)
+            product.write_bytes(source.encode())
+        selections = list(self.selections())
+        if not selections:
+            return
+        runs = [dict(test=test, flags="all" if ids == "all" else ",".join(ids)) for test, ids in selections]
+        test_task = next(arg for arg in self.template[1:] if gradle_adapter.task_name(arg))
+        (self.root / "plan.json").write_text(json.dumps(dict(task=":" + test_task.lstrip(":"), runs=runs)))
+        script = self.root / "init.gradle"
+        script.write_text(INIT)
+        argv = list(gradle_adapter.compile_command(self.template, "{test}", self.task))
+        argv.extend([self.task.rpartition(":")[0] + ":tqReplay", "--no-configuration-cache",
+                     f"--init-script={script}", f"-Dtq.batch={self.root}"])
+        timeout = int(self.plan.environment.get("TQ_GRADLE_TIMEOUT", "600"))
+        if timeout <= 0:
+            raise ValueError("TQ_GRADLE_TIMEOUT must be positive.")
+        result, error = catches.invoke(argv, self.directory, self.plan.environment, timeout=timeout)
+        if not result or result.returncode:
+            detail = error if not result else (result.stderr or result.stdout).strip()
+            reason = "Guarded Gradle batch failed. Check the test task or narrow the edit. " + detail[:800]
+            self.refused.update(dict.fromkeys(self.candidates.keys() - self.refused.keys(), reason))
+            return
+        if not (self.root / "status-0").exists():
+            reason = "Gradle did not confirm the control. Use a JUnit test task with XML reports"
+            self.refused.update(dict.fromkeys(self.candidates.keys() - self.refused.keys(), reason))
+            return
+        for i, (test, ids) in enumerate(selections):
+            report = dict(selector=test, fresh_xml=False, exactly_one=False)
+            status = self.root / f"status-{i}"
+            state = status.read_text() if status.exists() else ""
+            if state in {"SUCCESS", "FAILURE"}:
+                command = [part.replace("{test}", test) for part in self.template]
+                outcome, detail = gradle_adapter.run(
+                    command, self.directory, self.paths[test], test, self.plan.environment,
+                    baseline=not ids, report=report, captured=(self.root / str(i), state == "FAILURE"))
+            else:
+                outcome, detail = "error", "Gradle did not confirm a complete test execution."
+            run = Run("junit", outcome, detail)
+            if ids == "all" or len(ids) > 1:
+                active = sorted(self.candidates.keys() - self.refused.keys()) if ids == "all" else list(ids)
+                self.groups[test].append(dict(attribution="set", active=active, outcome=outcome, detail=detail,
+                                              test=test, failed_tests=[test] if state == "FAILURE" else []))
+            else:
+                self.results[test, ids] = run, report
+
+    def control(self, test):
+        return self.results[test, ()][0]
+
+    def result(self, test, key):
+        run, report = self.results[test, (key,)]
+        return dict(self.candidates[key], selector=test, compiled=True, report=report,
+                    outcome=run.outcome, detail=run.detail, active=[key])
+
+    def sets(self, test):
+        return self.groups[test]
+
+def materialize(base, temp, environment, *, patch=None, pin=None):
+    """Let the normal applier define the exact edit. Accept only one production file."""
+    from . import catches, pinned_mutants
+
+    if pin:
+        path = pin.file
+    else:
+        try:
+            patch = catches.relative_patch(base, patch)
+        except ValueError:
+            return None
+        result, _ = catches.invoke(["git", "apply", "--numstat", "-z", "--", str(patch)], base, environment)
+        if not result or result.returncode or result.stdout.count("\0") != 1:
+            return None
+        path = Path(result.stdout.rstrip("\0").split("\t", 2)[-1])
+    if (path.is_absolute() or ".." in path.parts or path.suffix not in {".java", ".kt"}
+            or (base / path).resolve() != base / path or not (base / path).is_file()
+            or not any(parent.name == "main" and parent.parent.name == "src" for parent in path.parents)):
+        return None
+    with tempfile.TemporaryDirectory(dir=temp) as scratch:
+        root = Path(scratch)
+        (root / path).parent.mkdir(parents=True)
+        shutil.copy2(base / path, root / path)
+        if pin:
+            if pinned_mutants.apply(root, pin).outcome is not None:
+                return None
+        else:
+            applied, _ = catches.invoke(["git", "apply", "--", str(patch)], root, environment)
+            if not applied or applied.returncode:
+                return None
+        target = root / path
+        if (target.is_symlink() or not target.is_file()
+                or target.stat().st_mode != (base / path).stat().st_mode):
+            return None
+        before, after = (base / path).read_bytes().decode(), target.read_bytes().decode()
+    if before == after:
+        return None
+    start = 0
+    while start < min(len(before), len(after)) and before[start] == after[start]:
+        start += 1
+    end, replacement = len(before), len(after)
+    while min(end, replacement) > start and before[end - 1] == after[replacement - 1]:
+        end -= 1
+        replacement -= 1
+    return dict(path=str(path), source_hash=hashlib.sha256(before.encode()).hexdigest(),
+                id=hashlib.sha256(str(path).encode() + b"\0" + after.encode()).hexdigest(),
+                start=len(before[:start].encode()), end=len(before[:end].encode()),
+                before=before[start:end], after=after[start:replacement])
+
+
+class Plan:
+    def __init__(self, base, temp, environment, command, compile_task, mode):
+        self.base, self.temp = base, temp
+        self.environment, self.command = environment, command
+        self.compile_task, self.mode = compile_task, mode
+        self.batches = {}
+        self.derived = {}
+        self.explicit = {}
+        self.reasons = {}
+
+    def register(self, path, test, candidates):
+        template = tuple(shlex.split(self.command or gradle_adapter.command(path)))
+        if sum(part.count("{test}") for part in template) != 1 or "{test}" not in template:
+            return None
+        argv = [part.replace("{test}", test) for part in template]
+        try:
+            task = gradle_adapter.compilation_task(argv, path, test, explicit=self.compile_task)
+        except ValueError:
+            return None
+        if not gradle_adapter.project_exists(self.base, path):
+            return None
+        if (template, task) not in self.batches:
+            self.batches[template, task] = Batch(self, template, task)
+        batch = self.batches[template, task]
+        batch.paths[test] = path
+        for candidate in candidates:
+            batch.candidates[candidate["id"]] = candidate
+            batch.selected[test][candidate["id"]] = candidate
+        return batch
+
+    def add_explicit(self, key, path, test, **edit):
+        try:
+            candidate = materialize(self.base, self.temp, self.environment, **edit)
+        except (OSError, ValueError):
+            candidate = None
+        if candidate:
+            batch = self.register(path, test, [candidate])
+            if batch:
+                self.explicit[key] = batch, candidate["id"]
+                return
+        self.reasons[key] = "Use a single production method edit and one exact Gradle --tests selector."
+
+    def prepare(self):
+        for batch in self.batches.values():
+            batch.prepare()
+        for key, (batch, fault) in self.explicit.items():
+            if fault in batch.refused:
+                self.reasons[key] = batch.refused[fault]
+
+    def replay(self, key, selector):
+        if key not in self.explicit or key in self.reasons:
+            return None
+        batch, fault = self.explicit[key]
+        clean = batch.control(selector)
+        if clean.outcome != "pass":
+            return "error", "Isolated guarded baseline did not pass. " + clean.detail
+        result = batch.result(selector, fault)
+        return {"assertion": "red", "pass": "green"}.get(result["outcome"], "error"), result["detail"]
+
+    def annotate(self, row, key, selector):
+        if key in self.reasons:
+            row["fallback"] = self.reasons[key]
+        elif key in self.explicit:
+            batch, fault = self.explicit[key]
+            row.update(active=[fault], fault_sets=batch.sets(selector))
+
+
+def prepare(base, temp, environment, command, compile_task, mode, notes, manifests, pins, build):
+    if mode == "source":
+        return None
+    plan = Plan(base, temp, environment, command, compile_task, mode)
+    for index, manifest in manifests.items():
+        path, _, selector = notes[index][:3]
+        if manifest["mutants"]:
+            plan.derived[index] = plan.register(path, selector, manifest["mutants"])
+    for index, (path, _, selector, _, patch, _) in enumerate(notes):
+        if patch and path.suffix in {".kt", ".java", ".kts"}:
+            if build:
+                plan.reasons[index] = "A custom build command needs source replay. Use a direct Gradle task."
+            else:
+                plan.add_explicit(index, path, selector, patch=patch.strip())
+    for pin, name, matches in pins:
+        if len(matches) == 1:
+            path, test = matches[0]
+            plan.add_explicit((pin.id, name), path, test.identifier, pin=pin)
+    plan.prepare()
+    return plan

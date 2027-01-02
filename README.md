@@ -190,11 +190,48 @@ command is:
 
 Use `TQ_GRADLE_TASK=:app:test` for a different task, or pass a direct Gradle
 command with `--cmd './gradlew :app:test --tests {test}'`. The default timeout
-is 600 seconds per invocation; `TQ_GRADLE_TIMEOUT` changes it. Explicit patches
-and pins force tasks to rerun with the build cache disabled. Derived source
-replays first compile the whole selected unit-test source set:
-`:app:compileDebugUnitTestSources` for Android debug, or `:app:testClasses`
-for a JVM `:app:test` task. Other Android variants keep their module and variant.
+is 600 seconds per invocation. Set `TQ_GRADLE_TIMEOUT` to change it.
+
+#### JVM fault sets
+
+`tq catches` compiles compatible Kotlin and Java edits together once per
+Gradle test task. It runs each selected test alone with every fault off.
+The control must pass before any fault earns credit. Each execution starts
+a fresh test JVM and writes its own JUnit XML.
+
+```sh
+tq catches --path model --cmd './gradlew :model:test --tests {test}' --fault-sets pairs --json
+```
+
+- `single` runs each fault alone. This is the default.
+- `pairs` also runs each pair of faults in the same file against the tests
+  that selected either fault.
+- `all` also runs every selected test with all compatible faults on.
+- `source` builds each edit separately. Use it for a custom Gradle test
+  task with extra actions that the generated test tasks cannot reproduce.
+
+Each generated test task writes an empty file, a comma-separated list of
+fault IDs or `all` before it starts. Child JVMs read the same file.
+The generated code reads it once per class loader and stores a boolean
+per fault. When an edit replaces an entire expression, edits inside that
+expression have no effect while the replacement is active.
+
+Each `fault_sets` entry reports the active IDs, the test, its outcome and
+`failed_tests`. Derived notes store these entries under `derived`.
+Set results describe the combination. Only single faults count in the ledger.
+
+A constant, static initializer or edit that could change type inference
+may need its own build. The single-fault result gives the reason in
+`fallback`. To make the edit switchable, change one expression inside
+a method and preserve its type. Separate builds stay out of combinations.
+
+#### Separate source builds
+
+Explicit patches and pins force tasks to rerun with the build cache disabled.
+Derived source replays compile the selected unit-test source set first.
+The task is `:app:compileDebugUnitTestSources` for Android debug or
+`:app:testClasses` for a JVM `:app:test` task. Other Android variants keep
+their module and variant.
 
 For derived faults, `tq` compiles the unmodified source once per Gradle
 compile command in each run. When the only placeholder is the value of

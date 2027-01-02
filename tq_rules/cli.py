@@ -68,6 +68,9 @@ def main():
                         help="Build command for C or Java, run before --cmd in each copy. Accepts {test}.")
     replay.add_argument("--candidate-budget", type=int, default=4,
                         help="Maximum derived source candidates per named test (default: 4).")
+    replay.add_argument("--fault-sets", choices=("single", "pairs", "all", "source"), default="single",
+                        help="JVM faults alone (default), plus same-file pairs or all together, "
+                             "or source replay with a separate build per edit.")
     replay.add_argument("--compile-task", help="Explicit Gradle compile task for a custom unit-test task.")
     replay.add_argument("--jobs", type=int, default=1,
                         help="Maximum replay workers (default 1). Extra build copies can make "
@@ -125,7 +128,7 @@ def main():
             rows = catches.run(options.repo, options.worktree, options.cmd,
                                build_command=options.build_cmd, parser=parse,
                                candidate_budget=options.candidate_budget, compile_task=options.compile_task,
-                               selectors=options.test, paths=options.path, jobs=options.jobs,
+                               selectors=options.test, paths=options.path, jobs=options.jobs, fault_sets=options.fault_sets,
                                emit=print_event if options.jsonl else None)
             if options.jsonl:
                 return replay_exit_code(rows)
@@ -185,6 +188,12 @@ def print_replays(rows, as_json):
             print("{path}:{line} {status} {test} {description}".format(**row))
             if row["detail"]:
                 print(row["detail"])
+            evidence = row.get("derived", row)
+            for item in evidence.get("mutants", [row]):
+                if item.get("fallback"):
+                    print("Separate build", item.get("id", row["test"]), item["fallback"])
+            for group in evidence.get("fault_sets", []):
+                print("Fault set", ",".join(group["active"]), group["outcome"], group["test"])
     return replay_exit_code(rows)
 
 

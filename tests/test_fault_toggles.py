@@ -234,3 +234,40 @@ class ToggleTests(TqCase):
         guarded, refused = runtime_faults.guard(source, [candidate], self.scratch / "flags")
         self.assertEqual(guarded, source)
         self.assertIn("class", refused[candidate["id"]])
+
+    def test_patch_and_pin_register_on_same_build(self):
+        from tq_rules import pinned_mutants
+
+        self.write("settings.gradle", "")
+        product = "src/main/java/example/V.java"
+        source = self.write(product, """
+            package example;
+            class V {
+                static int number() {
+                    // tq-mutant M-1 constant assumes=A-1 killed-by=example.VTest.value
+                    // | return 5;
+                    return 3;
+                }
+            }
+        """).read_text()
+        self.write("increment.patch", """
+            --- a/src/main/java/example/V.java
+            +++ b/src/main/java/example/V.java
+            @@ -5,3 +5,3 @@
+                     // | return 5;
+            -        return 3;
+            +        return 4;
+                 }
+        """)
+        pin, = pinned_mutants.parse_inline(Path(product), source)
+        selector = "example.VTest.value"
+        path = Path("src/test/java/example/VTest.java")
+        plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
+                                   "gradle :test --tests {test}", None, "single")
+        plan.add_explicit(0, path, selector, patch="increment.patch")
+        plan.add_explicit((pin.id, selector), path, selector, pin=pin)
+        self.assertFalse(plan.reasons)
+        batch, = plan.batches.values()
+        self.assertEqual({c["after"] for c in batch.candidates.values()}, {"4", "5"})
+        self.assertEqual(len(list(batch.selections())), 3)
+        self.assertEqual((self.repo / product).read_text(), source)

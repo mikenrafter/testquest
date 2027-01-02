@@ -196,7 +196,7 @@ def failed_compilation(result, module):
 
 
 def run(argv, directory, path, selector, environment, *, compiled=False, baseline=False, report=None,
-        compile_task=None, controls=()):
+        compile_task=None, controls=(), captured=None):
     """A build, crash, skipped/missing test or ambiguous report is never an assertion kill."""
     if report is not None:
         report.update(fresh_xml=False, exactly_one=False)
@@ -221,7 +221,7 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
         lock_path = directory / ".tq-gradle.lock"
         with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if reports.exists():
+            if captured is None and reports.exists():
                 shutil.rmtree(reports)
             timeout = int(environment.get("TQ_GRADLE_TIMEOUT", "600"))
             if timeout <= 0:
@@ -235,10 +235,17 @@ def run(argv, directory, path, selector, environment, *, compiled=False, baselin
                 # Keep --tests and --rerun attached to the test, never the compile gate.
                 index = argv.index(tasks[0])
                 argv = [*argv[:index], compile_task, *argv[index:]]
-            result, error = catches.invoke([*argv, rerun, "--no-build-cache"],
-                                           directory, environment, timeout=timeout)
-            if result is None:
-                return "error", error
+            if captured is None:
+                result, error = catches.invoke([*argv, rerun, "--no-build-cache"],
+                                               directory, environment, timeout=timeout)
+                if result is None:
+                    return "error", error
+            else:
+                # A batch already ran this selector in a dedicated Test task.
+                # Verify its own fresh reports against the root suite's status.
+                from types import SimpleNamespace
+                reports, failed = captured
+                result = SimpleNamespace(returncode=int(failed))
             cases = []
             for report_path in sorted(reports.glob("TEST-*.xml")):
                 if report_path.is_symlink():
@@ -314,7 +321,7 @@ def pin_tests(base, files, tests):
                 yield pin, name, matches
 
 
-def pin_rows(base, entry, template, inventory, unreadable):
+def pin_rows(base, entry, template, inventory, unreadable, toggles=None):
     """Apply one JVM pin in a disposable snapshot and restore its original bytes."""
     from . import pinned_mutants
     from .test_runner import Runner
@@ -330,8 +337,15 @@ def pin_rows(base, entry, template, inventory, unreadable):
             yield dict(path=error["path"], line=error["line"], test=name,
                        description=pin.flip, status="inconclusive",
                        detail=error["message"])
+    key = (pin.id, name)
+    switched = None
     if len(matches) == 1:
         test_path, test = matches[0]
+        if toggles:
+            switched = toggles.replay(key, test.identifier)
+    if switched:
+        status, detail = switched
+    elif len(matches) == 1:
         runner = Runner(replay_command(test_path, template))
         clean = runner.run(base, test_path, test.identifier)
         if clean.outcome != "pass":
@@ -349,6 +363,8 @@ def pin_rows(base, entry, template, inventory, unreadable):
                 (base / pin.file).write_bytes(original)
     row = dict(path=str(path), line=pin.start + 1, test=name, pin=pin.id,
                description=pin.flip, status=status, detail=detail)
+    if toggles and len(matches) == 1:
+        toggles.annotate(row, key, test.identifier)
     if not inventory:
         row["mutant"] = pin.id
     elif status in {"red", "green"}:
