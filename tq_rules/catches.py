@@ -410,6 +410,8 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             mutant = replay_candidate(directory, candidate, selector, run_edit)
             if batch:
                 mutant["fallback"] = batch.refused[candidate["id"]]
+            elif "fallback" in manifest:
+                mutant["fallback"] = manifest["fallback"]
         if clean is None and mutant["outcome"] == "assertion":
             # Verify before streaming. A sibling in the batch may have prepared
             # JVM state that the named test cannot reproduce on its own.

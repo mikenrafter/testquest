@@ -106,6 +106,10 @@ class Batch:
         shutil.copytree(self.plan.base, self.directory, symlinks=True)
         for path, edits in files.items():
             product = self.directory / path
+            if product.suffix not in {".java", ".kt"}:
+                for edit in edits:
+                    self.refused[edit["id"]] = "Only method edits in .kt or .java files can use JVM toggles"
+                continue
             source, refused = guard(product.read_bytes().decode(), edits, self.root / "flags")
             self.refused.update(refused)
             product.write_bytes(source.encode())
@@ -163,9 +167,10 @@ class Batch:
     def sets(self, test):
         return self.groups[test]
 
+
 def materialize(base, temp, environment, *, patch=None, pin=None):
     """Let the normal applier define the exact edit. Accept only one production file."""
-    from . import catches, pinned_mutants
+    from . import pinned_mutants
 
     if pin:
         path = pin.file
@@ -288,6 +293,9 @@ def prepare(base, temp, environment, command, compile_task, mode, notes, manifes
         path, _, selector = notes[index][:3]
         if manifest["mutants"]:
             plan.derived[index] = plan.register(path, selector, manifest["mutants"])
+            if plan.derived[index] is None:
+                manifest["fallback"] = ("Cannot share this build. Use a direct Gradle test task with "
+                                        "{test} only after --tests")
     for index, (path, _, selector, _, patch, _) in enumerate(notes):
         if patch and path.suffix in {".kt", ".java", ".kts"}:
             if build:
