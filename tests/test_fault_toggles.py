@@ -484,6 +484,31 @@ class ToggleTests(TqCase):
             test { useJUnitPlatform() }
         """ % options)
 
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE") and shutil.which("kotlinc"), "needs Gradle and kotlinc")
+    def test_kotlin_source_line_mapping_does_not_refuse_safe_edits(self):
+        self.kotlin_build()
+        path = "src/main/kotlin/V.kt"
+        source = self.write(path, "fun value() = listOf(1).map { it + 6 }.first()").read_text()
+        candidate = edit(path, source, "6", "8")
+        test = Path("src/test/java/VTest.java")
+        self.write(str(test), """
+            import org.junit.jupiter.api.Test;
+            import static org.junit.jupiter.api.Assertions.*;
+            class VTest {
+                @Test void value() { assertEquals(7, VKt.value()); }
+            }
+        """)
+        selector = "VTest.value"
+        plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
+                                   "gradle --offline :test --tests {test}", None, "single")
+        batch = plan.register(test, selector, [candidate])
+        plan.prepare()
+        self.assertIn("SourceDebugExtension", (batch.root / "clean.json").read_text())
+        self.assertFalse(batch.refused)
+        self.assertEqual(batch.guarded_compiles, 1)
+        self.assertEqual(batch.control(selector).outcome, "pass")
+        self.assertEqual(batch.result(selector, candidate["id"])["outcome"], "assertion")
+
     def check_inline_probe(self):
         unsafe = "src/main/kotlin/V.kt"
         source = self.write(unsafe, """
@@ -806,6 +831,8 @@ class ToggleTests(TqCase):
                                          ["4", "5", "6"])], timeout="20")
         batch.prepare()
         self.assertFalse(batch.refused)
+        for candidate in edits[:2]:
+            self.assertIn("single unconfirmed", batch.fallback("VTest.first", candidate["id"]))
         self.assertEqual(batch.control("VTest.later").outcome, "pass")
         for candidate in edits:
             self.assertEqual(batch.result("VTest.later", candidate["id"])["outcome"], "assertion")
