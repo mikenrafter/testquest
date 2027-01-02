@@ -92,6 +92,11 @@ class Handoffs(TqCase):
                     if (true) queue.add { }
                     else pool.execute { Thread.sleep(2000); queue.add { } }
                 }
+                fun flagged(queue: BlockingQueue<() -> Unit>): Boolean { if (true) queue.add { } else return false; return true }
+                fun flaggedFuture(done: CompletableFuture<Int>): Boolean {
+                    if (true) pool.execute { done.complete(1) } else return false
+                    return true
+                }
                 fun workerPost(queue: BlockingQueue<() -> Unit>) {
                     pool.execute {
                         if (true) queue.add { }
@@ -191,6 +196,26 @@ class Handoffs(TqCase):
                 }
                 @Test fun post() { Product.post(queue); work(1) }
                 @Test(timeout = 2000) fun take() { Product.post(queue); queue.take()() }
+                @Test fun bang() { Product.post(queue); queue.poll(300, TimeUnit.MILLISECONDS)!!() }
+                @Test fun elvis() { Product.post(queue); (queue.poll(300, TimeUnit.MILLISECONDS) ?: error("none"))() }
+                @Test fun local() {
+                    Product.post(queue)
+                    val next = queue.poll(300, TimeUnit.MILLISECONDS)
+                    requireNotNull(next)()
+                }
+                @Test fun discarded() {
+                    val ok = Product.flagged(queue)
+                    queue.poll(300, TimeUnit.MILLISECONDS); (if (ok) listOf(1) else listOf<Int>()).single()
+                }
+                @Test fun discardedThrow() {
+                    val ok = Product.flagged(queue)
+                    val isEmpty = queue.poll(300, TimeUnit.MILLISECONDS) == null; check(ok) { "unrelated $isEmpty" }
+                }
+                @Test fun swallowed() {
+                    val done = CompletableFuture<Int>()
+                    val ok = Product.flaggedFuture(done)
+                    try { done.get(300, TimeUnit.MILLISECONDS) } catch (late: TimeoutException) { }; check(ok) { "unrelated" }
+                }
                 @Test fun workerPost() { Product.workerPost(queue); work(1) }
                 @Test fun lag() { Product.lag(queue); try { work(1) } finally { Thread.sleep(600) } }
                 @Test fun stall() { Product.stall(queue); work(1) }
@@ -309,7 +334,8 @@ class Handoffs(TqCase):
         block = self.product.read_text().split("fun twoPosts", 1)[1]
         block = block[block.index("run {"):block.index("}\n", block.index("{ }") + 4) + 1]
         for name, edits in (("post", None), ("take", [self.edit("post")]), ("finish", None), ("fill", None),
-                            ("workerPost", None),
+                            ("workerPost", None), ("bang", [self.edit("post")]), ("elvis", [self.edit("post")]),
+                            ("local", [self.edit("post")]),
                             ("twoPosts", [self.edit("twoPosts", block, "Unit")])):
             with self.subTest(name=name):
                 status, reason, evidence = self.replay(name, edits=edits)
@@ -317,6 +343,10 @@ class Handoffs(TqCase):
                 self.assertEqual(status, "caught-crash-handoff", mutant["detail"][:1200])
                 self.assertEqual(mutant["report"]["handoff"]["rule"], "missing-handoff")
                 self.assertIn("missing-handoff", reason)
+                self.assertNotIn("tq.trace.Wait", mutant["detail"])
+                wait = mutant["report"]["handoff"]["wait"]
+                self.assertEqual(wait["read"], 2 if name == "twoPosts" else 1)
+                self.assertRegex(wait["made"], r"^p\.Check\.\S+\(Check\.kt:\d+\)$")
 
     # why: a wait that came up empty is no proof by itself.
     # catches: crediting work that the clean run queued from another line, that the fault queued elsewhere
@@ -334,6 +364,16 @@ class Handoffs(TqCase):
                 status, reason, evidence = self.replay(name, function)
                 self.assertEqual(status, "inconclusive", evidence["mutants"][0]["detail"][:1200])
                 self.assertIn(cause, reason)
+
+    # why: a source line can hold an empty wait and an unrelated crash, so a shared stack proves nothing.
+    # catches: comparing the crash with the wait by call path instead of by the value or exception it gave.
+    def test_crash_beside_an_empty_wait(self):
+        for name, function in (("discarded", "flagged"), ("discardedThrow", "flagged"),
+                               ("swallowed", "flaggedFuture")):
+            with self.subTest(name=name):
+                status, reason, evidence = self.replay(name, function)
+                self.assertEqual(status, "inconclusive", evidence["mutants"][0]["detail"][:1200])
+                self.assertIn("the crash was not in a traced wait", reason)
 
     # why: a fault that only delays the work has not prevented the handoff.
     # catches: reading the faulty run up to the failed wait, when the offer comes later, or taking silence

@@ -7,6 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import jdk.internal.org.objectweb.asm.*;
 import jdk.internal.org.objectweb.asm.tree.*;
+import jdk.internal.org.objectweb.asm.tree.analysis.*;
 import static jdk.internal.org.objectweb.asm.Opcodes.*;
 
 /** Instrument test and project call sites in the mutant test JVM only. */
@@ -17,6 +18,7 @@ public final class TraceAgent implements ClassFileTransformer {
     private final String source = System.getProperty("tq.source");
     private final int line = Integer.getInteger("tq.line");
     private final Path root;
+    private int pollSites;
 
     public static void premain(String options, Instrumentation instrumentation) throws Exception {
         instrumentation.addTransformer(new TraceAgent(), true);
@@ -70,6 +72,98 @@ public final class TraceAgent implements ClassFileTransformer {
                 || !wait.name.equals("get") && !wait.name.equals("join")) return false;
         code.insertBefore(site, call("consumes", "()V"));
         code.insert(site, call("consumed", "()V"));
+        return true;
+    }
+
+    /** Follow one value through locals, copies and casts to the instruction that made it. */
+    private static final class Origins extends SourceInterpreter {
+        Origins() { super(ASM8); }
+
+        @Override public SourceValue copyOperation(AbstractInsnNode op, SourceValue from) { return from; }
+
+        @Override public SourceValue unaryOperation(AbstractInsnNode op, SourceValue from) {
+            return op.getOpcode() == CHECKCAST ? from : super.unaryOperation(op, from);
+        }
+    }
+
+    private static Set<AbstractInsnNode> reachable(AbstractInsnNode start, AbstractInsnNode stop) {
+        Set<AbstractInsnNode> seen = new HashSet<>();
+        Deque<AbstractInsnNode> next = new ArrayDeque<>(List.of(start));
+        while (!next.isEmpty()) {
+            AbstractInsnNode op = next.pop();
+            if (op == stop || !seen.add(op)) continue;
+            int code = op.getOpcode();
+            if (op instanceof JumpInsnNode jump) next.add(jump.label);
+            if (op instanceof TableSwitchInsnNode table) {
+                next.addAll(table.labels);
+                next.add(table.dflt);
+            } else if (op instanceof LookupSwitchInsnNode lookup) {
+                next.addAll(lookup.labels);
+                next.add(lookup.dflt);
+            } else if (code != GOTO && code != ATHROW && (code < IRETURN || code > RETURN) && op.getNext() != null)
+                next.add(op.getNext());
+        }
+        return seen;
+    }
+
+    /**
+     * Tie a throw to the poll() whose null caused it. That holds when a null check tests this very result, and the
+     * throw can follow the null branch but not the other one, short of polling again.
+     */
+    private boolean followPolls(String owner, MethodNode method) {
+        InsnList code = method.instructions;
+        Map<AbstractInsnNode, Integer> sites = new LinkedHashMap<>();
+        for (AbstractInsnNode op : code.toArray())
+            if (op instanceof MethodInsnNode call && call.name.equals("poll") && call.owner.startsWith("java/util/")
+                    && call.getOpcode() != INVOKESPECIAL && call.getOpcode() != INVOKESTATIC) {
+                try {
+                    if (isA(call.owner, CONCURRENT + "BlockingQueue")) sites.put(call, ++pollSites);
+                } catch (ClassNotFoundException ignored) {
+                    // Not one of the JDK's queues, so rewrite() leaves it alone too.
+                }
+            }
+        if (sites.isEmpty()) return false;
+        Frame<SourceValue>[] frames;
+        try {
+            frames = new Analyzer<>(new Origins()).analyze(owner, method);
+        } catch (AnalyzerException failure) {
+            throw new IllegalStateException(failure);
+        }
+        Map<AbstractInsnNode, Integer> thrown = new LinkedHashMap<>(), checked = new LinkedHashMap<>();
+        for (int i = 0; i < frames.length; i++) {
+            AbstractInsnNode op = code.get(i);
+            boolean isBranch = op.getOpcode() == IFNULL || op.getOpcode() == IFNONNULL;
+            boolean isCheck = op instanceof MethodInsnNode call && call.owner.equals("kotlin/jvm/internal/Intrinsics")
+                    && call.name.startsWith("checkNotNull");
+            if (frames[i] == null || !isBranch && !isCheck) continue;
+            int depth = isBranch ? 1 : Type.getArgumentTypes(((MethodInsnNode) op).desc).length;
+            Set<AbstractInsnNode> origins = frames[i].getStack(frames[i].getStackSize() - depth).insns;
+            AbstractInsnNode poll = origins.size() == 1 ? origins.iterator().next() : null;
+            if (!sites.containsKey(poll)) continue;
+            if (isCheck) {
+                checked.put(op, sites.get(poll));
+                continue;
+            }
+            AbstractInsnNode jump = ((JumpInsnNode) op).label, fall = op.getNext();
+            boolean jumpsOnNull = op.getOpcode() == IFNULL;
+            Set<AbstractInsnNode> otherwise = reachable(jumpsOnNull ? fall : jump, poll);
+            for (AbstractInsnNode each : reachable(jumpsOnNull ? jump : fall, poll))
+                if (each.getOpcode() == ATHROW && !otherwise.contains(each)) thrown.put(each, sites.get(poll));
+        }
+        sites.forEach((poll, site) -> {
+            code.insert(poll, call("polled", "(Ljava/lang/Object;I)Ljava/lang/Object;"));
+            code.insert(poll, new LdcInsnNode(site));
+        });
+        thrown.forEach((op, site) -> {
+            code.insertBefore(op, new InsnNode(DUP));
+            code.insertBefore(op, new LdcInsnNode(site));
+            code.insertBefore(op, call("thrown", "(Ljava/lang/Throwable;I)V"));
+        });
+        checked.forEach((op, site) -> {
+            code.insertBefore(op, new LdcInsnNode(site));
+            code.insertBefore(op, call("checking", "(I)V"));
+            code.insert(op, call("checked", "()V"));
+        });
         return true;
     }
 
@@ -164,13 +258,16 @@ public final class TraceAgent implements ClassFileTransformer {
         boolean collections = name.equals("kotlin/collections/CollectionsKt___CollectionsKt");
         boolean coroutine = name.startsWith("kotlinx/coroutines/");
         boolean threads = name.equals("kotlin/concurrent/ThreadsKt");
-        if (!jdk && !collections && !coroutine && !threads && !isFromProject(domain)) return null;
+        boolean checks = name.equals("kotlin/jvm/internal/Intrinsics");
+        if (!jdk && !checks && !collections && !coroutine && !threads && !isFromProject(domain)) return null;
         ClassReader reader = new ClassReader(bytes);
         ClassNode type = new ClassNode();
         reader.accept(type, 0);
         boolean modified = false;
         for (MethodNode method : type.methods) {
             InsnList code = method.instructions;
+            boolean isProject = !jdk && !coroutine && !checks && !collections && !threads;
+            if (isProject) modified |= followPolls(name, method);
             for (AbstractInsnNode op : code.toArray()) {
                 if (op instanceof LineNumberNode mark && mark.line == line && source.equals(type.sourceFile)) {
                     AbstractInsnNode first = mark.getNext();
@@ -185,11 +282,14 @@ public final class TraceAgent implements ClassFileTransformer {
                     code.insertBefore(op, new VarInsnNode(ALOAD, 0));
                     code.insertBefore(op, call("single", "(Ljava/lang/Throwable;Ljava/lang/Object;)V"));
                     modified = true;
+                } else if (checks && op.getOpcode() == ATHROW) {
+                    code.insertBefore(op, new InsnNode(DUP));
+                    code.insertBefore(op, call("refused", "(Ljava/lang/Throwable;)V"));
+                    modified = true;
                 } else if (op instanceof MethodInsnNode site) {
-                    boolean isProject = !jdk && !coroutine;
                     modified |= rewriteBegin(code, site) || isProject && rewriteSingle(code, site)
                             || isProject && rewriteCreation(code, site, type.superName)
-                            || (isProject || coroutine && site.name.equals("dispatch")) && rewrite(code, site);
+                            || (isProject || threads || coroutine && site.name.equals("dispatch")) && rewrite(code, site);
                 }
             }
         }

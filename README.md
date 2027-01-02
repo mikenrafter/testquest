@@ -270,8 +270,9 @@ without that evidence reports `timeout, no frame on the changed line`.
 
 When a Kotlin fault crashes without such a stack, `tq` runs the test a second
 time with a Java agent that records where tasks were handed off. It covers
-`Thread.start`, `Executor.execute`, `ExecutorService.submit`, the
-`CompletableFuture` async calls and coroutine dispatch. A handoff counts when
+`Thread.start`, `Executor.execute`, `ExecutorService.submit`,
+`ScheduledExecutorService.schedule`, the `CompletableFuture` async calls and
+coroutine dispatch. A handoff counts when
 the crash came from an empty or failed wait, or from `single()` on the empty
 list which a wait returned, and one of these rules holds:
 
@@ -285,9 +286,15 @@ list which a wait returned, and one of these rules holds:
 
 For the last rule `tq` also traces the clean test, once for all its faults. It
 matches the awaited queue or future by where it was created, and queued work
-by where it was queued. If either match is ambiguous, or the faulty run hands
-off work from a place where the clean run does not, the crash stays
-inconclusive. The traced runs compile nothing.
+by where it was queued. The crash itself must come from that wait. Either the
+wait threw it, a timeout caught the thread inside the wait, or the code that
+called `poll` checked its result for null and threw. A `poll` whose result
+goes through a field or another function is not followed.
+
+Late work is not missing work. If anything reaches the queue or future after
+the wait, if the task that should queue the work may still be running, or if
+either match is ambiguous, the crash stays inconclusive. The traced runs
+compile nothing.
 
 The second run must repeat the crash, and it never decides any other verdict.
 The isolated clean run is still required. Without a join the crash stays

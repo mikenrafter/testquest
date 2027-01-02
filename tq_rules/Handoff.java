@@ -92,6 +92,53 @@ public final class Handoff {
         event("source", made.id, source instanceof Future<?> ? "future" : "queue", here());
     }
 
+    private static final ThreadLocal<Integer> lastWait = ThreadLocal.withInitial(() -> 0);
+    /** For each poll() in the code, the number of its last wait on this thread if that came up empty, or else 0. */
+    private static final ThreadLocal<Map<Integer, Integer>> emptyPolls = ThreadLocal.withInitial(HashMap::new);
+    private static final ThreadLocal<Integer> checkedPoll = ThreadLocal.withInitial(() -> 0);
+
+    /**
+     * Tie an exception to the one wait that caused it. Two waits or crashes on one line stay apart. The number goes
+     * below the stack, because Gradle 8.9 leaves suppressed exceptions out of its report of a NullPointerException.
+     */
+    private static void mark(Throwable failure, int wait) {
+        if (wait == 0) return;
+        StackTraceElement[] stack = failure.getStackTrace();
+        StackTraceElement[] marked = Arrays.copyOf(stack, stack.length + 1);
+        marked[stack.length] = new StackTraceElement("tq.trace.Wait", token, "Wait", wait);
+        failure.setStackTrace(marked);
+    }
+
+    private static InterruptedException interrupted(InterruptedException failure, int wait) {
+        mark(failure, wait);
+        if (wait != 0) event("interrupted", wait);
+        return failure;
+    }
+
+    public static Object polled(Object item, int site) {
+        emptyPolls.get().put(site, item == null ? lastWait.get() : 0);
+        return item;
+    }
+
+    /** Only the null branch of a check on this very poll leads to the throw. TraceAgent proves that. */
+    public static void thrown(Throwable failure, int site) {
+        mark(failure, emptyPolls.get().getOrDefault(site, 0));
+    }
+
+    public static void checking(int site) {
+        checkedPoll.set(emptyPolls.get().getOrDefault(site, 0));
+    }
+
+    public static void checked() {
+        checkedPoll.set(0);
+    }
+
+    /** Kotlin's own null check threw, for the value that checking() named. */
+    public static void refused(Throwable failure) {
+        mark(failure, checkedPoll.get());
+        checkedPoll.set(0);
+    }
+
     private interface Offer {
         boolean make() throws InterruptedException;
     }
@@ -150,8 +197,10 @@ public final class Handoff {
     /** A wait that never ends leaves no read, so record it before it blocks. */
     private static int waiting(Object from) {
         Source source = sources.get(from);
+        lastWait.set(0);
         if (source == null) return 0;
         int number = numbers.incrementAndGet();
+        lastWait.set(number);
         event("wait", number, source.id, Thread.currentThread().getId(), here());
         return number;
     }
@@ -169,6 +218,8 @@ public final class Handoff {
         int wait = waiting(queue);
         try {
             return read(wait, queue, queue.poll(duration, unit));
+        } catch (InterruptedException failure) {
+            throw interrupted(failure, wait);
         } finally {
             if (wait != 0) event("over", wait);
         }
@@ -178,6 +229,8 @@ public final class Handoff {
         int wait = waiting(queue);
         try {
             return read(wait, queue, queue.take());
+        } catch (InterruptedException failure) {
+            throw interrupted(failure, wait);
         } finally {
             if (wait != 0) event("over", wait);
         }
@@ -386,7 +439,10 @@ public final class Handoff {
             return returned(future, wait, future.get());
         } catch (ExecutionException failure) {
             link(failure, tasks.get(future));
+            mark(failure, wait);
             throw failure;
+        } catch (InterruptedException failure) {
+            throw interrupted(failure, wait);
         } finally {
             if (wait != 0) event("over", wait);
         }
@@ -398,7 +454,10 @@ public final class Handoff {
             return returned(future, wait, future.get(duration, unit));
         } catch (ExecutionException | TimeoutException failure) {
             link(failure, tasks.get(future));
+            mark(failure, wait);
             throw failure;
+        } catch (InterruptedException failure) {
+            throw interrupted(failure, wait);
         } finally {
             if (wait != 0) event("over", wait);
         }
@@ -410,6 +469,7 @@ public final class Handoff {
             return returned(future, wait, future.join());
         } catch (CompletionException failure) {
             link(failure, tasks.get(future));
+            mark(failure, wait);
             throw failure;
         } finally {
             if (wait != 0) event("over", wait);
@@ -422,7 +482,8 @@ public final class Handoff {
         if (failure instanceof NoSuchElementException && wait != null && receiver == wait.value()
                 && (wait.isConsumed() || wait.isOwn())) {
             link(failure, wait.task());
-            if (wait.waitNumber() != 0) event("empty", wait.waitNumber(), failure.getStackTrace());
+            mark(failure, wait.waitNumber());
+            if (wait.waitNumber() != 0) event("empty", wait.waitNumber());
         }
     }
 

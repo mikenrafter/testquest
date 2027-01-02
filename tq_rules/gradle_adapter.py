@@ -327,7 +327,8 @@ def run(argv, directory, path, selector, environment, *, compiled=False, report=
             crashes = [frames for frames in exception_stacks(detail)
                        if any(is_test(frame) for frame in frames if frame)]
             faulty = handoffs.Events(trace.lines(), source_frames, handoffs.moved_by(candidate))
-            joined, reason_against = handoffs.missing(faulty, clean, crashes, is_edit, was_edit)
+            joined, reason_against = handoffs.missing(faulty, clean, crashes, handoffs.marked_waits(detail, trace.token),
+                                                      is_edit, was_edit)
             cause += f"; {reason_against}"
     if joined:
         report["handoff"] = joined

@@ -20,7 +20,7 @@ import zipfile
 
 
 EXPORTS = [f"--add-exports=java.base/jdk.internal.org.objectweb.asm{suffix}=ALL-UNNAMED"
-           for suffix in ("", ".tree")]
+           for suffix in ("", ".tree", ".tree.analysis")]
 MARKER = r"(?m)^\s*Suppressed: java\.lang\.Exception: %s:(\S+)"
 
 
@@ -126,7 +126,12 @@ def join(detail, token, stacks, is_test, is_edit, source_frames):
 
 
 def without_markers(detail, token):
-    return re.sub(MARKER % token + r"\n?", "", detail)
+    return re.sub(rf"(?m){MARKER[4:] % token}\n?|^\s*at tq\.trace\.Wait\.{token}\(Wait:\d+\)\n?", "", detail)
+
+
+def marked_waits(detail, token):
+    """The waits that the crash came from. One tab: the frame belongs to the crash itself or one of its causes."""
+    return re.findall(rf"(?m)^\tat tq\.trace\.Wait\.{token}\(Wait:(\d+)\)", detail)
 
 
 LIBRARIES = ("java.", "javax.", "jdk.", "sun.", "kotlin.", "kotlinx.", "junit.", "org.junit.", "org.gradle.",
@@ -148,7 +153,8 @@ class Events:
         for index, line in enumerate(line for line in lines if "\t" in line):
             kind, *fields = line.split("\t")
             if kind == "source":
-                self.sources[fields[0]] = dict(kind=fields[1], place=self.place(stack(fields[2])))
+                frames = stack(fields[2])
+                self.sources[fields[0]] = dict(kind=fields[1], place=self.place(frames), stack=frames)
             elif kind == "task":
                 self.tasks[fields[0]] = dict(index=index, parent=fields[1], stack=stack(fields[2]))
             elif kind == "offer":
@@ -162,14 +168,17 @@ class Events:
             elif kind == "end":
                 self.ended.add(fields[0])
             elif kind == "over":
-                self.waits[fields[0]]["end"] = self.waits[fields[0]]["end"] or index
+                row = self.waits[fields[0]]
+                row.update(end=row["end"] or index, isOpen=row.get("isInterrupted", False))
+            elif kind == "interrupted":
+                self.waits[fields[0]]["isInterrupted"] = True
             elif kind == "wait":
                 self.waits[fields[0]] = dict(source=fields[1], thread=fields[2], stack=stack(fields[3]), item=None,
-                                             end=None)
+                                             end=None, isOpen=True)
             elif kind == "read":
                 self.waits[fields[0]].update(item=fields[1], end=index)
             elif kind == "empty":
-                self.waits[fields[0]].update(item="0", end=index, stack=stack(fields[1]))
+                self.waits[fields[0]].update(item="0", end=index)
 
     def handoffs(self, work):
         """The stack of each task that led to this work, nearest first."""
@@ -200,11 +209,11 @@ def moved_by(candidate):
     return moved
 
 
-def missing(faulty, clean, crashes, is_edit, was_edit):
+def missing(faulty, clean, crashes, marked, is_edit, was_edit):
     """Join a crash to work that the changed line handed off in the clean run and nothing ever did in the faulty one.
 
-    Return (join, None) or (None, why not). The crash must sit in the call path of an empty wait. Its queue or
-    future is the one made in the same place in both runs, where no other was made. A queue's wait number k is
+    Return (join, None) or (None, why not). The crash must come from one wait: the wait threw it, a null check
+    of the wait's own result did, or a timeout caught the thread inside the wait. Its queue or future is the one made in the same place in both runs, where no other was made. A queue's wait number k is
     its k-th item, so the clean run's first k items hold exactly one that the faulty run never got.
 
     Late work is not missing work. Nothing may reach the queue or future after the wait, up to the end of the
@@ -216,13 +225,20 @@ def missing(faulty, clean, crashes, is_edit, was_edit):
     def edited(stacks, check):
         return next((frame for frames in stacks for frame in frames if check(frame)), None)
 
-    crashed = {raw(frame for frame in frames if frame) for frames in crashes}
-    wait = next((wait for wait in reversed(faulty.waits.values()) if raw(wait["stack"]) in crashed), None)
+    def blocked(wait):
+        return wait["isOpen"] and any(
+            any(frame[0] == "tq.trace.Handoff" for frame in frames if frame)
+            and raw(frame for frame in frames if frame) == raw(wait["stack"]) for frames in crashes)
+
+    number = next((key for key in marked if key in faulty.waits), None) if crashes else None
+    number = number or next((key for key in reversed(faulty.waits) if blocked(faulty.waits[key])), None)
+    wait = faulty.waits.get(number)
     if not wait or wait["item"] not in {None, "0"}:
         return None, "the crash was not in a traced wait"
     source = wait["source"]
     made = faulty.sources[source]
-    twins = [[key for key, row in run.sources.items() if row == made] for run in (faulty, clean)]
+    twins = [[key for key, row in run.sources.items() if (row["kind"], row["place"]) == (made["kind"], made["place"])]
+             for run in (faulty, clean)]
     if not made["place"] or any(len(rows) != 1 for rows in twins):
         return None, "the awaited queue or future has no single match in the clean run"
     twin = twins[1][0]
@@ -262,7 +278,7 @@ def missing(faulty, clean, crashes, is_edit, was_edit):
         work = [row for row in clean.completions if row["source"] == twin][:1]
         if not work or work[0]["task"] == "0":
             return None, "no traced task of the clean run completed the awaited future"
-        got = []
+        got, read = [], []
     unfinished = faulty.unfinished()
     for row in work:
         if row["task"] == "0" and row["thread"] != got[0]["thread"]:
@@ -276,4 +292,7 @@ def missing(faulty, clean, crashes, is_edit, was_edit):
     if not all(frames):
         return None, "the clean run queued the awaited work from another line"
     trace = "\n\n".join("\n".join(f"at {o}.{m}({f}:{n})" for o, m, f, n in raw(rows)) for rows in stacks[0])
-    return dict(rule="missing-handoff", hops=len(stacks[0]), frame=frames[0], trace=trace), None
+    owner, method, filename, line = raw(made["stack"])[0]
+    identity = dict(number=int(number), read=len(read) + 1, kind=made["kind"], source=int(source),
+                    made=f"{owner}.{method}({filename}:{line})")
+    return dict(rule="missing-handoff", hops=len(stacks[0]), frame=frames[0], trace=trace, wait=identity), None
