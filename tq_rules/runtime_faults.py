@@ -46,15 +46,67 @@ class TqNames {
         return [value.getClass().name, value]
     }
 
+    static Object annotationValue(value) {
+        if (value instanceof org.objectweb.asm.tree.AnnotationNode) {
+            def elements = [:]
+            def pairs = value.values ?: []
+            for (int i = 0; i < pairs.size(); i += 2) {
+                elements[pairs[i]] = annotationValue(pairs[i + 1])
+            }
+            return [value.desc, elements.sort()]
+        }
+        if (value instanceof List || value.getClass().isArray()) {
+            return value.collect { annotationValue(it) }
+        }
+        return constant(value)
+    }
+
+    static void annotations(entries, owner, node) {
+        for (def visibility in ['visible', 'invisible']) {
+            node[visibility + 'Annotations']?.each { a ->
+                // Kotlin metadata serializes implementation details of the rewrite.
+                if (a.desc != 'Lkotlin/Metadata;') {
+                    entries.add(['annotation', owner, visibility, annotationValue(a)])
+                }
+            }
+            node[visibility + 'TypeAnnotations']?.each { a ->
+                entries.add(['typeAnnotation', owner, visibility, a.typeRef, a.typePath?.toString(),
+                             annotationValue(a)])
+            }
+            if (node instanceof org.objectweb.asm.tree.MethodNode) {
+                node[visibility + 'ParameterAnnotations']?.eachWithIndex { values, i ->
+                    values?.each { a ->
+                        entries.add(['parameterAnnotation', owner, visibility, i, annotationValue(a)])
+                    }
+                }
+            }
+        }
+    }
+
     static List inventory(node) {
-        def entries = []
+        def entries = [['class', node.signature, node.superName, node.interfaces]]
+        annotations(entries, 'class', node)
+        node.recordComponents?.each {
+            def owner = ['component', it.name, it.descriptor, it.signature]
+            entries.add(owner)
+            annotations(entries, owner, it)
+        }
         node.innerClasses.each {
             entries.add(['inner', it.name, it.outerName, it.innerName, it.access])
         }
         node.nestMembers?.each { entries.add(['nest', it]) }
-        node.fields.each { entries.add(['field', it.name, it.desc, it.access]) }
+        node.fields.each {
+            def field = ['field', it.name, it.desc, it.access, it.signature]
+            entries.add(field)
+            annotations(entries, field, it)
+        }
         node.methods.each { method ->
-            entries.add(['method', method.name, method.desc, method.access])
+            def member = ['method', method.name, method.desc, method.access, method.signature, method.exceptions]
+            entries.add(member)
+            annotations(entries, member, method)
+            if (method.annotationDefault != null) {
+                entries.add(['default', member, annotationValue(method.annotationDefault)])
+            }
             for (insn in method.instructions) {
                 if (insn instanceof org.objectweb.asm.tree.InvokeDynamicInsnNode) {
                     entries.add(['indy', method.name, method.desc, insn.name, insn.desc,
