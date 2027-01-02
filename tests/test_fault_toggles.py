@@ -881,3 +881,12 @@ class ToggleTests(TqCase):
         self.assertEqual(set(batch.refused), {e["id"] for e in edits[1:]}, batch.refused)
         self.assertEqual(batch.guarded_compiles, 2)
         self.assertEqual(batch.result("VTest.first", edits[0]["id"])["outcome"], "assertion")
+
+    def test_membership_and_safe_calls_do_not_establish_smart_casts(self):
+        for src, before, after, op in [
+                ("fun inSet(x: Int, ids: Set<Int>) = x !in ids", "x !in ids", "false", "negate-condition"),
+                ("fun f(x: String?) { if (x == null) print(1); x?.trim() }",
+                 "x == null", "x != null", "negate-condition")]:
+            candidate = dict(edit("V.kt", src, before, after), operator=op)
+            _, refused = runtime_faults.guard(src, [candidate], self.scratch / "flags")
+            self.assertFalse(refused)

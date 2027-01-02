@@ -7,6 +7,30 @@ from .ast_grep import children, offset, query
 from .ast_grep_jvm import body_of, parse_syntax
 
 
+def _inline(node):
+    for fn in node.ancestors():
+        if fn.kind() == "function_declaration":
+            for child in children(fn):
+                if child.kind() == "modifiers" and any(
+                        mod.text() == "inline" for mod in children(child)):
+                    return True
+    return False
+
+
+def _uses_after(body, test, subject):
+    for ref in query(body, subject.kind()):
+        if offset(ref) < test.range().end.index or ref.text() != subject.text():
+            continue
+        parent = ref.parent()
+        if children(parent)[0] == ref:
+            if parent.kind() == "navigation_expression" and children(parent)[1].text().startswith("?."):
+                continue
+            if parent.kind() == "value_argument" and any(c.kind() == "=" for c in parent.children()):
+                continue  # Named argument label.
+        return True
+    return False
+
+
 def _reason(node, body, candidate):
     """Reject changes that can compile differently in a conditional expression."""
     after = candidate["after"]
@@ -27,15 +51,23 @@ def _reason(node, body, candidate):
                 if call and children(call)[0].text().endswith((".let", ".map", ".zipWithNext")):
                     return "Unit replaces a lambda result. Supply a value of the original type"
                 break
-    if candidate.get("operator") in {"comparison-boundary", "negate-condition"}:
-        # Null checks may establish a smart cast in the rest of the function.
-        # Wrapping one in a boolean choice loses that proof even when off.
-        for test in [node, *query(node, "equality_expression")]:
+    # A conditional branch around a proof can invalidate a later smart cast,
+    # including arguments to another call and the right side of a conjunction.
+    if body.kind() == "function_body":
+        if node.kind() == "call_expression":
+            callee = children(node)[0].text().split(".")[-1]
+            if callee in {"check", "require", "requireNotNull", "checkNotNull", "assert"}:
+                return "contract may establish a smart cast. Edit the guarded operation instead"
+            return None  # A call's nested lambdas retain their own proofs.
+        for test in [node, *query(node, "equality_expression", "check_expression")]:
+            if test.kind() == "check_expression" and any(c.kind() == "is" for c in test.children()):
+                return "type check may establish a smart cast. Edit the guarded operation instead"
+            if test.kind() != "equality_expression":
+                continue
             operands = children(test)
-            if len(operands) == 2 and operands[1].text() == "null":
-                name = operands[0].text()
-                tail = body.text()[node.range().end.index - offset(body):]
-                if name + "." in tail or "(" + name + "," in tail:
+            if len(operands) == 2 and any(c.kind() == "null_literal" for c in operands):
+                subject = next((c for c in operands if c.kind() != "null_literal"), None)
+                if subject and _uses_after(body, test, subject):
                     return "null check may establish a smart cast. Edit the guarded operation instead"
     return None
 
@@ -185,6 +217,9 @@ def guard(source, candidates, flags):
             refused[key] = "outside a parsed method body. Move the edit into a method expression"
             continue
         node = _site(body, source, edit)
+        if not java and _inline(node):
+            refused[key] = "inline function body. Edit the caller or a non-inline function instead"
+            continue
         if reason := _reason(node, body, edit):
             refused[key] = reason
             continue

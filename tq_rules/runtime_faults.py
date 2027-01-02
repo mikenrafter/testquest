@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from time import monotonic
+from urllib.parse import unquote
 
 from . import catches, gradle_adapter
 from .test_runner import Run
@@ -178,6 +179,27 @@ gradle.projectsEvaluated {
 """
 
 
+def diagnostic_paths(result, directory, guarded):
+    """Only compiler diagnostics naming a guarded source can narrow a retry."""
+    if result is None or result.returncode != 1:
+        return set()
+    paths = set()
+    for line in ((result.stderr or "") + "\n" + (result.stdout or "")).splitlines():
+        line = line.strip()
+        if not gradle_adapter.compiler_diagnostic(line):
+            continue
+        source = line.removeprefix("e: ").removeprefix("[ksp] ")
+        name = source.removeprefix("file://").partition(":")[0]
+        if source.startswith("file://"):
+            name = unquote(name)
+        path = (directory / name).resolve()
+        if path.is_relative_to(directory):
+            relative = path.relative_to(directory).as_posix()
+            if relative in guarded:
+                paths.add(relative)
+    return paths
+
+
 class Batch:
     def __init__(self, plan, template, task):
         self.plan, self.template, self.task = plan, template, task
@@ -273,12 +295,16 @@ class Batch:
                 argv.append("--continue")
             self.guarded_compiles += 1
             result, error = self.invoke_tasks(argv, len(runs), timeout)
-            if not changed.exists():
+            if changed.exists():
+                names = set(json.loads(changed.read_text()))
+                changed.unlink()
+                reason = "guard changed emitted classes. Edit a smaller expression that does not duplicate a call"
+            elif not any(self.root.glob("started-*")) and (
+                    names := diagnostic_paths(result, self.directory, helpers.values())):
+                reason = "guard failed to compile. Use a smaller expression with the original static type"
+            else:
                 self.collect(selections, result, error)
                 return
-            names = set(json.loads(changed.read_text()))
-            changed.unlink()
-            reason = "guard changed emitted classes. Edit a smaller expression that does not duplicate a call"
             if attempt:
                 self.refuse_remaining(reason + " (retry limit reached)")
                 return
