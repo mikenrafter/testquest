@@ -338,3 +338,48 @@ class ToggleTests(TqCase):
                 print(pick(value))
             }
         """, '"clean"', 'StringBuilder("dirty")', reason="type")
+
+    @unittest.skipUnless(shutil.which("kotlinc"), "needs kotlinc")
+    def test_comparisons_preserve_compiler_generated_classes(self):
+        source = """
+            fun take(block: () -> Int): Int {
+                val type = block.javaClass
+                if (!type.isSynthetic) print(type.name + " ")
+                return block()
+            }
+            fun f() = take(fun(): Int { return 3 }) < 3
+            fun g() = take(object : Function0<Int> { override fun invoke() = 4 }) < 4
+            fun h() = take { 5 } < 5
+            fun i() = take(::six) < 6
+            fun six() = 60 / 10
+            fun main() { print(listOf(f(), g(), h(), i())) }
+        """
+        flags = self.scratch / "flags"
+        edits = [dict(edit("V.kt", source, f"< {n}", f"<= {n}"), operator="comparison-boundary")
+                 for n in range(3, 7)]
+        safe = edit("V.kt", source, "60", "70")
+        guarded, refused = runtime_faults.guard(source, [*edits, safe], flags)
+        self.assertIn(safe["id"], guarded)
+
+        def compile_and_run(mode, version, text):
+            directory = self.repo / (mode + version)
+            directory.mkdir()
+            (directory / "V.kt").write_text(text)
+            subprocess.run(["kotlinc", "V.kt", "-Xlambdas=" + mode, "-d", "."],
+                           cwd=directory, check=True, timeout=90)
+            flags.write_text("")
+            output = subprocess.check_output(["kotlin", "-classpath", ".", "VKt"],
+                                             cwd=directory, text=True, timeout=30)
+            return output, sorted(path.name for path in directory.glob("VKt$*.class"))
+
+        for mode in ("class", "indy"):
+            with self.subTest(mode=mode):
+                clean, names = compile_and_run(mode, "clean", source)
+                changed, mutant_names = compile_and_run(mode, "mutant", source.replace(" < ", " <= "))
+                off, guarded_names = compile_and_run(mode, "off", guarded)
+                self.assertNotEqual(clean, changed)
+                self.assertEqual(names, mutant_names)
+                self.assertEqual(off, clean)
+                self.assertEqual(guarded_names, names)
+        for reason in refused.values():
+            self.assertIn("class", reason)
