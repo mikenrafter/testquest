@@ -386,9 +386,9 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     # and named tests share a directory even when several workers are active.
     if batch:
         evidence["guarded_compiles"] = batch.guarded_compiles
-    if batch and batch.results:
-        clean = batch.control(selector)
         evidence["fault_sets"] = batch.sets(selector)
+    if batch and (selector, ()) in batch.results:
+        clean = batch.control(selector)
     else:
         with cache.control_lock:
             outcome, detail, _ = cache.run(compile_command, None, partial(compile_source, cache.control))
@@ -396,7 +396,10 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
                 evidence["baseline"] = dict(outcome="compile-" + outcome, detail=detail)
                 status = "error" if outcome == "rejected" else "inconclusive"
                 return status, "Baseline compilation did not pass. " + detail, evidence
-            clean = cache.baseline(runner, path, selector, task, argv)
+            if batch and (selector, ()) in batch.unconfirmed:
+                clean = cache.isolated_control(runner, path, selector, task)
+            else:
+                clean = cache.baseline(runner, path, selector, task, argv)
     if clean is None:
         evidence["baseline"] = dict(test=selector, classifier="junit", outcome="pass", detail="", isolated=False)
     else:
@@ -405,13 +408,14 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
             return baseline_failure(evidence)
 
     def execute(candidate):
-        if batch and candidate["id"] not in batch.refused:
+        fallback = batch.fallback(selector, candidate["id"]) if batch else None
+        if batch and not fallback:
             mutant = batch.result(selector, candidate["id"])
         else:
             directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
             mutant = replay_candidate(directory, candidate, selector, run_edit)
             if batch:
-                mutant["fallback"] = batch.refused[candidate["id"]]
+                mutant["fallback"] = fallback
             elif "fallback" in manifest:
                 mutant["fallback"] = manifest["fallback"]
         if clean is None and mutant["outcome"] == "assertion":

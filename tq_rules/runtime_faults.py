@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
 import tempfile
+from time import monotonic
 
 from . import catches, gradle_adapter
 from .test_runner import Run
@@ -151,6 +153,7 @@ gradle.projectsEvaluated {
         task.reports.junitXml.required.set(true)
         task.reports.html.required.set(false)
         task.ignoreFailures = true
+        task.timeout.set(java.time.Duration.ofSeconds(plan.timeout))
         task.outputs.upToDateWhen { false }
         if (previous) task.mustRunAfter(previous)
         previous = task
@@ -185,6 +188,7 @@ class Batch:
         self.selected = defaultdict(dict)
         self.refused = {}
         self.results = {}
+        self.unconfirmed = {}
         self.groups = defaultdict(list)
         self.guarded_compiles = 0
 
@@ -236,7 +240,7 @@ class Batch:
             raise ValueError("TQ_GRADLE_TIMEOUT must be positive.")
         test_task = next(arg for arg in self.template[1:] if gradle_adapter.task_name(arg))
         clean = plan.inventories.setdefault(command, self.root / "clean.json")
-        request = dict(task=":" + test_task.lstrip(":"), compile=self.task, clean=str(clean))
+        request = dict(task=":" + test_task.lstrip(":"), compile=self.task, clean=str(clean), timeout=timeout)
         config = self.root / "plan.json"
         config.write_text(json.dumps(request))
 
@@ -265,8 +269,10 @@ class Batch:
             runs = [dict(test=test, flags="all" if ids == "all" else ",".join(ids)) for test, ids in selections]
             config.write_text(json.dumps(dict(request, runs=runs, helpers=helpers)))
             argv = [*command, prefix + ":tqReplay", *options]
+            if "--continue" not in argv:
+                argv.append("--continue")
             self.guarded_compiles += 1
-            result, error = catches.invoke(argv, self.directory, plan.environment, timeout=timeout)
+            result, error = self.invoke_tasks(argv, len(runs), timeout)
             if not changed.exists():
                 self.collect(selections, result, error)
                 return
@@ -282,13 +288,31 @@ class Batch:
                     for edit in edits:
                         self.refused.setdefault(edit["id"], reason)
 
+    def invoke_tasks(self, argv, count, timeout):
+        # Gradle interrupts each Test task independently. Keep a client watchdog
+        # for a stalled compilation or a worker that ignores the interrupt.
+        current = -1
+        deadline = monotonic() + timeout
+
+        def stalled():
+            nonlocal current, deadline
+            while current + 1 < count and (self.root / f"started-{current + 1}").exists():
+                current += 1
+                deadline = monotonic() + timeout + 10  # allow Gradle to reap the worker
+            if monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return False
+
+        return catches.invoke(argv, self.directory, self.plan.environment,
+                              timeout=timeout + count * (timeout + 10), cancelled=stalled)
+
     def refuse_remaining(self, reason):
         self.refused.update(dict.fromkeys(self.candidates.keys() - self.refused.keys(), reason))
 
     def collect(self, selections, result, error):
         failed = result is None or result.returncode != 0
         failure = error if result is None else (result.stderr or result.stdout or "").strip()[-1200:]
-        if not (self.root / "status-0").exists():
+        if not any(self.root.glob("status-*")) and not any(self.root.glob("started-*")):
             reason = ("Guarded Gradle batch failed. Check the test task or narrow the edit. " + failure
                       if failed else "Gradle did not confirm the control. Use a JUnit test task with XML reports")
             self.refuse_remaining(reason)
@@ -315,8 +339,16 @@ class Batch:
                 failed_test = state == "FAILURE" or outcome == "crashed"
                 self.groups[test].append(dict(attribution="set", active=active, outcome=outcome, detail=detail,
                                               test=test, failed_tests=[test] if failed_test else []))
+            elif state not in {"SUCCESS", "FAILURE"} or not report["exactly_one"]:
+                what = "single" if ids else "control"
+                self.unconfirmed[test, ids] = f"Guarded {what} unconfirmed. Replaying from source. " + (
+                    failure if failed else detail)
             else:
                 self.results[test, ids] = run, report
+
+    def fallback(self, test, key):
+        return (self.refused.get(key) or self.unconfirmed.get((test, ()))
+                or self.unconfirmed.get((test, (key,))))
 
     def control(self, test):
         return self.results[test, ()][0]
@@ -435,6 +467,8 @@ class Plan:
         if key not in self.explicit or key in self.reasons:
             return None
         batch, fault = self.explicit[key]
+        if batch.fallback(selector, fault):
+            return None
         clean = batch.control(selector)
         if clean.outcome != "pass":
             return "error", "Isolated guarded baseline did not pass. " + clean.detail
@@ -448,7 +482,10 @@ class Plan:
             row["fallback"] = self.reasons[key]
         elif key in self.explicit:
             batch, fault = self.explicit[key]
-            row.update(active=[fault], fault_sets=batch.sets(selector))
+            if reason := batch.fallback(selector, fault):
+                row["fallback"] = reason
+            else:
+                row.update(active=[fault], fault_sets=batch.sets(selector))
 
 
 def prepare(base, temp, environment, command, compile_task, mode, notes, manifests, pins, build, cache=None):
