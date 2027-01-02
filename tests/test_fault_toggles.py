@@ -459,6 +459,10 @@ class ToggleTests(TqCase):
 
     @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE") and shutil.which("kotlinc"), "needs Gradle and kotlinc")
     def test_inline_reified_call_changes_emitted_classes(self):
+        self.kotlin_build()
+        self.check_inline_probe()
+
+    def kotlin_build(self, options=""):
         self.write("settings.gradle", "")
         self.write("build.gradle", """
             plugins { id 'java' }
@@ -473,12 +477,14 @@ class ToggleTests(TqCase):
                 inputs.dir 'src/main/kotlin'
                 outputs.dir classesDir
                 doFirst { delete classesDir }
-                commandLine 'kotlinc', 'src/main/kotlin', '-d', classesDir
+                commandLine 'kotlinc', 'src/main/kotlin', '-d', classesDir%s
             }
             sourceSets.main.output.dir(classesDir, builtBy: kotlin)
             compileTestJava.dependsOn kotlin
             test { useJUnitPlatform() }
-        """)
+        """ % options)
+
+    def check_inline_probe(self):
         unsafe = "src/main/kotlin/V.kt"
         source = self.write(unsafe, """
             inline fun <reified T> probe(t: T): Int {
@@ -544,6 +550,140 @@ class ToggleTests(TqCase):
         self.assertIn("guard changed emitted classes", batch.refused[candidate["id"]])
         self.assertEqual(batch.guarded_compiles, 1)
         self.assertFalse(batch.results)
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE") and shutil.which("kotlinc"), "needs Gradle and kotlinc")
+    def test_inventory_detects_renumbered_lambdas_and_sam_bootstraps(self):
+        for mode in ("default", "class"):
+            with self.subTest(mode=mode):
+                self.kotlin_build("" if mode == "default" else ", '-Xlambdas=class'")
+                self.check_lambda_inventory(mode)
+
+    def check_lambda_inventory(self, mode):
+        from tq_rules import fault_guards
+
+        edits = {}
+        for name, code in {
+            "JavaProbe.java": """
+                import java.util.function.IntSupplier;
+                class JavaProbe {
+                    static int take(IntSupplier f) { return f.getAsInt(); }
+                    static boolean value() { return take(() -> 3) < 3; }
+                    static IntSupplier later() { return () -> 4; }
+                }
+            """,
+            "KotlinProbe.kt": """
+                fun take(f: () -> Int) = f()
+                fun value() = take { 3 } < 3
+                fun later() = { 4 }
+            """,
+            "Sam.java": """
+                import java.io.Serializable;
+                import java.util.function.IntSupplier;
+                class Sam {
+                    static int three() { return 3; }
+                    static int take(IntSupplier f) { return f.getAsInt(); }
+                    static boolean value() {
+                        return take((IntSupplier & Serializable) Sam::three) < 3;
+                    }
+                }
+            """,
+        }.items():
+            lang = "java" if name.endswith(".java") else "kotlin"
+            path = f"src/main/{lang}/{name}"
+            source = self.write(path, code).read_text()
+            edits[name] = dict(edit(path, source, "< 3", "<= 3"), operator="comparison-boundary")
+        path = "src/main/java/Safe.java"
+        safe = self.write(path, """
+            import java.util.function.IntSupplier;
+            class Safe {
+                static int value() { return 7; }
+                static int x() { return 3; }
+                static int y() { return 4; }
+                static IntSupplier ref() { return Safe::x; }
+            }
+        """).read_text()
+        unchanged = edit(path, safe, "7", "8")
+        test = Path("src/test/java/VTest.java")
+        self.write(str(test), """
+            import org.junit.jupiter.api.Test;
+            import static org.junit.jupiter.api.Assertions.*;
+            class VTest {
+                @Test void value() {
+                    assertFalse(JavaProbe.value());
+                    assertFalse(KotlinProbeKt.value());
+                    assertFalse(Sam.value());
+                    assertEquals(3, Safe.ref().getAsInt());
+                    assertEquals(7, Safe.value());
+                }
+            }
+        """)
+        plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
+                                   "gradle --offline :test --tests {test}", None, "single")
+        batch = plan.register(test, "VTest.value", [*edits.values(), unchanged])
+        # Exercise the compiler gate independently of the cheap syntax pre-filter.
+        # The real comparison rewrite now duplicates the call in its two arms.
+        with patch.object(fault_guards, "_copyable", return_value=True):
+            plan.prepare()
+        self.assertTrue(batch.results, batch.refused)
+        self.assertEqual(batch.control("VTest.value").outcome, "pass")
+        self.assertEqual(batch.result("VTest.value", unchanged["id"])["outcome"], "assertion")
+        for name, candidate in edits.items():
+            with self.subTest(source=name):
+                self.assertIn("guard changed emitted classes", batch.refused.get(candidate["id"], ""))
+        self.assertEqual(batch.guarded_compiles, 2)
+        # Verify the fixture exercised both the ordinary and serializable
+        # metafactories and Kotlin's selected lowering on this compiler.
+        for name, marker in (("java/main/JavaProbe", "lambda$value$"),
+                             ("java/main/Sam", "LambdaMetafactory.altMetafactory"),
+                             ("kotlin/main/KotlinProbeKt", "LambdaMetafactory.metafactory"
+                              if mode == "default" else "KotlinProbeKt$value$1")):
+            file = plan.cache.control / "build/classes" / (name + ".class")
+            dump = subprocess.check_output(["javap", "-p", "-v", str(file)], text=True, timeout=30)
+            self.assertIn(marker, dump)
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle")
+    def test_same_indy_count_but_different_implementation_handle(self):
+        self.write("settings.gradle", "")
+        self.write("build.gradle", "plugins { id 'java' }")
+        path = "src/main/java/Probe.java"
+        source = self.write(path, """
+            import java.util.function.IntSupplier;
+            class Probe {
+                static int one() { return 1; }
+                static int two() { return 2; }
+                static IntSupplier get() { return Probe::one; }
+            }
+        """).read_text()
+        candidate = edit(path, source, "1", "3")
+        plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
+                                   "gradle --offline :test --tests {test}", None, "single")
+        batch = plan.register(Path("src/test/java/VTest.java"), "VTest.value", [candidate])
+        candidates = [candidate]
+        changes = {
+            "FieldFlags": ("static int data;", "static volatile int data;"),
+            "MethodFlags": ("static int f()", "static synchronized int f()"),
+            "FieldType": ("static int data;", "static long data;"),
+            "MethodType": ("static int f()", "static long f()"),
+        }
+        for name in changes:
+            path = f"src/main/java/{name}.java"
+            text = self.write(path, f"class {name} {{ static int data; static int f() {{ return 1; }} }}").read_text()
+            candidates.append(edit(path, text, "1", "3"))
+        plan.register(Path("src/test/java/VTest.java"), "VTest.value", candidates[1:])
+        rewrite = runtime_faults.guard
+
+        def redirect(source, edits, flags):
+            guarded, refused = rewrite(source, edits, flags)
+            name = Path(edits[0]["path"]).stem
+            before, after = changes.get(name, ("Probe::one", "Probe::two"))
+            return guarded.replace(before, after), refused
+
+        with patch.object(runtime_faults, "guard", redirect):
+            plan.prepare()
+        for item in candidates:
+            with self.subTest(source=item["path"]):
+                self.assertIn("guard changed emitted classes", batch.refused.get(item["id"], ""))
+        self.assertEqual(batch.guarded_compiles, 1)
 
     def test_retry_limit_falls_back_instead_of_testing_an_unverified_copy(self):
         import json
