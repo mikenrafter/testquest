@@ -711,3 +711,173 @@ class ToggleTests(TqCase):
         self.assertEqual(set(batch.refused), {e["id"] for e in edits})
         self.assertIn("retry limit", batch.refused[edits[-1]["id"]])
         self.assertFalse(batch.results)
+
+    def test_interrupted_single_replays_unconfirmed_work_per_selector(self):
+        import json
+        from tq_rules.test_runner import Run, Runner
+
+        self.write("settings.gradle", "")
+        path = "src/main/java/V.java"
+        text = self.write(path, "class V { static int value() { return 3 + 4; } }").read_text()
+        edits = [edit(path, text, a, b) for a, b in (("3", "1"), ("4", "2"))]
+        test = Path("src/test/java/VTest.java")
+        self.write(str(test), "class VTest {}")
+        cmd = "gradle :test --tests {test}"
+        plan = runtime_faults.Plan(self.repo, self.scratch, {}, cmd, None, "single")
+        selectors = ["VTest.first", "VTest.second"]
+        for selector in selectors:
+            batch = plan.register(test, selector, edits)
+        plan.explicit["pin"] = batch, edits[1]["id"]
+
+        def hang(argv, *args, **kwargs):
+            if ":tqClasses" in argv:
+                return subprocess.CompletedProcess(argv, 0), ""
+            for i, run in enumerate(json.loads((batch.root / "plan.json").read_text())["runs"]):
+                (batch.root / f"started-{i}").touch()
+                if i == 2:
+                    return None, "Gradle timed out"
+                (batch.root / f"status-{i}").write_text("SUCCESS")
+                reports = batch.root / str(i)
+                reports.mkdir()
+                (reports / "TEST-VTest.xml").write_text(
+                    '<testsuite><testcase classname="VTest" name="first"/></testsuite>')
+
+        replayed = []
+
+        def source_run(runner, directory, path, selector, **kwargs):
+            replayed.append((selector, kwargs.get("baseline", False)))
+            return Run("junit", "pass", "")
+
+        with patch.object(catches, "invoke", hang), patch.object(Runner, "run", source_run):
+            plan.prepare()
+            for selector in selectors:
+                status, _, row = catches.derived_replay(
+                    self.repo, test, selector, dict(operator_set="fixture", mutants=edits), {}, cmd,
+                    batch=batch, cache=plan.cache)
+                self.assertEqual(status, "green", row)
+                self.assertTrue(row["baseline"]["isolated"])
+                self.assertIn("fallback", row["mutants"][1])
+                self.assertEqual("active" in row["mutants"][0], selector == selectors[0])
+            self.assertIsNone(plan.replay("pin", selectors[0]))
+            annotation = {}
+            plan.annotate(annotation, "pin", selectors[0])
+            self.assertIn("fallback", annotation)
+        self.assertEqual(replayed, [(selectors[0], False), (selectors[1], True),
+                                    (selectors[1], False), (selectors[1], False)])
+
+    def java_batch(self, files, *, timeout="120"):
+        self.write("settings.gradle", "")
+        self.write("build.gradle", """
+            plugins { id 'java' }
+            repositories { mavenCentral() }
+            dependencies {
+                testImplementation platform('org.junit:junit-bom:5.11.4')
+                testImplementation 'org.junit.jupiter:junit-jupiter'
+            }
+            test { useJUnitPlatform() }
+        """)
+        test = Path("src/test/java/VTest.java")
+        self.write(str(test), """
+            import org.junit.jupiter.api.Test;
+            import static org.junit.jupiter.api.Assertions.*;
+            class VTest {
+                @Test void first() throws Exception {
+                    if (V.value() == 4) Thread.sleep(90000);
+                    if (V.value() == 5) Runtime.getRuntime().halt(42);
+                    assertEquals(3, V.value());
+                }
+                @Test void later() { assertEquals(3, V.value()); }
+            }
+        """)
+        plan = runtime_faults.Plan(self.repo, self.scratch, dict(os.environ, TQ_GRADLE_TIMEOUT=timeout),
+                                   "gradle --offline :test --tests {test}", None, "single")
+        edits = []
+        for name, source, changes in files:
+            path = f"src/main/java/{name}.java"
+            text = self.write(path, source).read_text()
+            edits.extend(edit(path, text, "3", change) for change in changes)
+        for name in ("VTest.first", "VTest.later"):
+            batch = plan.register(test, name, edits)
+        return batch, edits
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
+    def test_each_task_gets_a_deadline_and_later_results_survive(self):
+        batch, edits = self.java_batch([("V", "class V { static int value() { return 3; } }",
+                                         ["4", "5", "6"])], timeout="20")
+        batch.prepare()
+        self.assertFalse(batch.refused)
+        self.assertEqual(batch.control("VTest.later").outcome, "pass")
+        for candidate in edits:
+            self.assertEqual(batch.result("VTest.later", candidate["id"])["outcome"], "assertion")
+        self.assertEqual(batch.result("VTest.first", edits[2]["id"])["outcome"], "assertion")
+        self.assertEqual(batch.guarded_compiles, 1)
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
+    def test_diagnostic_removes_only_the_uncompilable_guard(self):
+        batch, edits = self.java_batch([
+            ("Bad", "class Bad { byte n() { return 3; } }", ["2"]),
+            ("V", "class V { static int value() { return 3; } }", ["6"])])
+        batch.prepare()
+        self.assertEqual(set(batch.refused), {edits[0]["id"]})
+        self.assertIn("compile", batch.refused[edits[0]["id"]])
+        self.assertEqual(batch.guarded_compiles, 2)
+        self.assertEqual(batch.result("VTest.first", edits[1]["id"])["outcome"], "assertion")
+
+    def test_inline_and_smart_cast_sites_have_explicit_fallbacks(self):
+        for visibility in ("public", "internal"):
+            with self.subTest(visibility=visibility):
+                src = f"{visibility} inline fun f() = listOf(3).first()"
+                candidate = edit("V.kt", src, "3", "4")
+                _, refused = runtime_faults.guard(src, [candidate], self.scratch / "flags")
+                self.assertIn("inline", refused.get(candidate["id"], ""))
+        for before, code in [
+                ("x is String", "if (x is String) return x.length"),
+                ("x !is String", "if (x !is String) return 0; return x.length"),
+                ("null == x", "if (null == x) return 0; consume(x)"),
+                ("require(x != null)", "require(x != null); consume(x)"),
+                ("check(x is String)", "check(x is String); return x.length"),
+                ("requireNotNull(x)", "requireNotNull(x); consume(x)")]:
+            with self.subTest(before=before):
+                src = "fun f(x: Any?): Int { " + code + "; return 0 }"
+                call = before.startswith(("require", "check"))
+                candidate = dict(edit("V.kt", src, before, "Unit" if call else f"!({before})"),
+                                 operator="drop-call" if call else "negate-condition")
+                _, refused = runtime_faults.guard(src, [candidate], self.scratch / "flags")
+                self.assertIn("smart cast", refused.get(candidate["id"], ""))
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
+    def test_inventory_rejects_changed_signatures_parents_and_annotations(self):
+        changes = {
+            "Generic": ("java.util.List<String> xs;", "java.util.List<Long> xs;"),
+            "Parent": ("extends java.util.ArrayList", "extends java.util.LinkedList"),
+            "Contract": ("implements java.io.Serializable", "implements Cloneable"),
+            "Annotated": ('@Mark(value={"a","b"})', '@Mark(value={"b","a"})'),
+            "Parameter": ('@Mark("first")', '@Mark("second")'),
+            "TypeUse": ('@Use("before")', '@Use("after")'),
+        }
+        self.write("src/main/java/Mark.java", """
+            @interface Mark { String[] value(); }
+            @java.lang.annotation.Target(java.lang.annotation.ElementType.TYPE_USE)
+            @interface Use { String value(); }
+        """)
+        files = [("V", "class V { static int value() { return 3; } }", ["6"])]
+        for name, (before, _) in changes.items():
+            parent = before if name in ("Parent", "Contract") else ""
+            field = before if name == "Generic" else ""
+            annotation = before if name == "Annotated" else ""
+            parameter = before if name in ("Parameter", "TypeUse") else ""
+            files.append((name, f"{annotation} class {name} {parent} {{ {field} "
+                          f"int f({parameter} String s) {{ return 3; }} }}", ["6"]))
+        batch, edits = self.java_batch(files)
+        rewrite = runtime_faults.guard
+
+        def drift(source, candidates, flags):
+            guarded, refused = rewrite(source, candidates, flags)
+            change = changes.get(Path(candidates[0]["path"]).stem)
+            return (guarded.replace(*change) if change else guarded), refused
+
+        with patch.object(runtime_faults, "guard", drift):
+            batch.prepare()
+        self.assertEqual(set(batch.refused), {e["id"] for e in edits[1:]}, batch.refused)
+        self.assertEqual(batch.guarded_compiles, 2)
+        self.assertEqual(batch.result("VTest.first", edits[0]["id"])["outcome"], "assertion")
