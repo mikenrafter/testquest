@@ -261,11 +261,11 @@ class Handoffs(TqCase):
         control = Path(tempfile.mkdtemp(dir=self.scratch)) / "control"
         return catches.CompilationCache(shutil.copytree(self.repo, control))
 
-    def replay(self, name, function=None, cache=None, edits=None):
+    def replay(self, name, function=None, cache=None, edits=None, credit=True):
         manifest = dict(operator_set="fixture", mutants=edits or [self.edit(function or name)])
         return catches.derived_replay(self.repo, self.path, "p.Check." + name, manifest,
                                       os.environ.copy(), "gradle --max-workers=2 :test --tests {test}",
-                                      cache=cache or self.cache())
+                                      cache=cache or self.cache(), handoff_credit=credit)
 
     # why: an owner reads a handoff credit as proof that the named wait failed through the edit.
     # catches: dropping the submitting stack, or the edit's own run on the waited task.
@@ -275,14 +275,22 @@ class Handoffs(TqCase):
             with self.subTest(name=name):
                 status, reason, evidence = self.replay(name)
                 mutant, = evidence["mutants"]
-                self.assertEqual(status, "caught-crash-handoff", mutant["detail"][:1200])
-                self.assertEqual(evidence["handoff_kills"], 1)
+                self.assertEqual(status, catches.EXPERIMENTAL_HANDOFF, mutant["detail"][:1200])
                 self.assertEqual(evidence["crash_kills"], 0)
                 self.assertEqual(mutant["report"]["handoff"]["rule"], rule)
                 self.assertIn(rule, reason)
-                self.assertNotIn("Suppressed: java.lang.Exception: ", mutant["detail"])
                 if name == "nested":
                     self.assertGreaterEqual(mutant["report"]["handoff"]["hops"], 2)
+
+    # why: a real crash earns only a diagnosis by default, and its report must not show the agent's own marks.
+    # catches: a default that credits, or a detail taken from the traced run.
+    def test_default_only_diagnoses(self):
+        for name, rule in (("submit", "submitted-at-edit"), ("post", "missing-handoff")):
+            with self.subTest(name=name):
+                status, reason, evidence = self.replay(name, credit=False)
+                self.assertEqual(status, "inconclusive")
+                self.assertRegex(reason, rf"^trace: .*\({rule}, not credited\)")
+                self.assertNotIn("tq.trace", evidence["mutants"][0]["detail"])
 
     # why: product code starts work through each of these, not only through submit.
     # catches: leaving Executor.execute, either way to start a thread, or coroutine dispatch untraced.
@@ -291,7 +299,7 @@ class Handoffs(TqCase):
             with self.subTest(name=name):
                 status, _, evidence = self.replay(name)
                 mutant, = evidence["mutants"]
-                self.assertEqual(status, "caught-crash-handoff", mutant["detail"][:1200])
+                self.assertEqual(status, catches.EXPERIMENTAL_HANDOFF, mutant["detail"][:1200])
                 self.assertEqual(mutant["report"]["handoff"]["rule"],
                                  "ran-at-edit" if name == "execute" else "submitted-at-edit")
 
@@ -302,7 +310,7 @@ class Handoffs(TqCase):
             build.write("\ntest { classpath = files(jar) + (classpath - sourceSets.main.output) }\n")
         status, _, evidence = self.replay("worker")
         mutant, = evidence["mutants"]
-        self.assertEqual(status, "caught-crash-handoff", mutant["detail"][:1200])
+        self.assertEqual(status, catches.EXPERIMENTAL_HANDOFF, mutant["detail"][:1200])
         self.assertEqual(mutant["report"]["handoff"]["rule"], "ran-at-edit")
 
     # why: an edit that merely ran before the failure is no proof, and the reader needs the cause.
@@ -340,10 +348,9 @@ class Handoffs(TqCase):
             with self.subTest(name=name):
                 status, reason, evidence = self.replay(name, edits=edits)
                 mutant, = evidence["mutants"]
-                self.assertEqual(status, "caught-crash-handoff", mutant["detail"][:1200])
+                self.assertEqual(status, catches.EXPERIMENTAL_HANDOFF, mutant["detail"][:1200])
                 self.assertEqual(mutant["report"]["handoff"]["rule"], "missing-handoff")
                 self.assertIn("missing-handoff", reason)
-                self.assertNotIn("tq.trace.Wait", mutant["detail"])
                 wait = mutant["report"]["handoff"]["wait"]
                 self.assertEqual(wait["read"], 2 if name == "twoPosts" else 1)
                 self.assertRegex(wait["made"], r"^p\.Check\.\S+\(Check\.kt:\d+\)$")
@@ -400,7 +407,8 @@ class Handoffs(TqCase):
         edits = [self.edit("post"), self.edit("post", "queue.add { }", "Unit")]
         with patch.object(catches, "invoke", record):
             status, _, evidence = self.replay("post", edits=edits)
-        self.assertEqual((status, evidence["handoff_kills"]), ("caught-crash-handoff", 2), evidence["mutants"])
+        self.assertEqual([m["outcome"] for m in evidence["mutants"]], [catches.EXPERIMENTAL_HANDOFF] * 2,
+                         evidence["mutants"])
         compiles = {traced: sum(len(re.findall(r"(?m)^> Task :compile\w+$", text))
                                 for is_traced, text in outputs if is_traced == traced) for traced in (True, False)}
         # Main and test classes of the clean copy and of the first fault, then main classes of the second fault.
@@ -418,6 +426,5 @@ class Handoffs(TqCase):
                         cache, "isolated_control", return_value=Run("junit", "failure", "alone")):
                     status, _, evidence = self.replay(name, cache=cache)
                 self.assertEqual(status, "error")
-                self.assertEqual(evidence["handoff_kills"], 0)
                 self.assertEqual(evidence["mutants"][0]["outcome"], "error")
                 self.assertIn("Isolated baseline did not pass", evidence["mutants"][0]["detail"])

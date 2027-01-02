@@ -241,9 +241,6 @@ outcomes. Several notes on one test share that object.
 - `caught-crash` means the named test crashed through the changed line.
   The JSON counts `crash_kills` and `assertion_kills` separately. If different
   edits trigger both kinds of failure, the note is `red`.
-- `caught-crash-handoff` means the named test crashed in a wait for a task
-  that leads back to the changed line. The reason names the rule that joined
-  them, and the JSON counts `handoff_kills`.
 - `green` means at least one fault ran, every executed fault survived, and
   no source, build or test error left a result unresolved.
 - `inconclusive` means no fault was caught and either none ran or some
@@ -268,41 +265,6 @@ moves the frame to a different line, the crash stays inconclusive. A timeout
 needs a thread dump in the named test's JUnit failure. A runner timeout
 without that evidence reports `timeout, no frame on the changed line`.
 
-When a Kotlin fault crashes without such a stack, `tq` runs the test a second
-time with a Java agent that records where tasks were handed off. It covers
-`Thread.start`, `Executor.execute`, `ExecutorService.submit`,
-`ScheduledExecutorService.schedule`, the `CompletableFuture` async calls and
-coroutine dispatch. A handoff counts when
-the crash came from an empty or failed wait, or from `single()` on the empty
-list which a wait returned, and one of these rules holds:
-
-- `submitted-at-edit`: the changed line is on the stack that submitted the
-  task, or on the stack that submitted one of its parents.
-- `ran-at-edit`: the awaited task itself ran the changed line.
-- `missing-handoff`: in the clean run, the code that the fault replaced queued
-  the awaited work, and the faulty run never queued it. This rule covers
-  `BlockingQueue.poll` and `take`, and futures that project code creates with
-  `CompletableFuture()`.
-
-For the last rule `tq` also traces the clean test, once for all its faults. It
-matches the awaited queue or future by where it was created, and queued work
-by where it was queued. The crash itself must come from that wait. Either the
-wait threw it, a timeout caught the thread inside the wait, or the code that
-called `poll` checked its result for null and threw. A `poll` whose result
-goes through a field or another function is not followed.
-
-Late work is not missing work. If anything reaches the queue or future after
-the wait, if the task that should queue the work may still be running, or if
-either match is ambiguous, the crash stays inconclusive. The traced runs
-compile nothing.
-
-The second run must repeat the crash, and it never decides any other verdict.
-The isolated clean run is still required. Without a join the crash stays
-inconclusive, and the reason says where the changed line ran and which check
-failed. Other waits, such as a latch or a loop that polls a flag, are not
-traced. Tracing needs Java 17 or later and a JDK that still contains
-`jdk.internal.org.objectweb.asm`.
-
 An assertion catch requires a written assertion in the named test. Kotlin `runTest`
 continuation frames count when their owner names the selected method and their
 file and line identify its written assertion. For explicit patches and pins,
@@ -326,6 +288,41 @@ A direct Gradle `--cmd` overrides it. Patch-based replay still uses the supplied
 command. Derived Kotlin notes require a Gradle project. They use the module default
 only when no command was supplied; an explicit `--cmd` is preserved, and a
 non-Gradle command produces an informational inconclusive row.
+
+#### Handoff traces (diagnosis only)
+
+Credit for task handoffs is off by default. When a Kotlin fault crashes without
+the changed line on its stack, `tq` runs the test again with a Java agent that
+records where tasks were handed off. The result stays `inconclusive`, and the
+reason says what the trace found, so that you can check it by hand:
+
+    trace: the awaited task was never queued (missing-handoff, not credited)
+
+The trace cannot prove that the wait caused the crash. An exception object that
+the code reuses can carry the mark of an earlier wait, and a path through an
+exception handler can reach the same throw without the empty wait. Either one
+would make an unrelated crash look caught.
+
+The trace reports one of three findings:
+
+- `submitted-at-edit`: the changed line is on the stack that submitted the
+  awaited task, or on the stack that submitted one of its parents.
+- `ran-at-edit`: the awaited task itself ran the changed line.
+- `missing-handoff`: in the clean run, the code that the fault replaced queued
+  the awaited work, and the faulty run never queued it. `tq` also traces the
+  clean test for this, once for all its faults.
+
+The agent covers `Thread.start`, `Executor.execute`, `ExecutorService.submit`,
+`ScheduledExecutorService.schedule`, the `CompletableFuture` async calls and
+coroutine dispatch. It follows waits in `Future.get`, `CompletableFuture.join`,
+`BlockingQueue.poll` and `take`. Without a finding, the reason says where the
+changed line ran and which check failed. The traced runs compile nothing. They
+need Java 17 or later and a JDK that still contains
+`jdk.internal.org.objectweb.asm`.
+
+`--experimental-handoff-credit` labels these rows
+`caught-crash-handoff (experimental)`. The isolated clean run must still pass.
+Experimental rows count in no kill total, and the ledger never records them.
 
 ### Replay inside Boat
 

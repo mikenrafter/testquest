@@ -125,15 +125,16 @@ def join(detail, token, stacks, is_test, is_edit, source_frames):
     return max(matches, key=lambda row: row["hops"], default=None)
 
 
-def without_markers(detail, token):
-    return re.sub(rf"(?m){MARKER[4:] % token}\n?|^\s*at tq\.trace\.Wait\.{token}\(Wait:\d+\)\n?", "", detail)
-
-
 def marked_waits(detail, token):
     """The waits that the crash came from. One tab: the frame belongs to the crash itself or one of its causes."""
     return re.findall(rf"(?m)^\tat tq\.trace\.Wait\.{token}\(Wait:(\d+)\)", detail)
 
 
+DIAGNOSES = {
+    "submitted-at-edit": "the changed line handed off the awaited task",
+    "ran-at-edit": "the awaited task ran the changed line",
+    "missing-handoff": "the awaited task was never queued",
+}
 LIBRARIES = ("java.", "javax.", "jdk.", "sun.", "kotlin.", "kotlinx.", "junit.", "org.junit.", "org.gradle.",
              "worker.", "tq.trace.")
 

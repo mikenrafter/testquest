@@ -69,6 +69,9 @@ def main():
     replay.add_argument("--candidate-budget", type=int, default=4,
                         help="Maximum derived source candidates per named test (default: 4).")
     replay.add_argument("--compile-task", help="Explicit Gradle compile task for a custom unit-test task.")
+    replay.add_argument("--experimental-handoff-credit", action="store_true",
+                        help="Label a crash that a traced task handoff links to the edit as caught. The link can be "
+                             "wrong, so these rows never count in totals or the ledger.")
     replay.add_argument("--jobs", type=int, default=1,
                         help="Maximum replay workers (default 1). Extra build copies can make "
                              "parallel replay slower on small modules.")
@@ -126,6 +129,7 @@ def main():
                                build_command=options.build_cmd, parser=parse,
                                candidate_budget=options.candidate_budget, compile_task=options.compile_task,
                                selectors=options.test, paths=options.path, jobs=options.jobs,
+                               handoff_credit=options.experimental_handoff_credit,
                                emit=print_event if options.jsonl else None)
             if options.jsonl:
                 return replay_exit_code(rows)

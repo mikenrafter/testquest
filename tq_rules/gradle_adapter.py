@@ -331,8 +331,9 @@ def run(argv, directory, path, selector, environment, *, compiled=False, report=
                                                       is_edit, was_edit)
             cause += f"; {reason_against}"
     if joined:
+        # A lead for a person, never a verdict. Only derived_replay can promote it, when asked to.
         report["handoff"] = joined
-        return "caught-crash-handoff", handoffs.without_markers(detail, trace.token)
+        return outcome, f"trace: {handoffs.DIAGNOSES[joined['rule']]} ({joined['rule']}, not credited). {reason}"
     return outcome, f"Handoff trace: {cause}. {reason}"
 
 

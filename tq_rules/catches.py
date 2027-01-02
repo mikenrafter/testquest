@@ -22,6 +22,7 @@ from .quality_notes import catches_notes, fault_note, notes_by_test
 
 
 TIMEOUT = 60
+EXPERIMENTAL_HANDOFF = "caught-crash-handoff (experimental)"
 
 
 def submodules(repository, revision):
@@ -312,7 +313,7 @@ def source_evidence(manifest, selector, source_commit, source_tree):
                 source_tree=source_tree, selector=selector,
                 baseline=dict(outcome="not-run", detail=""), attempted=0,
                 compile=dict(passed=0, rejected=0, errors=0), executed=0,
-                assertion_kills=0, crash_kills=0, handoff_kills=0, survivors=0, execution_errors=0, mutants=[])
+                assertion_kills=0, crash_kills=0, survivors=0, execution_errors=0, mutants=[])
 
 
 def script_replay(base, path, selector, manifest, environment, source_commit, source_tree, emit, classifier):
@@ -364,7 +365,8 @@ def script_replay(base, path, selector, manifest, environment, source_commit, so
 
 
 def derived_replay(base, path, selector, manifest, environment, command=None, *, compile_task=None,
-                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None):
+                   source_commit=None, source_tree=None, emit=None, jobs=1, snapshot_base=None, cache=None,
+                   handoff_credit=False):
     from . import gradle_adapter
     from .test_runner import Runner
 
@@ -426,7 +428,9 @@ def derived_replay(base, path, selector, manifest, environment, command=None, *,
     def execute(candidate):
         directory = base if jobs == 1 else worker_copy(snapshot_base or base, base.parent, workers)
         mutant = replay_candidate(directory, candidate, selector, run_edit)
-        if clean is None and mutant["outcome"] in {"assertion", "caught-crash", "caught-crash-handoff"}:
+        if handoff_credit and mutant["outcome"] == "error" and mutant.get("report", {}).get("handoff"):
+            mutant["outcome"] = EXPERIMENTAL_HANDOFF
+        if clean is None and mutant["outcome"] in {"assertion", "caught-crash", EXPERIMENTAL_HANDOFF}:
             # Verify before streaming. A sibling in the batch may have prepared
             # JVM state that the named test cannot reproduce on its own.
             with cache.control_lock:
@@ -500,8 +504,7 @@ def baseline_failure(evidence):
 def summarize(evidence, mutants):
     evidence["mutants"] = mutants
     evidence["attempted"] = len(mutants)
-    counters = {"pass": "survivors", "assertion": "assertion_kills", "caught-crash": "crash_kills",
-                "caught-crash-handoff": "handoff_kills"}
+    counters = {"pass": "survivors", "assertion": "assertion_kills", "caught-crash": "crash_kills"}
     for mutant in mutants:
         outcome = mutant["outcome"]
         if outcome in {"compile-rejected", "compile-error"}:
@@ -520,10 +523,11 @@ def summarize(evidence, mutants):
         return "red", "", evidence
     if evidence["crash_kills"]:
         return "caught-crash", "", evidence
-    if evidence["handoff_kills"]:
-        joins = dict.fromkeys(f"{rule}: {m['path']}:{m['line']}" for m in mutants
-                              if m["outcome"] == "caught-crash-handoff" for rule in [m["report"]["handoff"]["rule"]])
-        return "caught-crash-handoff", "; ".join(joins), evidence
+    experimental = [mutant for mutant in mutants if mutant["outcome"] == EXPERIMENTAL_HANDOFF]
+    if experimental:
+        joins = dict.fromkeys(f"{rule}: {m['path']}:{m['line']}" for m in experimental
+                              for rule in [m["report"]["handoff"]["rule"]])
+        return EXPERIMENTAL_HANDOFF, "; ".join(joins), evidence
     if evidence["execution_errors"] or evidence["compile"]["errors"] or not evidence["executed"]:
         causes = dict.fromkeys(m["detail"].splitlines()[0] for m in mutants
                                if m["outcome"] in {"error", "compile-error"} and m["detail"])
@@ -531,7 +535,8 @@ def summarize(evidence, mutants):
     return "green", "Compiled source faults survived; candidate-budget results are informational.", evidence
 
 def run(repository, worktree, command, *, build_command=None, inventory=False, revision="HEAD", parser=None,
-        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1):
+        candidate_budget=4, compile_task=None, selectors=None, paths=None, emit=None, jobs=1,
+        handoff_credit=False):
     if jobs < 1:
         raise ValueError("--jobs must be at least 1")
     repository = repo.root(repository)
@@ -706,7 +711,7 @@ def run(repository, worktree, command, *, build_command=None, inventory=False, r
                     status, detail, derived = derived_replay(
                         directory, path, test, manifest, environment, command, compile_task=compile_task,
                         source_commit=source_commit, source_tree=source_tree, emit=publish,
-                        jobs=width, snapshot_base=base, cache=cache)
+                        jobs=width, snapshot_base=base, cache=cache, handoff_credit=handoff_credit)
                 else:
                     status, detail, derived = previous["status"], previous["detail"], previous["derived"]
             else:
