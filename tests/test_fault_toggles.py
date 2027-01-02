@@ -86,6 +86,15 @@ class ToggleTests(TqCase):
 
     @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
     def test_single_compile_and_fresh_jvm_per_set(self):
+        self.check_gradle_set("pairs", crash=False)
+
+    @unittest.skipUnless(os.getenv("TQ_RUNTIME_GRADLE"), "needs offline Gradle and JUnit")
+    def test_crashing_set_keeps_single_fault_results(self):
+        for mode in ("pairs", "all"):
+            with self.subTest(mode=mode):
+                self.check_gradle_set(mode, crash=True)
+
+    def check_gradle_set(self, mode, crash):
         self.write("settings.gradle", "rootProject.name = 'flags'")
         self.write("build.gradle", """
             plugins { id 'java' }
@@ -107,14 +116,15 @@ class ToggleTests(TqCase):
             import static org.junit.jupiter.api.Assertions.assertEquals;
             class VTest {
                 @Test void value() {
+                    if (V.value() == 9) Runtime.getRuntime().halt(42);
                     assertEquals(7, V.value());
                 }
             }
         """)
         selector = "example.VTest.value"
-        a, b = [edit(path, source, old, new) for old, new in (("3", "4"), ("4", "3"))]
+        a, b = [edit(path, source, old, new) for old, new in (("3", "4"), ("4", "5" if crash else "3"))]
         plan = runtime_faults.Plan(self.repo, self.scratch, os.environ.copy(),
-                                   "gradle --offline :test --tests {test}", None, "pairs")
+                                   "gradle --offline :test --tests {test}", None, mode)
         batch = plan.register(test, selector, [a, b])
         with patch.object(catches, "invoke", wraps=catches.invoke) as invoke:
             plan.prepare()
@@ -126,8 +136,8 @@ class ToggleTests(TqCase):
             self.assertEqual(batch.result(selector, candidate["id"])["outcome"], "assertion")
         pair, = batch.sets(selector)
         self.assertEqual(set(pair["active"]), {a["id"], b["id"]})
-        self.assertEqual(pair["failed_tests"], [])
-        self.assertEqual(pair["outcome"], "pass")
+        self.assertEqual(pair["failed_tests"], [selector] if crash else [])
+        self.assertEqual(pair["outcome"], "crashed" if crash else "pass")
         self.assertEqual(pair["attribution"], "set")
 
     def test_inferred_return_cannot_widen_silently(self):
@@ -383,3 +393,45 @@ class ToggleTests(TqCase):
                 self.assertEqual(guarded_names, names)
         for reason in refused.values():
             self.assertIn("class", reason)
+
+    def test_set_timeout_preserves_every_selector_and_marks_unstarted_sets(self):
+        import json
+
+        self.write("settings.gradle", "")
+        path = "src/main/java/V.java"
+        source = "class V { int value() { return 3 + 4; } }"
+        self.write(path, source)
+        edits = [edit(path, source, a, b) for a, b in (("3", "4"), ("4", "5"))]
+        plan = runtime_faults.Plan(self.repo, self.scratch, {}, "gradle :test --tests {test}", None, "all")
+        selectors = ["VTest.first", "VTest.second"]
+        for test in selectors:
+            batch = plan.register(Path("src/test/java/VTest.java"), test, edits)
+
+        def timeout(*args, **kwargs):
+            runs = json.loads((batch.root / "plan.json").read_text())["runs"]
+            for i, run in enumerate(runs):
+                (batch.root / "started").write_text(str(i))
+                if run["flags"] == "all":
+                    return None, "Gradle timed out"
+                (batch.root / f"status-{i}").write_text("SUCCESS")
+                reports = batch.root / str(i)
+                reports.mkdir()
+                method = run["test"].split(".")[-1]
+                (reports / "TEST-VTest.xml").write_text(
+                    f'<testsuite><testcase classname="VTest" name="{method}"/></testsuite>')
+            self.fail("No all-on execution")
+
+        with patch.object(catches, "invoke", timeout):
+            plan.prepare()
+        self.assertFalse(batch.refused)
+        for test in selectors:
+            self.assertEqual(batch.control(test).outcome, "pass")
+            for candidate in edits:
+                self.assertEqual(batch.result(test, candidate["id"])["outcome"], "pass")
+        crashed, = batch.sets(selectors[0])
+        self.assertEqual(crashed["outcome"], "crashed")
+        self.assertIn("timed out", crashed["detail"])
+        self.assertEqual(crashed["failed_tests"], [selectors[0]])
+        pending, = batch.sets(selectors[1])
+        self.assertEqual(pending["outcome"], "not-run")
+        self.assertEqual(pending["failed_tests"], [])
