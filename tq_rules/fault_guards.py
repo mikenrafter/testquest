@@ -79,6 +79,25 @@ def _same_type(node, replacement, java):
             and _static_type(values[0]) == original)
 
 
+# A comparison branch can repeat operands. Only copy simple expression trees,
+# so a new grammar construct cannot silently introduce a second generated class.
+COPYABLE = {
+    "comparison_expression", "equality_expression", "binary_expression", "infix_expression",
+    "simple_identifier", "identifier", "type_identifier", "this", "this_expression",
+    "navigation_expression", "navigation_suffix", "field_access", "parenthesized_expression",
+    "method_invocation", "argument_list", "call_expression", "call_suffix", "value_arguments",
+    "value_argument", "integer_literal", "decimal_integer_literal", "long_literal", "real_literal",
+    "null_literal", "boolean_literal", "true", "false", "character_literal", "string_literal",
+    "string_fragment", "string_content", "escape_sequence",
+}
+
+
+def _copyable(node):
+    if node.kind() not in COPYABLE or any(c.kind() == "::" for c in node.children()):
+        return False
+    return all(_copyable(c) for c in children(node))
+
+
 def _replacement_creates_class(blob, edit, java):
     """Generated class names remain observable even when the new arm is off."""
     start, end = edit["start"], edit["end"]
@@ -171,10 +190,9 @@ def guard(source, candidates, flags):
                            "local_variable_declaration", "property_declaration"} or not replacement.strip():
             refused[key] = "edit spans declarations or removes a value. Replace a single expression"
             continue
-        kinds = ("class_body", "lambda_expression") if java else ("class_body", "lambda_literal")
-        duplicates = (start, end) != (left, right) and query(node, *kinds)
-        if duplicates or (edit.get("operator") != "negate-condition" and _replacement_creates_class(blob, edit, java)):
-            refused[key] = "branch would duplicate generated classes. Edit inside the lambda or class"
+        duplicates = (start, end) != (left, right) and not _copyable(node)
+        if edit.get("operator") != "negate-condition" and (duplicates or _replacement_creates_class(blob, edit, java)):
+            refused[key] = "branch may change generated class names. Edit a smaller expression inside the method"
             continue
         # Derived boolean, statement and typed return operators are constructed
         # for those contexts. Arbitrary patch and pin expressions have no such proof.
