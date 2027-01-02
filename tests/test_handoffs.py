@@ -1,7 +1,10 @@
 """End-to-end Gradle tests of worker provenance and exact wait identity."""
 import os
 from pathlib import Path
+import re
+import shutil
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -80,6 +83,33 @@ class Handoffs(TqCase):
                     override fun <T> submit(work: Callable<T>): Future<T> = super.submit(work)
                 }
                 fun ownPool() = adding.submit(Callable { if (true) listOf(1) else listOf<Int>() })
+                fun post(queue: BlockingQueue<() -> Unit>) { if (true) queue.add { } }
+                fun otherPost(queue: BlockingQueue<() -> Unit>) {
+                    val ok = true
+                    if (ok) queue.add { }
+                }
+                fun latePost(queue: BlockingQueue<() -> Unit>) {
+                    if (true) queue.add { }
+                    else pool.execute { Thread.sleep(2000); queue.add { } }
+                }
+                fun twoPosts(queue: LinkedBlockingQueue<() -> Unit>) {
+                    run {
+                        queue += { }
+                    }
+                    queue += { }
+                }
+                fun finish(done: CompletableFuture<Int>) { if (true) pool.execute { done.complete(1) } }
+                fun otherFinish(done: CompletableFuture<Int>) {
+                    val ok = true
+                    if (ok) pool.execute { done.complete(1) }
+                }
+                fun lateFinish(done: CompletableFuture<Int>) {
+                    if (true) pool.execute { done.complete(1) }
+                    else pool.execute { Thread.sleep(2000); done.complete(1) }
+                }
+                fun fill(done: CompletableFuture<List<Int>>) {
+                    if (true) pool.execute { done.complete(listOf(1)) } else done.complete(listOf())
+                }
                 fun coroutine(): Future<List<Int>> {
                     val next = CompletableFuture<Future<List<Int>>>()
                     CoroutineScope(Dispatchers.Default).launch { next.complete(list(true)) }
@@ -94,7 +124,7 @@ class Handoffs(TqCase):
         self.path = Path("src/test/kotlin/p/Check.kt")
         self.write(str(self.path), """
             package p
-            import java.util.concurrent.TimeUnit
+            import java.util.concurrent.*
             import org.junit.Assert.assertEquals
             import org.junit.Test
             class Check {
@@ -121,6 +151,37 @@ class Handoffs(TqCase):
                     val next = Product.submit()
                     if (next.get().isEmpty()) (if (Product.keeps(Runnable { })) mutableListOf<Int>() else next.get()).single()
                 }
+                private val queue = LinkedBlockingQueue<() -> Unit>()
+                private fun work(tasks: Int) =
+                    repeat(tasks) { checkNotNull(queue.poll(300, TimeUnit.MILLISECONDS)) { "no task came" }() }
+                private fun finished(start: (CompletableFuture<Int>) -> Unit) {
+                    val done = CompletableFuture<Int>()
+                    start(done)
+                    done.get(300, TimeUnit.MILLISECONDS)
+                }
+                @Test fun post() { Product.post(queue); work(1) }
+                @Test(timeout = 2000) fun take() { Product.post(queue); queue.take()() }
+                @Test fun twoPosts() { Product.twoPosts(queue); work(2) }
+                @Test fun otherPost() { Product.otherPost(queue); work(1) }
+                @Test fun latePost() { Product.latePost(queue); work(1) }
+                @Test fun twins() {
+                    val queues = List(2) { LinkedBlockingQueue<() -> Unit>() }
+                    Product.post(queues[1])
+                    checkNotNull(queues[1].poll(300, TimeUnit.MILLISECONDS)) { "no task came" }()
+                }
+                @Test fun ignoredPoll() {
+                    Product.post(queue)
+                    val isEmpty = queue.poll(300, TimeUnit.MILLISECONDS) == null
+                    if (isEmpty) mutableListOf<Int>().single()
+                }
+                @Test fun finish() = finished(Product::finish)
+                @Test fun otherFinish() = finished(Product::otherFinish)
+                @Test fun lateFinish() = finished(Product::lateFinish)
+                @Test fun fill() {
+                    val done = CompletableFuture<List<Int>>()
+                    Product.fill(done)
+                    done.get().single()
+                }
                 @Test fun otherList() {
                     val result = Product.submit().get()
                     if (result.isEmpty()) mutableListOf<Int>().single()
@@ -128,16 +189,22 @@ class Handoffs(TqCase):
             }
         """)
 
-    def replay(self, name, function=None, cache=None):
-        function = function or name
+    def edit(self, function, before="true", after="false"):
         source = self.product.read_bytes()
-        start = source.index(b"true", source.index(("fun " + function + "(").encode()))
-        edit = edit_row("fixture", str(self.product.relative_to(self.repo)), source, start, start + 4,
-                        "false", "boolean-swap", "p.Product." + function)
-        manifest = dict(operator_set="fixture", mutants=[edit])
+        start = source.index(before.encode(), source.index(("fun " + function + "(").encode()))
+        return edit_row("fixture", str(self.product.relative_to(self.repo)), source, start, start + len(before),
+                        after, "boolean-swap", "p.Product." + function)
+
+    def cache(self):
+        """As in a real run, keep the clean copy apart from the one that holds the edit."""
+        control = Path(tempfile.mkdtemp(dir=self.scratch)) / "control"
+        return catches.CompilationCache(shutil.copytree(self.repo, control))
+
+    def replay(self, name, function=None, cache=None, edits=None):
+        manifest = dict(operator_set="fixture", mutants=edits or [self.edit(function or name)])
         return catches.derived_replay(self.repo, self.path, "p.Check." + name, manifest,
                                       os.environ.copy(), "gradle --max-workers=2 :test --tests {test}",
-                                      cache=cache)
+                                      cache=cache or self.cache())
 
     # why: an owner reads a handoff credit as proof that the named wait failed through the edit.
     # catches: dropping the submitting stack, or the edit's own run on the waited task.
@@ -200,14 +267,68 @@ class Handoffs(TqCase):
         status, _, evidence = self.replay("wrapped")
         self.assertEqual(status, "green", evidence["mutants"][0]["detail"][:1200])
 
+    # why: a fault can stop the handoff itself, and then only the clean run shows what the wait was for.
+    # catches: comparing the two runs by order alone, by line numbers that the edit moved, or only for polls.
+    def test_missing_handoff(self):
+        block = self.product.read_text().split("fun twoPosts", 1)[1]
+        block = block[block.index("run {"):block.index("}\n", block.index("{ }") + 4) + 1]
+        for name, edits in (("post", None), ("take", [self.edit("post")]), ("finish", None), ("fill", None),
+                            ("twoPosts", [self.edit("twoPosts", block, "Unit")])):
+            with self.subTest(name=name):
+                status, reason, evidence = self.replay(name, edits=edits)
+                mutant, = evidence["mutants"]
+                self.assertEqual(status, "caught-crash-handoff", mutant["detail"][:1200])
+                self.assertEqual(mutant["report"]["handoff"]["rule"], "missing-handoff")
+                self.assertIn("missing-handoff", reason)
+
+    # why: a wait that came up empty is no proof by itself.
+    # catches: crediting work that the clean run queued from another line, that the fault queued elsewhere
+    #   and later, an empty poll which the crash had nothing to do with, or either one of two queues
+    #   that the same line made.
+    def test_handoff_is_not_missing(self):
+        for name, function, cause in (
+                ("otherPost", None, "the clean run queued the awaited work from another line"),
+                ("otherFinish", None, "the clean run queued the awaited work from another line"),
+                ("latePost", None, "the faulty run handed off work where the clean run did not"),
+                ("lateFinish", None, "the faulty run handed off work where the clean run did not"),
+                ("twins", "post", "the awaited queue or future has no single match in the clean run"),
+                ("ignoredPoll", "post", "the crash was not in a traced wait")):
+            with self.subTest(name=name):
+                status, reason, evidence = self.replay(name, function)
+                self.assertEqual(status, "inconclusive", evidence["mutants"][0]["detail"][:1200])
+                self.assertIn(cause, reason)
+
+    # why: compiling is the slow part of a replay, and tracing needs the same classes again.
+    # catches: a traced run that compiles the copy again, or one clean trace per fault instead of per test.
+    def test_tracing_compiles_nothing(self):
+        outputs, invoke = [], catches.invoke
+
+        def record(command, *args, **kwargs):
+            result, error = invoke(command, *args, **kwargs)
+            outputs.append(("--init-script" in command, result.stdout))
+            return result, error
+
+        edits = [self.edit("post"), self.edit("post", "queue.add { }", "Unit")]
+        with patch.object(catches, "invoke", record):
+            status, _, evidence = self.replay("post", edits=edits)
+        self.assertEqual((status, evidence["handoff_kills"]), ("caught-crash-handoff", 2), evidence["mutants"])
+        compiles = {traced: sum(len(re.findall(r"(?m)^> Task :compile\w+$", text))
+                                for is_traced, text in outputs if is_traced == traced) for traced in (True, False)}
+        # Main and test classes of the clean copy and of the first fault, then main classes of the second fault.
+        self.assertEqual(compiles, {True: 0, False: 5})
+        self.assertEqual(sum(is_traced for is_traced, _ in outputs), 3)
+
     # why: a test that fails on clean code proves nothing about the edit.
     # catches: crediting a handoff before, or without, the isolated control.
     def test_failed_isolated_control(self):
         from tq_rules.test_runner import Run
-        cache = catches.CompilationCache(self.repo)
-        with patch.object(cache, "baseline", return_value=None), patch.object(
-                cache, "isolated_control", return_value=Run("junit", "failure", "alone")):
-            status, _, evidence = self.replay("submit", cache=cache)
-        self.assertEqual(status, "error")
-        self.assertEqual(evidence["handoff_kills"], 0)
-        self.assertEqual(evidence["mutants"][0]["outcome"], "error")
+        for name in ("submit", "post"):
+            with self.subTest(name=name):
+                cache = self.cache()
+                with patch.object(cache, "baseline", return_value=None), patch.object(
+                        cache, "isolated_control", return_value=Run("junit", "failure", "alone")):
+                    status, _, evidence = self.replay(name, cache=cache)
+                self.assertEqual(status, "error")
+                self.assertEqual(evidence["handoff_kills"], 0)
+                self.assertEqual(evidence["mutants"][0]["outcome"], "error")
+                self.assertIn("Isolated baseline did not pass", evidence["mutants"][0]["detail"])
